@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench_speed import pct, replay_table, table  # noqa: E402
+from bench_speed import click_positions, comparable, pct, replay_table, table  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "benchmarks"
@@ -252,7 +252,9 @@ def changes(step: Step, data: dict, before: dict) -> list[str]:
             a, b = (sum(r.get(key, 0) for r in rs) / max(1, len(rs)) for rs in (old, new))
             out.append(f"- `{name}` frames to model per run: {a:.1f} before, {b:.1f} now.")
             continue
-        a, b = _p50(old, key), _p50(new, key)
+        a, b = (_p50(rs, key) if comparable(name, key, rs) else None for rs in (old, new))
+        if key == "action_ms" and name == "click" and a is None and b is None:
+            continue
         fmt = lambda v: "none" if v is None else f"{v:.0f} ms"  # noqa: E731
         out.append(f"- `{name}` {NAMES[key]} p50: {fmt(a)} before, {fmt(b)} now.")
     return out
@@ -401,6 +403,10 @@ def render(runs_dir: Path = RUNS) -> str:
         "Scenarios: `search` (type into a field, press a button, by element), `answer` (read the screen and answer), "
         "`scroll` (an instant command), `find` (open the find bar), `click` (a pixel click that waits for the safety "
         "decision).",
+        "",
+        "The click action column requires successful first clicks at both button positions. "
+        "Older single-position measurements are shown separately as pipeline diagnostics. "
+        "The scripted planner already knows where to click.",
     ]
     for section in SECTIONS:
         lines += ["", f"## {section.title}", "", section.intro]
@@ -417,6 +423,15 @@ def render(runs_dir: Path = RUNS) -> str:
                 "",
                 render_table(data["results"]),
             ]
+            clicks = data["results"].get("click", [])
+            if len(click_positions(clicks)) == 1 and all(
+                r.get("ok") and r.get("action_ms") is not None for r in clicks
+            ):
+                times = [r["action_ms"] for r in clicks]
+                lines += [
+                    "",
+                    f"Recorded fixed-position pipeline action p50 / p95: {pct(times, 0.5):.0f} / {pct(times, 0.95):.0f} ms.",
+                ]
             if step.vs:
                 diff = changes(step, data, load(step.vs, runs_dir))
                 if diff:

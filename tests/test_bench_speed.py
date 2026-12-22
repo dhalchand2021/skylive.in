@@ -8,6 +8,7 @@ import importlib.util
 import os
 import socket
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -184,3 +185,135 @@ def test_a_busy_screen_counts_frames_and_skips_uploads_the_table_answers(bench, 
     assert r["planner_frames"] >= 1 and r["model_frames"] == r["planner_frames"] + r["decider_frames"]
     assert r["replans_skipped"] >= 1, r
     assert FakeProvider.stream is stream and FakeDecider.decide is decide
+
+
+def click_runs(bench, tmp_path, monkeypatch, script=None, **kw):
+    from freefall.server import dispatch, session
+
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set(dispatch.SCRIPTED_VENDORS))
+    monkeypatch.setattr(session, "make_stt", session.make_stt)
+    if script:
+        sc = replace(bench.SCENARIOS["click"], script=script + '\n---\ndone "clicked Search"\n')
+        monkeypatch.setitem(bench.SCENARIOS, "click", sc)
+    return asyncio.run(bench.main_async(args(tmp_path, scenario="click", **kw)))["click"]
+
+
+@pytest.mark.parametrize("miss", ["click 400 144", "Click 400 144", "rightclick 400 144", "doubleclick 400 144"])
+def test_late_correction_is_not_a_fast_first_click(bench, tmp_path, monkeypatch, miss):
+    (run,) = click_runs(bench, tmp_path, monkeypatch, miss + "\nclick 734 144")
+    assert run["state"] == "done" and run["acted"] == [miss, "click 734 144"]
+    assert not run["ok"]
+    assert run["action_ms"] is not None  # retain the raw acknowledgement
+    assert bench.table({"click": [run]}).splitlines()[-1].split("|")[5].strip() == "-"
+
+
+def test_repeating_a_coordinate_misses_the_moved_button(bench, tmp_path, monkeypatch):
+    runs = click_runs(bench, tmp_path, monkeypatch, "click 734 144", runs=2)
+    assert [r["ok"] for r in runs] == [True, False]
+    assert runs[1]["acted"] == runs[0]["acted"]
+    assert bench.table({"click": runs}).splitlines()[-1].split("|")[5].strip() == "-"
+
+
+def test_script_tracks_two_different_targets(bench, tmp_path, monkeypatch):
+    runs = click_runs(bench, tmp_path, monkeypatch, runs=2)
+    assert all(r["ok"] for r in runs)
+    assert runs[0]["acted"] != runs[1]["acted"]
+    assert bench.table({"click": runs}).splitlines()[-1].split("|")[5].strip() != "-"
+    assert bench.table({"click": runs[:1]}).splitlines()[-1].split("|")[5].strip() == "-"
+
+
+@pytest.mark.parametrize("x,y", [(800, 144), (734, 168)])
+def test_pixel_hit_excludes_right_and_bottom_edges(bench, x, y):
+    fx = bench.BenchFixture()
+    fx.apply(f"click {x} {y}")
+    assert fx.result == "No search yet"
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_rendered_button_and_accessibility_box_move_together(bench, left):
+    from io import BytesIO
+    from PIL import Image
+
+    fx = bench.BenchFixture(button_left=left)
+    button = fx.elements()[1]
+    x, y = button["x"], button["y"]
+    with Image.open(BytesIO(fx.render())) as im:
+        r, _, b = im.getpixel((x + 8, y + 8))
+        assert b > r + 80
+    fx.apply(f"click {x} {y}")
+    assert fx.clicked_search
+
+
+@pytest.mark.parametrize("line", ["press #2", "click 734 144 right", "click 734 144 left x2", "click 400 144"])
+def test_only_a_single_left_click_activates_the_pixel_target(bench, line):
+    fx = bench.BenchFixture()
+    fx.apply(line)
+    assert not fx.clicked_search
+
+
+@pytest.mark.parametrize("script", ['open "MissingApp"\n---\nclick {button}', "click 5000 5000\n---\nclick {button}"])
+def test_failed_or_rejected_prefix_is_not_a_clean_hit(bench, tmp_path, monkeypatch, script):
+    (run,) = click_runs(bench, tmp_path, monkeypatch, script)
+    assert run["state"] == "done" and run["acted"] == ["click 734 144"]
+    assert run["action_ms"] is not None
+    assert not run["ok"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ["click 734 144"],
+        ["click 735 144"],
+        ["click 114 144 left x2"],
+        ["click 114 144 right"],
+        ["click 114 168"],
+        ["click 180 144"],
+        ["press #2"],
+        ["click 114 144", "press return"],
+        [],
+        None,
+    ],
+)
+def test_claimed_success_does_not_prove_two_button_positions(bench, other):
+    a = {"ok": True, "action_ms": 15, "acted": ["click 734 144"]}
+    b = dict(a, acted=other)
+    assert not bench.comparable("click", "action_ms", [a, b])
+    assert bench.comparable("click", "feedback_ms", [a, b])
+    assert bench.comparable("search", "action_ms", [a, b])
+
+
+def test_mixed_case_clicks_keep_the_raw_ack_and_match_the_report(bench, tmp_path, monkeypatch):
+    runs = click_runs(bench, tmp_path, monkeypatch, "CLICK {button} Left X1", runs=2)
+    assert [r["acted"] for r in runs] == [["CLICK 734 144 Left X1"], ["CLICK 114 144 Left X1"]]
+    assert all(r["ok"] and r["action_ms"] is not None for r in runs)
+    assert bench.comparable("click", "action_ms", runs)
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        ("click 734 144 Left", True),
+        ("click 734 144 X1", True),
+        ("click 734 144 left left", False),
+        ("click 734 144 x1 x1", False),
+        ("click 734 144 x1 left", False),
+        ("click 734, 144, left", False),
+        ("click 734.0 144", False),
+        ("rightclick 734 144", False),
+    ],
+)
+def test_fixture_and_recorded_click_agree_on_options(bench, line, expected):
+    fx = bench.BenchFixture()
+    fx.apply(line)
+    assert fx.clicked_search is expected
+    assert bool(bench.click_positions([{"acted": [line]}])) is expected
+
+
+def test_canonical_single_click_variants_and_legacy_summary(bench):
+    a = {"ok": True, "action_ms": 15, "acted": ["click 668 120 left x1"]}
+    b = dict(a, acted=["  CLICK   179 167   Left "])
+    assert bench.comparable("click", "action_ms", [a, b])
+    assert bench.comparable("click", "action_ms", [a, dict(b, acted=["click 00000000114 144"])])
+    assert bench.comparable("click", "action_ms", [{"ok": True, "action_ms": 2}] * 2)
+    assert not bench.comparable("click", "action_ms", [a, {"ok": True, "action_ms": 2}])

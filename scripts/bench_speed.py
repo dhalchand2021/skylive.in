@@ -37,6 +37,12 @@ push-to-talk path.
 Every random choice (simulated latency jitter, background noise) comes from
 `--seed`, so two runs of the same command and brain print the same table up to
 event-loop scheduling noise.
+
+The click workload alternates the button and field across trials. Use at
+least two runs to exercise both positions. Its script knows the target.
+This measures a scripted pipeline, not a planner's visual accuracy. The raw
+action clock always records the first acknowledgement. A click series with
+a miss has no comparable action percentile, even if a later click worked.
 """
 
 from __future__ import annotations
@@ -109,6 +115,7 @@ def count_model_frames():
 
 FIELD = (40, 120, 652, 168)
 BUTTON = (668, 120, 800, 168)
+LEFT_BUTTON = (48, 120, 180, 168)
 
 
 def pct(xs: list[float], q: float) -> float | None:
@@ -127,7 +134,7 @@ class Scenario:
     name: str
     transcript: str  # what the stand-in speech-to-text returns
     script: str  # the scripted planner's replies (one turn per "---")
-    expect: str  # how success is checked: "search", "answer", "scroll", "find"
+    expect: str  # how success is checked: "search", "answer", "scroll", "find", "click"
 
 
 SCENARIOS = {
@@ -150,11 +157,25 @@ SCENARIOS = {
         Scenario(
             "click",
             "Click the Search button.",
-            f'click {(BUTTON[0] + BUTTON[2]) // 2} {(BUTTON[1] + BUTTON[3]) // 2}\n---\ndone "clicked Search"\n',
+            'click {button}\n---\ndone "clicked Search"\n',
             "click",
         ),
     )
 }
+
+
+def _pixel_click(parts: list[str]) -> tuple[int, int, bool] | None:
+    """Use the same integer coordinates and canonical option order for live and archived trials."""
+    if len(parts) < 3 or parts[0].casefold() != "click":
+        return None
+    if not all(n.isascii() and n.isdecimal() for n in parts[1:3]):
+        return None
+    try:
+        x, y = map(int, parts[1:3])
+    except ValueError:
+        return None
+    options = [option.casefold() for option in parts[3:]]
+    return x, y, options in ([], ["left"], ["x1"], ["left", "x1"])
 
 
 class BenchFixture:
@@ -162,7 +183,10 @@ class BenchFixture:
     label rendered with PIL, its accessibility table, a find bar and a
     scroll offset. Commands change its state like the real app would."""
 
-    def __init__(self):
+    def __init__(self, *, button_left: bool = False):
+        self.field = (196, 120, 808, 168) if button_left else FIELD
+        self.button = LEFT_BUTTON if button_left else BUTTON
+        self.clicked_search = False
         self.query = ""
         self.result = "No search yet"
         self.focused = False
@@ -175,10 +199,25 @@ class BenchFixture:
         im = Image.new("RGB", (W, H), (236, 236, 236))
         d = ImageDraw.Draw(im)
         d.text((40, 60), "Fixture", fill=(0, 0, 0))
-        d.rectangle(FIELD, fill=(255, 255, 255), outline=(60, 120, 255) if self.focused else (180, 180, 180), width=2)
-        d.text((FIELD[0] + 8, FIELD[1] + 16), self.query or "Search", fill=(0, 0, 0) if self.query else (150, 150, 150))
-        d.rectangle(BUTTON, fill=(60, 120, 255))
-        d.text((BUTTON[0] + 40, BUTTON[1] + 16), "Search", fill=(255, 255, 255))
+
+        # PIL includes the last pixel, while the accessibility boxes exclude it.
+        def pixels(box):
+            x, y, right, bottom = box
+            return x, y, right - 1, bottom - 1
+
+        d.rectangle(
+            pixels(self.field),
+            fill=(255, 255, 255),
+            outline=(60, 120, 255) if self.focused else (180, 180, 180),
+            width=2,
+        )
+        d.text(
+            (self.field[0] + 8, self.field[1] + 16),
+            self.query or "Search",
+            fill=(0, 0, 0) if self.query else (150, 150, 150),
+        )
+        d.rectangle(pixels(self.button), fill=(60, 120, 255))
+        d.text((self.button[0] + 40, self.button[1] + 16), "Search", fill=(255, 255, 255))
         d.text((40, 220), self.result, fill=(0, 0, 0))
         if self.scrolled:  # the page moved: the brain checks a scroll on the next frame
             d.text((40, 260), f"Scrolled {self.scrolled}", fill=(0, 0, 0))
@@ -203,9 +242,9 @@ class BenchFixture:
                 placeholder="Search",
                 id="search-field",
                 **({"value": self.query} if self.query else {}),
-                **box(FIELD),
+                **box(self.field),
             ),
-            dict(n=2, role="AXButton", title="Search", id="search-button", **box(BUTTON)),
+            dict(n=2, role="AXButton", title="Search", id="search-button", **box(self.button)),
             dict(n=3, role="AXStaticText", value=self.result, id="result-label", **box((40, 220, 400, 236))),
         ]
 
@@ -234,11 +273,12 @@ class BenchFixture:
             if parts[0] == "press" and n == 2:
                 self.focused = False
                 self.search()
-        elif parts[0] == "click":
-            x, y = int(parts[1]), int(parts[2])
-            inside = lambda r: r[0] <= x <= r[2] and r[1] <= y <= r[3]  # noqa: E731
-            self.focused = inside(FIELD)
-            if inside(BUTTON):
+        elif (click := _pixel_click(parts)) is not None:
+            x, y, single_left = click
+            inside = lambda r: r[0] <= x < r[2] and r[1] <= y < r[3]  # noqa: E731
+            self.focused = inside(self.field)
+            if inside(self.button) and single_left:
+                self.clicked_search = True
                 self.search()
         elif parts[0] == "type" and self.focused:
             self.query += line.split(" ", 1)[1].strip().strip('"')
@@ -399,17 +439,21 @@ def make_codex_stub(folder: Path) -> tuple[Path, Path]:
     return exe, settings
 
 
-async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args, rng: random.Random) -> dict:
+async def one_run(
+    port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args, rng: random.Random, fx: BenchFixture
+) -> dict:
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed
 
-    fx = BenchFixture()
+    from freefall.commands import VERB_ALIASES
+
     fx.busy = args.busy_screen
     t0 = time.monotonic()
     seq = 0
     marks: dict[str, float] = {}
     said: list[str] = []
     acted: list[str] = []
+    attempts = 0
     final: dict = {}
     done = asyncio.Event()
 
@@ -541,7 +585,10 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                             mark("pointer")
                         for c in data["cmds"]:
                             await asyncio.sleep(args.exec_ms / 1000)
-                            verb = c["line"].split()[0]
+                            verb = c["line"].split()[0].casefold()
+                            verb = VERB_ALIASES.get(verb, verb)
+                            if verb in ACTS:
+                                attempts += 1
                             if verb == "open":
                                 # The simulated Mac has no app or folder by any name, as
                                 # the real client answers for one it cannot find.
@@ -581,7 +628,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
             "answer": any("No search yet" in s for s in said),
             "scroll": fx.scrolled > 0,
             "find": fx.find_open,
-            "click": fx.result != "No search yet",
+            "click": attempts == len(acted) == 1 and fx.clicked_search and fx.result == "Type something first",
         }[sc.expect]
     )
     end = marks.get("speech_end")
@@ -639,16 +686,23 @@ async def _run_all(args) -> dict:
             pcm_clean = load_pcm(name)
             speech_end_s = last_voiced_s(pcm_clean)
             script = scratch / f"speed-script-{args.label}-{name}.txt"
-            script.write_text(sc.script)
-            if codex_settings is not None:
-                turns = [[ln for ln in t.splitlines() if ln.strip()] for t in sc.script.split("---")]
-                codex_settings.write_text(
-                    json.dumps(
-                        {"CODEX_STUB_LINES": json.dumps(turns), "BENCH_CODEX_START_MS": str(args.codex_start_ms)}
-                    )
-                )
             runs = []
             for i in range(1, args.runs + 1):
+                fx = BenchFixture(button_left=sc.expect == "click" and (i + args.seed) % 2 == 1)
+                if i == 1 or sc.expect == "click":
+                    x, y, right, bottom = fx.button
+                    lines = sc.script.replace("{button}", f"{(x + right) // 2} {(y + bottom) // 2}")
+                    script.write_text(lines)
+                    if codex_settings is not None:
+                        turns = [[ln for ln in t.splitlines() if ln.strip()] for t in lines.split("---")]
+                        codex_settings.write_text(
+                            json.dumps(
+                                {
+                                    "CODEX_STUB_LINES": json.dumps(turns),
+                                    "BENCH_CODEX_START_MS": str(args.codex_start_ms),
+                                }
+                            )
+                        )
                 jitter = lambda: rng.uniform(1 - args.jitter, 1 + args.jitter)  # noqa: E731
                 stt_holder["stt"] = BenchSTT(sc.transcript, args.stt_ms * jitter() / 1000)
                 os.environ.update(
@@ -661,7 +715,7 @@ async def _run_all(args) -> dict:
                 pcm = mix_noise(pcm_clean, rng)
                 before = set(runs_dir.glob("*.jsonl")) if runs_dir.exists() else set()
                 MODEL_FRAMES.update(planner=0, decider=0)
-                r = await one_run(args.port, sc, pcm, speech_end_s, args, rng)
+                r = await one_run(args.port, sc, pcm, speech_end_s, args, rng, fx)
                 await asyncio.sleep(0.2)  # let the session close its log
                 r["planner_frames"], r["decider_frames"] = MODEL_FRAMES["planner"], MODEL_FRAMES["decider"]
                 r["model_frames"] = r["planner_frames"] + r["decider_frames"]
@@ -672,6 +726,10 @@ async def _run_all(args) -> dict:
                 events = []
                 for p in sorted(set(runs_dir.glob("*.jsonl")) - before):
                     events += [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
+                # A rejected command never crosses the wire. A later correction
+                # cannot turn it into a clean first click.
+                if sc.expect == "click" and any(e.get("type") == "rejected" for e in events):
+                    r["ok"] = False
                 r["planner_turns"] = sum(1 for e in events if e.get("type") == "turn_done")
                 r["replans_skipped"] = sum(1 for e in events if e.get("type") == "replan_skipped")
                 r["run"] = i
@@ -704,6 +762,37 @@ COLUMNS = (
 )
 
 
+def click_positions(runs: list[dict]) -> set:
+    """Recover distinct valid placements from the recorded pixel commands."""
+    positions = set()
+    for run in runs:
+        acted = run.get("acted")
+        if not isinstance(acted, list) or len(acted) != 1 or not isinstance(acted[0], str):
+            return set()
+        click = _pixel_click(acted[0].split())
+        if click is None:
+            return set()
+        x, y, single_left = click
+        if not single_left:
+            return set()
+        box = next((b for b in (BUTTON, LEFT_BUTTON) if b[0] <= x < b[2] and b[1] <= y < b[3]), None)
+        if box is None:
+            return set()
+        positions.add(box)
+    return positions
+
+
+def comparable(name: str, key: str, runs: list[dict]) -> bool:
+    """One fixed coordinate can look fast on one half of a moved-target pair."""
+    if name != "click" or key != "action_ms":
+        return True
+    if len(runs) < 2 or not all(r.get("ok") is True and r.get(key) is not None for r in runs):
+        return False
+    # Keep support for old table inputs without command logs, but never
+    # infer a second placement from duplicate or partially recorded acts.
+    return not any("acted" in r for r in runs) or len(click_positions(runs)) == 2
+
+
 def table(results: dict) -> str:
     """p50 / p95 in ms from the end of speech; '-' where the scenario has no such event."""
     head = (
@@ -715,7 +804,7 @@ def table(results: dict) -> str:
     for name, runs in results.items():
         cells = []
         for _, key in COLUMNS:
-            xs = [r[key] for r in runs if r[key] is not None]
+            xs = [r[key] for r in runs if r[key] is not None] if comparable(name, key, runs) else []
             m, p = pct(xs, 0.5), pct(xs, 0.95)
             cells.append("-" if m is None else f"{m:.0f} / {p:.0f}")
         turns = sum(r["planner_turns"] for r in runs) / max(1, len(runs))
@@ -818,6 +907,11 @@ def main() -> int:
     )
     print("\n" + summary)
     print(table(results))
+    if "click" in results:
+        print(
+            "Click uses scripted targets. Action percentiles require at least two trials "
+            "covering both placements and a clean click on every trial."
+        )
     return 0
 
 
