@@ -11,6 +11,8 @@ THUMB = (96, 60)
 
 def fit_size(width: int, height: int, max_edge: int) -> tuple[int, int]:
     """Size with the long edge capped at max_edge, aspect kept, never upscaled."""
+    if width <= 0 or height <= 0 or max_edge <= 0:
+        raise ValueError("fit_size dimensions and max_edge must be positive")
     long_edge = max(width, height)
     if long_edge <= max_edge:
         return width, height
