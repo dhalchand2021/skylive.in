@@ -1567,15 +1567,20 @@ def build_parser() -> argparse.ArgumentParser:
     serve.set_defaults(func=cmd_serve)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
+    speech_models = ["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"]
     speech.add_argument(
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=speech_models,
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
-    mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    transport = mcp.add_mutually_exclusive_group()
+    transport.add_argument("--http", metavar="127.0.0.1:8766")
+    transport.add_argument(
+        "--voice-model", choices=speech_models, help="enable reviewed microphone input over stdio with a local model"
+    )
     mcp.set_defaults(func=cmd_mcp)
     from .update import add_parser as add_update_parser
 
@@ -1931,7 +1936,7 @@ def cmd_speech_model(args):
 def cmd_mcp(args):
     from .mcp import run
 
-    run(args.http)
+    run(args.http, voice_model=args.voice_model)
 
 
 def main(argv: list[str] | None = None) -> int:

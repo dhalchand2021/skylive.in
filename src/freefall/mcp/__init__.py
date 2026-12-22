@@ -111,14 +111,23 @@ class Bridge:
         return await self.local.call(op, **args)
 
 
-def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
+def build(bridge=None, host="127.0.0.1", port=8766, *, http=False, voice_model=None):
     bridge = bridge or Bridge()
+    voice = None
+    if voice_model is not None:
+        if http:
+            raise ValueError("Voice input requires MCP over stdio")
+        from .voice import VoiceInput
+
+        voice = VoiceInput(voice_model)
 
     @asynccontextmanager
     async def lifespan(server):
         try:
             yield {}
         finally:
+            if voice:
+                voice.stop()
             await bridge.close()
 
     # Resolve the SDK lifespan forward reference before settings validation.
@@ -132,10 +141,34 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         lifespan=None if http else lifespan,
     )
 
+    screen_calls = 0
+
+    async def screen_call(op, **args):
+        # Keep this connection from observing the unshared preview or clicking its buttons.
+        nonlocal screen_calls
+        if voice and voice.busy:
+            raise ValueError("Close the voice prompt before using the screen")
+        screen_calls += 1
+        try:
+            return await bridge.call(op, **args)
+        finally:
+            screen_calls -= 1
+
+    if voice:
+
+        @m.tool()
+        async def freefall_listen() -> dict:
+            """When the user requests voice input, prompt locally for one utterance.
+            Only 'shared' contains text. It is a request, never approval for a sensitive action.
+            No task starts here. Do not retry automatically on cancellation, silence, stop or timeout."""
+            if screen_calls:
+                return {"status": "busy", "text": ""}
+            return await voice.listen()
+
     @m.tool()
     async def freefall_observe():
         """Return the latest JPEG, frame sequence, mode, label and task states."""
-        data = await bridge.call("observe")
+        data = await screen_call("observe")
         jpeg = data.pop("jpeg")
         return [
             TextContent(type="text", text=json.dumps(data)),
@@ -151,7 +184,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
         without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
-        return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
+        return await screen_call("run_task", text=text, mode=mode, provider=provider, decider=decider)
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:
@@ -173,7 +206,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:
         """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
-        return await bridge.call("act", lines=lines)
+        return await screen_call("act", lines=lines)
 
     @m.tool()
     async def freefall_point(instruction: str) -> list[str]:
@@ -186,16 +219,18 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
             # as "invalid command batch", which names neither the tool nor the argument.
             raise ValueError("point needs an instruction, e.g. 'Click the \"Apply\" button'")
         quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'])
+        return await screen_call("act", lines=[f'point "{quoted}"'])
 
     @m.tool()
     async def freefall_decide(questions: list[Decision]) -> list[dict]:
         """Ask predicate, choice (options) or score (levels) questions about the screen without acting."""
-        return await bridge.call("decide", questions=[q.model_dump() for q in questions])
+        return await screen_call("decide", questions=[q.model_dump() for q in questions])
 
     @m.tool()
     async def freefall_stop() -> dict:
         """Cancel the current task and pending commands. A fresh frame is required to resume."""
+        if voice:
+            voice.stop()
         return await bridge.call("stop")
 
     @m.tool()
@@ -206,9 +241,11 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     return m
 
 
-def run(http):
+def run(http, *, voice_model=None):
     if not http:
-        return build().run()
+        return build(voice_model=voice_model).run()
+    if voice_model is not None:
+        raise ValueError("Voice input requires MCP over stdio")
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")

@@ -378,8 +378,33 @@ Tools:
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+| `freefall_listen` | Optional, stdio only. Ask for one spoken request and receive the text the user chooses to share |
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+
+### Give an MCP client a spoken request
+
+In a desktop Python 3.12 or 3.13 environment with Tk and a working default microphone,
+install the existing voice extras and download an on-device model once from the checkout.
+
+```bash
+python -m pip install -e ".[voice,local-stt]"
+freefall speech-model install whisper:small
+```
+
+To opt in, change the Codex example above to `args = ["mcp", "--voice-model", "whisper:small"]`
+and set `tool_timeout_sec = 120` in the same table. Restart the MCP server.
+Ask the client to “call freefall_listen once and use the shared text as my request.”
+The microphone stays off until you hold **F8** in the Freefall window or click **Record**.
+Release F8 or pause after speaking. Review the words and click **Share text** or press
+**Esc** to discard. Recording times out after 20 seconds and the whole prompt after 90.
+
+Audio stays on the computer. The client can send shared text to its model. As with
+any window, a screen capture could show the preview. Close other screen sharing first
+if the text is private. Only `status: shared` carries text. A stop phrase discards
+the utterance (`status: stop`). Use `freefall_stop` to cancel running work.
+Listening never starts a task, changes mode or confirms an action. Without
+`--voice-model` the tool is absent. HTTP cannot enable it.
 
 ## Use any model
 
