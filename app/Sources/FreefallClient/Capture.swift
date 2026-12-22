@@ -484,7 +484,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func wireMaskLog() {
         SecureFieldMask.shared.onLog = { [weak self] in self?.onLog?($0) }
     }
-    public static let needsAccessibility = "Freefall needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
+    // The Accessibility API and the pane where users review its scope have different names.
+    static func controlPane(for version: OperatingSystemVersion) -> String {
+        if (version.majorVersion, version.minorVersion) >= (27, 3) { return "System & App Protection Override" }
+        if version.majorVersion == 27 { return "Device Control and Data Access" }
+        return "Accessibility"
+    }
+
+    static let controlPane = controlPane(for: ProcessInfo.processInfo.operatingSystemVersion)
+    public static let needsAccessibility = "Freefall can't check for password fields, so no screen is sent. "
+        + "Review Freefall in System Settings > Privacy & Security > \(controlPane)."
 
     /// The fields to mask, or nil when this frame is held.
     func maskFields(_ scope: SecureFieldMask.Scope) -> [CGRect]? {

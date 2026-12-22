@@ -57,6 +57,16 @@ import Testing
         #expect(off.extent == img.extent)
     }
 
+    @Test func captureWarningNamesThePrivacyPaneForEachMacOSVersion() {
+        func pane(_ major: Int, _ minor: Int) -> String {
+            ScreenCapturer.controlPane(for: .init(majorVersion: major, minorVersion: minor, patchVersion: 0))
+        }
+        #expect(pane(26, 5) == "Accessibility")
+        #expect(pane(27, 0) == "Device Control and Data Access")
+        #expect(pane(27, 2) == "Device Control and Data Access")
+        #expect(pane(27, 3) == "System & App Protection Override")
+    }
+
     @Test func heldFramesAreNotSentAndSayWhyOnce() throws {
         var frames = [CapturedFrame]()
         var logs = [String](), errors = [String]()
@@ -73,6 +83,9 @@ import Testing
         verdict = .hold(.noAccess)
         for _ in 0..<3 { capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area) }
         #expect(frames.isEmpty && errors == [ScreenCapturer.needsAccessibility])
+        let pane = ScreenCapturer.controlPane
+        #expect(errors.first?.contains("Privacy & Security > " + pane) == true)
+        #expect(SecureFieldMask.Hold.noAccess.overlayText.contains(pane))
         // Back: frames flow, masked.
         verdict = .mask([Self.field])
         capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area)
