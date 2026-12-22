@@ -8,6 +8,17 @@
 
 use freefall_client_core::privacy::{TargetBinding, WindowInfo};
 
+/// Private mode keeps the display ids announced at startup. A new monitor
+/// cannot take over an old id, even if Windows puts it in the same slot.
+/// Full screen follows the current primary monitor (index zero).
+pub fn display_id(private_handles: Option<&[isize]>, index: usize, handle: isize) -> Option<u32> {
+    let index = match private_handles {
+        Some(initial) => initial.iter().position(|&h| h == handle)?,
+        None => index,
+    };
+    Some(index as u32 + 1)
+}
+
 /// Which monitor streams a re-enumerated layout invalidates (#748), pure:
 /// a stream (keyed by -(display index + 1)) survives only when its monitor
 /// still exists at the same index with the same handle and rect. Handles
@@ -822,10 +833,37 @@ mod shell_tests {
 
 #[cfg(test)]
 mod layout_tests {
-    use super::stale_monitor_keys;
+    use super::{display_id, stale_monitor_keys};
 
     fn m(handle: isize, rect: [i32; 4]) -> (isize, [i32; 4]) {
         (handle, rect)
+    }
+
+    #[test]
+    fn private_display_tracks_the_original_monitor_after_an_insertion() {
+        let initial = [10, 20];
+        let live = [
+            m(10, [0, 0, 100, 100]),
+            m(30, [-100, 0, 0, 100]),
+            m(20, [100, 20, 300, 120]),
+        ];
+        let (_, bounds) = live
+            .iter()
+            .enumerate()
+            .find_map(|(i, m)| (display_id(Some(&initial), i, m.0) == Some(2)).then_some(m))
+            .unwrap();
+        assert_eq!(*bounds, [100, 20, 300, 120]);
+    }
+
+    #[test]
+    fn a_replacement_monitor_cannot_take_over_a_private_display_id() {
+        assert_eq!(display_id(Some(&[10, 20]), 1, 30), None);
+    }
+
+    #[test]
+    fn only_full_screen_follows_a_new_primary_monitor() {
+        assert_eq!(display_id(None, 0, 20), Some(1));
+        assert_eq!(display_id(Some(&[10, 20]), 0, 20), Some(2));
     }
 
     #[test]
