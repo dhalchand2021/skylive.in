@@ -2344,10 +2344,25 @@ class SafetyGate:
         return v
 
 
+# A terminal confirmation waits this long for an answer; a timeout is a
+# refusal (fail-closed), in the terminal prompt and for the Windows F8/F9 keys.
+CONFIRM_TIMEOUT_S = 60
+
+
+def confirm_prompt(cmd: Command, verdict: Verdict, keys: bool = False) -> str:
+    """The line a terminal confirmation shows before it waits for an answer.
+    `keys`: ask for F8/F9 instead of a typed y/N - the keys answer it without
+    the terminal having focus (Windows live, brain/loop.py `_ask_terminal`),
+    so the prompt must not offer a typed answer the code never reads."""
+    if keys:
+        return f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? (or press F8 to run / F9 to skip) "
+    return f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
+
+
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
-    prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
+    prompt = confirm_prompt(cmd, verdict)
     try:
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(CONFIRM_TIMEOUT_S):
             # Keys typed before the prompt opened are discarded; a failed
             # discard raises, so it counts as no.
             answer = await asyncio.to_thread(ask_line, prompt)

@@ -48,10 +48,12 @@ from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
+    CONFIRM_TIMEOUT_S,
     FOCUS_KEYS,
     MODIFIER_KEYS,
     SafetyGate,
     Verdict,
+    confirm_prompt,
     leaves_field_at,
 )
 from ..safety.acting import acting
@@ -75,6 +77,14 @@ LET_GO_TIMEOUT_S = 3.0
 ANSWER_KEY = "user key_down"
 ANSWER_GRACE_S = 0.1
 RETURN_KEYCODES = frozenset({0x0D}) if sys.platform == "win32" else frozenset({36, 76})
+# Windows live: F8 / F9 answer a terminal confirmation without the terminal
+# having focus (VK_F8, VK_F9, act/windows.py VK_NAMES). The input monitor
+# already reports the virtual-key code; these keys produce no character, so
+# they do not type into whatever window is in front. They still reach that
+# window's own F8/F9 binding while the hook is listen-only.
+CONFIRM_YES_VK = frozenset({0x77})
+CONFIRM_NO_VK = frozenset({0x78})
+CONFIRM_KEYS_VK = CONFIRM_YES_VK | CONFIRM_NO_VK
 # The sink saw a stop after its last await before posting the line: the
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"
@@ -224,6 +234,11 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # Windows live CLI: the agent moves focus, so the terminal may not be
+    # able to receive the answer to a terminal confirmation. F8 (yes) and F9
+    # (no) from the input monitor answer it instead, without spawning the
+    # blocking terminal read (cli.py sets this only for live runs on Windows).
+    confirm_keys: bool = False
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -480,6 +495,10 @@ class Brain:
         self._answering = False
         self._asked_t = float("inf")
         self._answered_t = float("-inf")
+        # Windows live: F8/F9 answer the open confirmation (see
+        # CONFIRM_KEYS_VK). None: not waiting for a key. The answer is in
+        # this Future, a plain bool; the terminal prompt still runs alongside.
+        self._confirm_answer: asyncio.Future[bool] | None = None
         # User takeovers that were not ignored: the CLI stops a type line
         # when this changes while it types (Executor.user_event_count).
         self.takeovers = 0
@@ -548,6 +567,19 @@ class Brain:
         # other key at or after the close is a takeover.
         return at < self._answered_t or (keycode in RETURN_KEYCODES and at - self._answered_t < ANSWER_GRACE_S)
 
+    def _answer_key(self, keycode: int | None) -> bool:
+        """Did this key answer the open terminal confirmation (F8 yes, F9 no,
+        Windows live only)? The monitor reports the virtual-key code; one
+        key fills the open Future once and stops the terminal prompt."""
+        future = self._confirm_answer
+        if future is None or future.done() or keycode not in CONFIRM_KEYS_VK:
+            return False
+        if resolve_platform(self.cfg.platform) != "windows":
+            return False
+        future.set_result(keycode in CONFIRM_YES_VK)
+        self._log("confirm_key", key=keycode)
+        return True
+
     def interrupt(self, reason: str = "user input", keycode: int | None = None, at: float | None = None) -> None:
         """Called from the input monitor (on the loop) when the user takes
         over. `at`: time.monotonic when the key was pressed (None: now)."""
@@ -555,6 +587,9 @@ class Brain:
             # The user is typing the answer to a terminal confirmation (y,
             # Return), or its Return arrived late: not a takeover. The kill
             # switch (Esc twice) and a mouse takeover still stop the line.
+            # On Windows live F8/F9 answer the same prompt by filling the
+            # Future the prompt is waiting on.
+            self._answer_key(keycode)
             self._log("interrupt_ignored", reason=reason)
             return
         if reason.startswith("user"):
@@ -1127,9 +1162,17 @@ class Brain:
 
     async def _ask_terminal(self, confirm, c: Command, v: Verdict) -> bool:
         """One terminal confirmation (the gate's, or `_ask_to_adopt`'s). While
-        it is open the keys the user types are the answer, not a takeover."""
+        it is open the keys the user types are the answer, not a takeover.
+        With `cfg.confirm_keys` (Windows live CLI where the agent moves focus)
+        F8/F9 from the input monitor answer it instead: the prompt is printed
+        once and only the Future is awaited, so no blocking terminal read is
+        started. `confirm` still runs without confirm_keys, unchanged."""
         self._answering = True
         self._asked_t = time.monotonic()
+        future: asyncio.Future[bool] | None = None
+        if self.cfg.confirm_keys and resolve_platform(self.cfg.platform) == "windows" and not self.cfg.app_client:
+            future = asyncio.get_running_loop().create_future()
+            self._confirm_answer = future
         try:
             if self.front_app is not None:
                 # Every prompt records the app in front again (an approved
@@ -1142,8 +1185,17 @@ class Brain:
                 if front is None or front != self._answered_in:
                     self._refocus_target = front
                     self._target_pending = False
-            ok = await confirm(c, v)
+            if future is None:
+                ok = await confirm(c, v)
+            else:
+                self.print(confirm_prompt(c, v, keys=True))
+                try:
+                    async with asyncio.timeout(CONFIRM_TIMEOUT_S):
+                        ok = await future
+                except TimeoutError:
+                    ok = False
         finally:
+            self._confirm_answer = None
             self._answering = False
             self._answered_t = time.monotonic()
             if self.front_app is not None:
