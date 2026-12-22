@@ -12,7 +12,7 @@ import socket
 import sys
 import textwrap
 import time
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from pathlib import Path
 from typing import TextIO
 
@@ -1352,13 +1352,58 @@ def cmd_replay(args) -> int:
 
 
 # ----------------------------------------------------------------------- bench
+async def _bench_provider_probe(spec: str, cfg: Config) -> tuple[bool, str]:
+    import httpx
+
+    from .providers._http import aclose_all
+
+    try:
+        return await _ping(spec, cfg)
+    finally:
+        # A disconnect while closing this loop's sockets must not hide the probe result.
+        with suppress(httpx.CloseError, OSError):
+            await aclose_all()
+
+
 def cmd_bench(args) -> int:
     if args.target == "live" and sys.platform == "win32":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
+    if args.target == "provider":
+        if args.n is not None or args.runs is not None:
+            print(
+                "Use --provider-n for bench provider. -n counts capture samples and --runs counts Live runs.",
+                file=sys.stderr,
+            )
+            return 2
+        if args.json is not None or args.out_dir is not None:
+            print("--json and --out-dir require bench live", file=sys.stderr)
+            return 2
+        if args.provider is None or not args.provider.strip():
+            print("bench provider requires --provider VENDOR:MODEL", file=sys.stderr)
+            return 2
+        if args.provider_n <= 0:
+            print("--provider-n must be positive", file=sys.stderr)
+            return 2
+        cfg = _config_from_args(args)
+        exit_code = 0
+        try:
+            for _ in range(args.provider_n):
+                ok, message = asyncio.run(_bench_provider_probe(args.provider, cfg))
+                print(f"{args.provider}: {message}")
+                if not ok:
+                    exit_code = 1
+        except KeyboardInterrupt:
+            return 130
+        return exit_code
+    # Apply defaults after checking for explicit counts meant for another target.
+    if args.target == "capture" and args.n is None:
+        args.n = 10
     if args.target == "live":
         from .bench_live import bench_live
 
+        if args.runs is None:
+            args.runs = 10
         cfg = _config_from_args(args)
         try:
             return asyncio.run(bench_live(args, cfg))
@@ -1517,14 +1562,14 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("run", nargs="?", default="runs", help="run file or runs/ directory (latest)")
     rp.set_defaults(func=cmd_replay)
 
-    b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
+    b = sub.add_parser("bench", help="measure capture, provider or Live mode latency")
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
-    b.add_argument("-n", type=int, default=10)
-    b.add_argument("--provider", help="also ping this provider")
-    b.add_argument("--provider-n", type=int, default=3)
+    b.add_argument("target", nargs="?", default="capture", choices=["capture", "provider", "live"])
+    b.add_argument("-n", type=int, help="capture samples (default: 10)")
+    b.add_argument("--provider", help="ping this provider")
+    b.add_argument("--provider-n", type=int, default=3, help="provider probes (default: 3)")
     lb = b.add_argument_group("bench live (FixtureApp, background mode, scripted WAV request)")
-    lb.add_argument("--runs", type=int, default=10)
+    lb.add_argument("--runs", type=int, help="Live benchmark runs (default: 10)")
     lb.add_argument("--modes", default="live,planner", help="comma list: live, planner")
     lb.add_argument(
         "--clients",
