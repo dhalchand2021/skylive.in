@@ -43,6 +43,7 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.draft = "open the Downloads folder"
     s.ask("open the Downloads folder")
     #expect(s.pendingText.isEmpty)
+    #expect(s.promptHistory.older(from: s.draft) == nil)
     #expect(s.answerIsProblem)
     #expect(s.answer?.contains("Screen Recording is off for Freefall") == true)
     #expect(s.draft == "open the Downloads folder", "the request can be sent again once it is fixed")
@@ -106,4 +107,19 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.quietSessions = true
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
+}
+
+@MainActor @Test func arrowKeysRecallTypedRequestsAndRestoreTheDraft() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .allowed))
+    s.ask("open Calculator")
+    s.ask("scroll down")
+    s.ask("model title", replay: true)
+    s.draft = "my draft"
+    #expect(!s.recallPrompt(key: 126, modifiers: [], composing: true))
+    #expect(!s.recallPrompt(key: 126, modifiers: .shift, composing: false))
+    for (key, expected) in [(126, "scroll down"), (126, "open Calculator"),
+                            (125, "scroll down"), (125, "my draft")] {
+        #expect(s.recallPrompt(key: UInt16(key), modifiers: [.function, .numericPad], composing: false))
+        #expect(s.draft == expected)
+    }
 }

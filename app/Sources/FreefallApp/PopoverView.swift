@@ -12,6 +12,7 @@ struct PopoverView: View {
     var maximumHeight: CGFloat?
     @ViewState private var activityHeight: CGFloat = 0
     @FocusState var askFocused: Bool
+    @ViewState private var historyMonitor: Any?
 
     /// The controller for the popover or the floating window. AppKit places
     /// the popover from the view's size when the controller is attached, so
@@ -174,18 +175,44 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(state.companion.talk.display)")
-            TextField("Ask Freefall to do something", text: $state.draft)
+            TextField("Ask Freefall to do something", text: Binding(
+                get: { state.draft },
+                set: { text in
+                    if text != state.draft { state.promptHistory.reset() }
+                    state.draft = text
+                }))
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)
                 .focused($askFocused)
                 .onSubmit { state.ask(state.draft) }
+                .onChange(of: askFocused, initial: true) { _, focused in
+                    if focused { startHistoryKeys() } else { stopHistoryKeys() }
+                }
+                .onDisappear { stopHistoryKeys() }
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
         .frame(height: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.field).fill(P.surfaceSunken))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.field).stroke(askFocused ? P.canopy.opacity(0.6) : P.hairline, lineWidth: askFocused ? 1.5 : 0.5))
+    }
+
+    // The AppKit field editor consumes arrows before SwiftUI move commands.
+    private func startHistoryKeys() {
+        guard historyMonitor == nil else { return }
+        historyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak state, weak window = NSApp.keyWindow] event in
+            guard let state, let window, event.window === window, window.isKeyWindow,
+                  let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+                  state.recallPrompt(key: event.keyCode, modifiers: event.modifierFlags,
+                                     composing: editor.hasMarkedText()) else { return event }
+            return nil
+        }
+    }
+
+    private func stopHistoryKeys() {
+        if let historyMonitor { NSEvent.removeMonitor(historyMonitor) }
+        historyMonitor = nil
     }
 
     /// The talk shortcut, in words, right under the field (users asked for a
