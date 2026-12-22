@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Small checks of the CI gate (make ci) that no off-the-shelf tool does. Stdlib only.
 
-    python3 scripts/ci/gate.py pins [--out FILE]   every Python dependency is pinned exactly;
-                                                   writes them (markers dropped) for pip-audit
+    python3 scripts/ci/gate.py pins [--out FILE [--audit-extra]]
+                                                   check exact pins; optionally write one version per
+                                                   package and audit additional versions separately
     python3 scripts/ci/gate.py audit-ignores [--pip-audit PATH]
                                                    each --ignore-vuln in make ci-deps is listed in
                                                    AUDIT_IGNORES and its package is still pinned at
@@ -24,7 +25,10 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
+from collections.abc import Iterator
+from itertools import zip_longest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -32,6 +36,16 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 
 # ---------------------------------------------------------------- pins
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==([A-Za-z0-9.+!-]+)$")
+
+
+def audit_batches(lines: list[str]) -> Iterator[list[str]]:
+    """pip-audit rejects two versions of one distribution in a single input."""
+    by_name: dict[str, list[str]] = {}
+    for line in lines:
+        name = _norm(line.split("==")[0])
+        by_name.setdefault(name, []).append(line)
+    for batch in zip_longest(*by_name.values()):
+        yield [line for line in batch if line is not None]
 
 
 def pyproject_pins() -> tuple[list[str], list[str]]:
@@ -54,10 +68,34 @@ def pyproject_pins() -> tuple[list[str], list[str]]:
     return problems, lines
 
 
-def pins(out: Path | None) -> list[str]:
+def pins(out: Path | None, *, audit_extra: bool = False) -> list[str]:
     """Every requirement in pyproject.toml (runtime, build and every extra) must be `name==version`."""
     problems, lines = pyproject_pins()
-    if out and not problems:
+    if problems:
+        return problems
+    if audit_extra:
+        if out is None:
+            return ["--audit-extra requires --out for the main audit"]
+        batches = audit_batches(lines)
+        lines = next(batches, [])
+        # Keep the Makefile's file-specific advisory exceptions off additional versions.
+        with tempfile.TemporaryDirectory() as tmp:
+            req = Path(tmp) / "pins.txt"
+            cmd = [
+                sys.executable,
+                "-m",
+                "pip_audit",
+                "--strict",
+                "--progress-spinner",
+                "off",
+                "--no-deps",
+                "--disable-pip",
+            ]
+            for batch in batches:
+                req.write_text("\n".join(batch) + "\n", encoding="utf-8")
+                if subprocess.run([*cmd, "-r", str(req)]).returncode:
+                    return ["pip-audit failed for additional Python dependency pins"]
+    if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("".join(line + "\n" for line in sorted(lines, key=str.lower)))
     return problems
@@ -88,7 +126,7 @@ def _norm(name: str) -> str:
 def file_pins(rel: str) -> dict[str, str]:
     """name -> version in one file pip-audit reads (the generated pins come from pyproject.toml)."""
     if rel == GENERATED_PINS:
-        lines = pyproject_pins()[1]
+        lines = next(audit_batches(pyproject_pins()[1]), [])
     else:
         path = ROOT / rel
         lines = path.read_text().splitlines() if path.is_file() else []
@@ -318,6 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pins")
     p.add_argument("--out", type=Path)
+    p.add_argument("--audit-extra", action="store_true")
     a = sub.add_parser("audit-ignores")
     a.add_argument("--pip-audit", help="also ask this pip-audit whether an ignored advisory has a fix")
     sub.add_parser("leaks")
@@ -325,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("workflows")
     args = ap.parse_args(argv)
     if args.cmd == "pins":
-        problems = pins(args.out)
+        problems = pins(args.out, audit_extra=args.audit_extra)
     elif args.cmd == "audit-ignores":
         problems = audit_ignores(args.pip_audit)
     elif args.cmd == "leaks":

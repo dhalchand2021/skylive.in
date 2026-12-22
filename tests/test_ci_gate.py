@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -91,6 +92,29 @@ def test_every_python_dependency_is_pinned_exactly(gate, tmp_path):
     assert gate.pins(out) == []
     lines = out.read_text().splitlines()
     assert lines and all("==" in line and ";" not in line for line in lines)
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_audit_checks_each_platform_pin_separately_and_propagates_failure(gate, monkeypatch, tmp_path, exit_code):
+    batches = []
+
+    def audit(cmd):
+        lines = Path(cmd[-1]).read_text().splitlines()
+        assert "--strict" in cmd and "--ignore-vuln" not in cmd
+        batches.append(lines)
+        return subprocess.CompletedProcess(cmd, returncode=exit_code)
+
+    monkeypatch.setattr(gate.subprocess, "run", audit)
+    out = tmp_path / "pins.txt"
+    assert gate.main(["pins", "--audit-extra", "--out", str(out)]) == exit_code
+    assert batches and all(not line.startswith("pillow==") for batch in batches for line in batch)
+    if not exit_code:
+        primary = out.read_text().splitlines()
+        assert gate.file_pins(gate.GENERATED_PINS) == gate.file_pins(str(out))
+        batches.append(primary)
+        assert sorted(line for batch in batches for line in batch) == sorted(gate.pyproject_pins()[1])
+        for batch in batches:
+            assert len({line.split("==")[0] for line in batch}) == len(batch)
 
 
 def test_leak_patterns(gate):

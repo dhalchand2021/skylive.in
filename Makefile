@@ -277,7 +277,7 @@ ci-secrets: tools-gitleaks
 # with the Pillow bump once a release with the fix ships; `gate.py
 # audit-ignores` fails once it does, or once the pin moves with the ignore left.
 ci-deps: tools-python tools-cargo-deny
-	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
+	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt --audit-extra
 	$(TPY)/python scripts/ci/gate.py audit-ignores --pip-audit $(TPY)/pip-audit
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip --ignore-vuln CVE-2026-137940 -r .scratch/ci/pins.txt
 	@if [ -f scripts/brain-lock.txt ]; then \
