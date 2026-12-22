@@ -450,3 +450,103 @@ def test_visual_diff_draws_in_memory_red_crosshair_without_mutating_prev_frame()
     assert captured[1][0].jpeg != img1  # annotated in-memory copy
     assert f1.jpeg == img1  # original frame untouched
     assert "red crosshair on Image 1" in provider.calls[1]["messages"][-1].content
+
+
+def test_missed_click_unchanged_frame_marks_single_image_and_norm1000_aligns():
+    import io
+    from PIL import Image
+
+    from freefall.brain.loop import _annotate_click_points
+
+    def make_jpeg(size: tuple[int, int], color: tuple[int, int, int]) -> bytes:
+        img = Image.new("RGB", size, color)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=90)
+        return buf.getvalue()
+
+    # Tiny frame, invalid bytes, and >3 clicks all stay safe.
+    tiny = _frame(1, payload=make_jpeg((16, 16), (240, 240, 240)), w=16, h=16)
+    tiny_marked = _annotate_click_points(tiny, [(0, 0), (8, 8), (15, 15), (4, 4)])
+    assert tiny_marked is not None and tiny_marked.jpeg != tiny.jpeg
+    assert _annotate_click_points(_frame(1, payload=b"not-a-jpeg", w=320, h=180), [(10, 10)]) is None
+
+    # Norm1000 click (500, 500) on a 320x180 unchanged frame: still sends 1 image (#624),
+    # marks pixel (160, 90) in-memory without mutating the original frame, and omits "Visual diff".
+    img1 = make_jpeg((320, 180), (240, 240, 240))
+    f1 = _frame(1, payload=img1, w=320, h=180)
+    brain, provider, ring = _make_live_brain(
+        ["click 500 500 left\n", 'done "ok"\n'],
+        turn_history=2,
+        compare_prev_frame=True,
+        state_diff=True,
+        coordinate_space="norm1000",
+    )
+    ring.push(f1)
+    captured: list[list[Frame]] = []
+    orig_stream = provider.stream
+
+    async def spy_stream(messages, *, images=(), **kwargs):
+        captured.append(list(images))
+        async for chunk in orig_stream(messages, images=images, **kwargs):
+            yield chunk
+
+    provider.stream = spy_stream
+    res = asyncio.run(brain.run("click center"))
+    assert res.status == "done" and len(captured) == 2
+    assert len(captured[1]) == 1
+    assert captured[1][0].jpeg != img1
+    assert f1.jpeg == img1
+    with Image.open(io.BytesIO(captured[1][0].jpeg)) as im:
+        r, g, b = im.getpixel((160, 90))
+        assert r > 180 and g < 90 and b < 90
+    t2_ctx = provider.calls[1]["messages"][-1].content
+    assert "Visual diff" not in t2_ctx
+    assert "red crosshair on Image 1" in t2_ctx
+    assert "no visible screen change" in t2_ctx
+
+
+def test_visual_diff_redacts_typed_text_in_hint_and_run_logs():
+    import io
+    from PIL import Image
+
+    def make_jpeg(color: tuple[int, int, int]) -> bytes:
+        img = Image.new("RGB", (160, 90), color)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+        return buf.getvalue()
+
+    f1 = _frame(1, payload=make_jpeg((240, 240, 240)), w=160, h=90)
+    f2 = _frame(2, payload=make_jpeg((210, 220, 230)), w=160, h=90)
+    events: list[tuple[str, dict]] = []
+
+    class FakeTel:
+        def event(self, type_: str, **fields):
+            events.append((type_, fields))
+
+    brain, provider, ring = _make_live_brain(
+        ['type "top-secret-password"\n', 'done "entered"\n'],
+        turn_history=2,
+        compare_prev_frame=True,
+        state_diff=True,
+        telemetry=FakeTel(),
+    )
+    ring.push(f1)
+    orig_exec = brain.executor.execute
+
+    async def fake_exec(cmd, frame):
+        res = await orig_exec(cmd, frame)
+        ring.push(f2)
+        return res
+
+    brain.executor.execute = fake_exec
+    res = asyncio.run(brain.run("enter text"))
+    assert res.status == "done"
+    t2_ctx = provider.calls[1]["messages"][-1].content
+    diff_lines = [ln for ln in t2_ctx.splitlines() if "Visual diff" in ln]
+    assert len(diff_lines) == 1
+    assert "type [redacted]" in diff_lines[0] and "top-secret-password" not in diff_lines[0]
+    turn_logs = [f for kind, f in events if kind == "turn"]
+    assert len(turn_logs) == 2
+    logged_diff = [ln for ln in turn_logs[1]["context"].splitlines() if "Visual diff" in ln]
+    assert len(logged_diff) == 1
+    assert "type [redacted]" in logged_diff[0] and "top-secret-password" not in logged_diff[0]

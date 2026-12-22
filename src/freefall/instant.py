@@ -161,6 +161,8 @@ _ZH_OPEN_NEW_LEAD = re.compile(
 _ZH_OPEN_DOC_TAIL = (
     "文档",
     "文件",
+    "文件夹",
+    "目录",
     "表格",
     "工作簿",
     "幻灯片",
@@ -170,10 +172,36 @@ _ZH_OPEN_DOC_TAIL = (
     "标签页",
     "窗口",
     "照片",
+    "图片",
+    "视频",
     "笔记",
     "邮件",
 )
-_EN_OPEN_DOC_TAIL = re.compile(r"\b(?:document|doc|file|spreadsheet|workbook|presentation|slide)\b$", re.I)
+# Folder/library aliases that open the OS folder when spoken directly ("打开文档",
+# "打开图片"), but mean "open a document/image/..." for the planner when prefixed
+# by an indefinite classifier ("打开一个文档", "打开个图片").
+_ZH_FOLDER_ALIAS_KEYS = frozenset(
+    {
+        "桌面",
+        "下载",
+        "下载文件夹",
+        "文档",
+        "我的文档",
+        "图片",
+        "音乐",
+        "视频",
+        "主目录",
+        "用户目录",
+        "此电脑",
+        "我的电脑",
+        "计算机",
+        "回收站",
+    }
+)
+_EN_OPEN_DOC_TAIL = re.compile(
+    r"\b(?:document|doc|file|spreadsheet|sheet|worksheet|workbook|presentation|slides?|deck|pdf)\b$",
+    re.I,
+)
 _ZH_DRIVE = re.compile(r"^(?:打开|进入)?\s*([a-zA-Z])\s*盘$")
 _EN_DRIVE = re.compile(r"^open\s+(?:(?:the\s+)?([a-zA-Z])\s+drive|drive\s+([a-zA-Z])|([a-zA-Z]):\\?)$", re.I)
 _ZH_FIND_FILE = re.compile(
@@ -641,8 +669,12 @@ def match(
             return None
         if raw_target and (alias := _match_open_alias(raw_target)):
             return Intent("open", text=alias)
-        raw_target = _ZH_OPEN_INDEF_LEAD.sub("", raw_target).strip()
+        stripped_target = _ZH_OPEN_INDEF_LEAD.sub("", raw_target).strip()
+        had_indef = stripped_target != raw_target
+        raw_target = stripped_target
         if raw_target:
+            if had_indef and raw_target.lower() in _ZH_FOLDER_ALIAS_KEYS:
+                return None
             if alias := _match_open_alias(raw_target):
                 return Intent("open", text=alias)
             if not _ZH_TASKY.search(raw_target):
@@ -709,7 +741,8 @@ def match(
             or _ARTICLE.match(name)
             or _TASKY.search(name)
             or _EN_OPEN_DOC_TAIL.search(name)
-            or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
+            or name.lower()
+            in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab", "folder", "directory"}
         ):
             return None
         return Intent("open", text=name)

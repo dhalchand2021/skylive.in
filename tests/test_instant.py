@@ -597,16 +597,39 @@ def test_mandarin_open_strips_modal_particles_and_routes_new_window_to_planner()
         "打开另一个浏览器",
         "打开Word文档。",
         "打开一个Word文档",
+        "打开一个文档。",
+        "打开个文档",
+        "打开一个图片",
+        "打开一个视频",
+        "打开一个音乐",
+        "打开一个下载",
+        "打开文件夹",
+        "打开一个文件夹",
+        "打开项目文件夹",
+        "打开工作目录",
+        "打开产品图片",
         "打开WPS文档",
         "打开Excel表格",
         "打开PPT文件",
         "open word document",
+        "open word doc",
         "open excel file",
+        "open excel sheet",
+        "open pdf",
+        "open folder",
+        "open the folder",
+        "open directory",
     ):
         assert instant.match(phrase, platform="windows") is None, phrase
-    # Known folder aliases ("文档" / "我的文档") and real app names still open instantaneously.
+    # Known folder aliases ("文档" / "我的文档" / "图片" / "下载文件夹") and real app names still open instantaneously.
     assert instant.match("打开文档", platform="windows") == instant.Intent("open", text="Documents")
     assert instant.match("打开我的文档", platform="windows") == instant.Intent("open", text="Documents")
+    assert instant.match("打开图片", platform="windows") == instant.Intent("open", text="Pictures")
+    assert instant.match("打开视频", platform="windows") == instant.Intent("open", text="Videos")
+    assert instant.match("打开下载文件夹", platform="windows") == instant.Intent("open", text="Downloads")
+    assert instant.match("打开主目录", platform="windows") == instant.Intent("open", text="Home")
+    assert instant.match("open Documents", platform="windows") == instant.Intent("open", text="Documents")
+    assert instant.match("open the Downloads folder", platform="windows") == instant.Intent("open", text="Downloads")
     assert instant.match("打开Word", platform="windows") == instant.Intent("open", text="Word")
     assert instant.match("打开WPS", platform="windows") == instant.Intent("open", text="WPS")
 
