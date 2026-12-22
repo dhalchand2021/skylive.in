@@ -143,7 +143,13 @@ BACKGROUND_HINT = (
     "Keys go to the app you last opened or clicked in, so system-wide shortcuts (Spotlight, the app switcher, "
     'Mission Control) do nothing: open an app with open "Name", and click inside a window before typing or '
     "pressing keys there. An app you open stays behind the window in front in this mode (it never comes to "
-    "the front), and keys go to it all the same: never open it again to bring it forward."
+    "the front), and keys go to it all the same: never open it again to bring it forward. "
+    "While it is hidden behind another window the screenshot cannot show it, and inspect only zooms the "
+    "screenshot, so it cannot show it either: do not inspect to look for it or to check your work there. "
+    "Only in that case, when the commands for the task are listed as (ok) under Confirmed commands and no "
+    "Feedback line reports a problem, write done with what you did and say that you could not see the "
+    "result. An (ok) says the command was sent, not that it worked: when the window you act in is visible, "
+    "check the result on the screenshot, and a Feedback line always comes before this advice."
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
