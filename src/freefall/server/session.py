@@ -1672,14 +1672,18 @@ class Session:
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
-            for job in (self.transcription, self.job):
-                if job and not job.done() and job != asyncio.current_task():
-                    job.cancel()
-                    cancelled.append(job)
+            # Every job this session started, finished or not. A finished one
+            # is collected too: its exception is retrieved here, so a speech or
+            # planning failure that landed while the client was going away does
+            # not also leave "Task exception was never retrieved" in brain.log.
+            jobs = [job for job in (self.transcription, self.job) if job and job != asyncio.current_task()]
+            cancelled = [job for job in jobs if not job.done()]
+            for job in cancelled:
+                job.cancel()
             # Cancel all before waiting so the planner cannot send another
             # command while the speech recognizer closes, and a Live batch
             # has let go of the turn before the next request is accepted.
-            waits = [asyncio.gather(*cancelled, return_exceptions=True)]
+            waits = [asyncio.gather(*jobs, return_exceptions=True)]
             if tools:
                 # A cancelled Live tool lets go of the turn first, then sends
                 # its "stopped by the user" reply. A stalled provider socket can
