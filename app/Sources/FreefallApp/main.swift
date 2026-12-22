@@ -199,7 +199,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let content = w.convertToScreen(v.convert(v.bounds, to: nil))
         if CommandBox.fits(content, in: screen.visibleFrame) { return }
         popover.performClose(nil)
-        showCommandPanel(on: screen)
+        // The window takes the popover's place: it opened under the menu-bar
+        // icon, and jumping to the middle of the screen as a task started put
+        // it right where Drive mode was about to draw.
+        showCommandPanel(on: screen, topLeft: CGPoint(x: content.minX, y: content.maxY))
     }
 
     /// macOS acts on this shortcut itself: an input-source shortcut
@@ -222,12 +225,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// when the window closes.
     private var panelWatch: [NSObjectProtocol] = []
 
+    /// Where the user last dragged the floating box (its top-left, screen
+    /// points): it reopens there. Only the user's own drags are kept.
+    private var draggedPanelSpot: CGPoint? {
+        get {
+            guard let a = UserDefaults.standard.array(forKey: "commandBoxTopLeft") as? [Double], a.count == 2 else { return nil }
+            return CGPoint(x: a[0], y: a[1])
+        }
+        set {
+            if let p = newValue { UserDefaults.standard.set([p.x, p.y], forKey: "commandBoxTopLeft") }
+            else { UserDefaults.standard.removeObject(forKey: "commandBoxTopLeft") }
+        }
+    }
+
+    /// Where the open box's top-left stays while its content grows or a task
+    /// runs (the popover's spot, the user's drag, or the default). Only a
+    /// drag moves it.
+    private var panelAnchor: CGPoint?
+
+    /// The box at its anchor, kept inside the visible frame.
+    func placePanel(_ p: NSWindow, in visible: CGRect) {
+        guard let tl = panelAnchor else {
+            let inside = CommandBox.clamped(p.frame, to: visible)
+            if inside != p.frame { p.setFrame(inside, display: true) }
+            return
+        }
+        let want = CGRect(x: tl.x, y: tl.y - p.frame.height, width: p.frame.width, height: p.frame.height)
+        let inside = CommandBox.clamped(want, to: visible)
+        if inside != p.frame { p.setFrame(inside, display: true) }
+    }
+
     /// The floating command box, on `screen` or else the screen the pointer
     /// is on, sized for it and placed inside its visible frame. Freefall is
     /// made the active app first, so typing and Esc go to the box even when
     /// it opens from a menu-bar click (or the popover fallback) while
     /// another app is in front.
-    func showCommandPanel(on screen: NSScreen? = nil) {
+    func showCommandPanel(on screen: NSScreen? = nil, topLeft popoverSpot: CGPoint? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         popover.performClose(nil)
         if let p = commandPanel, p.isVisible, screen == nil || p.screen == screen {
@@ -251,15 +284,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         p.isReleasedWhenClosed = false
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         p.setAccessibilityLabel("Freefall command box")
-        p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
+        if let tl = popoverSpot {
+            p.setFrameOrigin(CommandBox.clamped(CGRect(x: tl.x, y: tl.y - p.frame.height, width: p.frame.width,
+                                                       height: p.frame.height), to: screen.visibleFrame).origin)
+        } else if let tl = draggedPanelSpot, let saved = NSScreen.screens.first(where: { $0.visibleFrame.contains(tl) }) {
+            p.setFrameOrigin(CommandBox.clamped(CGRect(x: tl.x, y: tl.y - p.frame.height, width: p.frame.width,
+                                                       height: p.frame.height), to: saved.visibleFrame).origin)
+        } else {
+            p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
+        }
+        panelAnchor = CGPoint(x: p.frame.minX, y: p.frame.maxY)
         stopPanelWatch()
         let center = NotificationCenter.default
         panelWatch = [
-            center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak p] _ in
+            center.addObserver(forName: NSWindow.didResizeNotification, object: p, queue: .main) { [weak self, weak p] _ in
                 MainActor.assumeIsolated {
-                    guard let p else { return }
-                    let inside = CommandBox.clamped(p.frame, to: (p.screen ?? screen).visibleFrame)
-                    if inside != p.frame { p.setFrame(inside, display: true) }
+                    guard let self, let p else { return }
+                    self.placePanel(p, in: (p.screen ?? screen).visibleFrame)
+                }
+            },
+            // A drag (the mouse is down, and not by Drive mode) is the user's:
+            // remember it. Any other move (AppKit re-placing the box as a task
+            // runs) goes back to the anchor.
+            center.addObserver(forName: NSWindow.didMoveNotification, object: p, queue: .main) { [weak self, weak p] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let p else { return }
+                    if NSEvent.pressedMouseButtons & 1 != 0, !InjectedInput.shared.posting {
+                        let spot = CGPoint(x: p.frame.minX, y: p.frame.maxY)
+                        self.panelAnchor = spot
+                        self.draggedPanelSpot = spot
+                    } else {
+                        self.placePanel(p, in: (p.screen ?? screen).visibleFrame)
+                    }
                 }
             },
             center.addObserver(forName: NSWindow.willCloseNotification, object: p, queue: .main) { [weak self] note in
