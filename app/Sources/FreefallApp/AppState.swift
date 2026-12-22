@@ -140,9 +140,8 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
-                active.close()
-                session = nil
+            if mode != oldValue, session != nil {
+                closeSession()
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
                 // Live sends no request that would reconnect: without a new
@@ -735,14 +734,21 @@ final class AppState: ObservableObject {
 
     private var connectionAttempt = UUID()
 
+    /// A held Talk belongs to the session being closed. Invalidate its audio
+    /// callbacks before closing, even on the last frame of the first look.
+    private func closeSession() {
+        discardTalkOnDisconnect()
+        session?.close()
+        session = nil
+    }
+
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
         connectionAttempt = attempt
-        session?.close()
-        session = nil
+        closeSession()
         brainReportsVoiceLocal = nil  // the next brain says for itself
         brainReportsSpecs = []
         brainReportsDecider = nil
@@ -890,8 +896,7 @@ final class AppState: ObservableObject {
     }
 
     func openSession(at url: URL) {
-        session?.close()
-        session = nil
+        closeSession()
         var cfg = SessionConfig()
         if let own = brain.ownerConnection(for: url) {
             // Only the brain this app started, at the address it bound.
@@ -961,8 +966,7 @@ final class AppState: ObservableObject {
             // close before anything is sent, and ask with that company named.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else {
-                s.close()
-                self.session = nil
+                self.closeSession()
                 self.status = .off
                 if self.live { self.endLive(notify: false) }
                 self.needsDisclosure = true
@@ -993,6 +997,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            self.discardTalkOnDisconnect()
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
@@ -1143,8 +1148,7 @@ final class AppState: ObservableObject {
         firstLook = false
         forcedMode = nil
         pendingText.removeAll()
-        session?.close()
-        session = nil
+        closeSession()
         status = .off
         // No Demo brain stays behind before the consent; after it, the next
         // connect restarts the brain with the chosen model anyway.
@@ -1203,7 +1207,8 @@ final class AppState: ObservableObject {
                 self.overlay.model.setMicLevel(lv)
             }
         }
-        mic.onChunk = { [weak self] c in
+        let talkSession = requiresLive ? nil : session
+        mic.onChunk = { [weak self, weak talkSession] c in
             guard let self else { return }
             self.audioWatchLock.lock()
             let current = self.audioGeneration
@@ -1211,7 +1216,7 @@ final class AppState: ObservableObject {
             guard current == gen else { return }
             if requiresLive && !self.live { return }
             self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
+            (requiresLive ? self.session : talkSession)?.sendAudio(c, seq: self.audioSeq)
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()
@@ -1351,10 +1356,18 @@ final class AppState: ObservableObject {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return
         }
-        if session == nil || status != .connected { connect() }
-        session?.resumeInput()
+        guard let session, status == .connected else {
+            if status != .connecting { connect() }
+            if case .unreachable = status {
+                overlay.model.showError("Open Freefall to retry the connection.")
+            } else {
+                overlay.model.showError("Connecting. Talk again when ready.")
+            }
+            return
+        }
+        session.resumeInput()
         mic.deviceID = chosenMicrophone
-        session?.beginTalk()
+        session.beginTalk()
         beginAudioCapture(requiresLive: false)
         do {
             try mic.start()
@@ -1373,6 +1386,17 @@ final class AppState: ObservableObject {
         listening = false
         session?.endAudio()
         overlay.model.set(state: .thinking)
+    }
+
+    private func discardTalkOnDisconnect() {
+        guard listening else { return }
+        // Do not submit a partial request when the key is released on a new session.
+        endAudioCapture()
+        mic.onChunk = nil
+        mic.stop()
+        listening = false
+        overlay.model.setMicLevel(0)
+        overlay.model.showError("Connection changed. Recording discarded.")
     }
 
     // MARK: - Companion: microphone, answer, memory
