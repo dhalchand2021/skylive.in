@@ -52,8 +52,12 @@ class SCKBackend:
     name = "screencapturekit"
 
     def __init__(self, exclude_bundle_ids: list[str] | None = None, shows_cursor: bool = True):
-        import ScreenCaptureKit  # noqa: F401  (import check)
+        import ScreenCaptureKit as SCK
 
+        # The module exists on macOS 12 and 13, SCScreenshotManager does not:
+        # without this check the first grab fails with an AttributeError.
+        if not hasattr(SCK, "SCScreenshotManager"):
+            raise CaptureError("ScreenCaptureKit on this Mac has no SCScreenshotManager (macOS 14 or newer is needed)")
         self.exclude = set(exclude_bundle_ids or [])
         self.shows_cursor = shows_cursor
         self._filter = None
@@ -107,7 +111,10 @@ class SCKBackend:
         )
         if image is None:
             raise CaptureError(f"capture failed: {error}")
-        return _cgimage_to_pil(image)
+        try:
+            return _cgimage_to_pil(image)
+        except Exception as exc:
+            raise CaptureError(f"could not read the captured image: {exc}") from exc
 
 
 class MSSBackend:
@@ -127,32 +134,59 @@ class MSSBackend:
             "width": int(display.width_pt),
             "height": int(display.height_pt),
         }
-        with self._mss() as sct:
-            shot = sct.grab(region)
+        try:
+            with self._mss() as sct:
+                shot = sct.grab(region)
+        except Exception as exc:
+            # A refused permission or a display that went away is mss raising its
+            # own error type; callers only handle CaptureError.
+            raise CaptureError(f"mss could not capture display {display.display_id}: {exc}") from exc
         # ScreenShot.bgra copies the whole buffer. Pillow can read raw directly
         # and still give us an independent RGB image.
         pixels = getattr(shot, "raw", None)
         if pixels is None:
             pixels = shot.bgra
-        img = Image.frombytes("RGB", shot.size, pixels, "raw", "BGRX")
+        try:
+            img = Image.frombytes("RGB", shot.size, pixels, "raw", "BGRX")
+        except (TypeError, ValueError) as exc:
+            raise CaptureError(f"mss returned a frame this build cannot read: {exc}") from exc
         return downscale(img, max_edge)
 
 
+MAC_ONLY_BACKENDS = ("sck", "screencapturekit")
+
+
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
-    errors = []
+    """Pick a capture backend, or raise CaptureError saying why none can run.
+
+    `auto` takes ScreenCaptureKit on macOS and falls back to mss. A backend the
+    caller named is never silently replaced. Excluding apps by bundle id is a
+    ScreenCaptureKit feature: mss captures the whole display, so a run that asked
+    for exclusions is refused rather than quietly sending those apps' pixels.
+    """
+    exclude = sorted(set(exclude_bundle_ids or []))
+    prefer = (prefer or "auto").strip().lower()
+    errors: list[str] = []
+    if prefer in MAC_ONLY_BACKENDS and sys.platform != "darwin":
+        raise CaptureError(f"{prefer} is macOS-only; this platform captures with mss (--capture-backend mss)")
     if sys.platform == "win32":
-        if exclude_bundle_ids:
+        if exclude:
             raise CaptureError("--exclude-app requires macOS. Windows captures the entire selected display.")
-        if prefer in ("sck", "screencapturekit"):
-            raise CaptureError("sck is macOS-only; use --capture-backend mss on Windows")
         if prefer == "auto":
             prefer = "mss"
-    if prefer in ("auto", "sck", "screencapturekit"):
+    if prefer in ("auto", *MAC_ONLY_BACKENDS):
         try:
-            return SCKBackend(exclude_bundle_ids)
-        except Exception as exc:  # pyobjc missing or macOS < 14
+            return SCKBackend(exclude or None)
+        except Exception as exc:  # pyobjc missing, or macOS < 14
             errors.append(f"sck: {exc}")
     if prefer in ("auto", "mss"):
+        if exclude:
+            raise CaptureError(
+                "mss captures the whole display and cannot exclude apps by bundle id, "
+                f"but this run asked to exclude {', '.join(exclude)}. "
+                "ScreenCaptureKit on macOS 14 or newer is the only backend that can: "
+                "drop --exclude-app (or FREEFALL_EXCLUDE_BUNDLE_IDS) to capture everything with mss."
+            )
         try:
             return MSSBackend()
         except Exception as exc:

@@ -26,6 +26,7 @@ from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgra
 from ..config import ConfigError
 from ..redact import redact
 from .dispatch import DryRunOnly, MissingKey
+from ..capture.backends import CaptureError
 from .session import Session
 
 
@@ -207,6 +208,10 @@ class Hub:
                     raise ValueError("connect only one app for MCP control")
                 else:
                     result = {"value": await next(iter(self.sessions)).call(**req)}
+            except CaptureError as exc:
+                # No capture backend, or a refused permission: say which, instead
+                # of the generic "control request failed" below.
+                result = {"error": str(exc)}
             except ValueError as exc:
                 result = {"error": str(exc)}
             except Exception:
