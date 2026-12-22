@@ -18,6 +18,7 @@ import secrets
 import struct
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -231,6 +232,11 @@ class Hub:
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _in_thread(func, *args, **kwargs):
+    """asyncio.to_thread, but a cancel of the caller, or asyncio.run ending, cannot drop the call."""
+    return asyncio.shield(asyncio.get_running_loop().run_in_executor(None, functools.partial(func, *args, **kwargs)))
+
+
 class _WindowsControl:
     """Loopback control server plus its endpoint file, removed on exit."""
 
@@ -242,28 +248,48 @@ class _WindowsControl:
         return self
 
     async def __aexit__(self, *exc):
-        self.path.unlink(missing_ok=True)
         self.server.close()
-        await self.server.wait_closed()
+        try:
+            await _in_thread(self.path.unlink, missing_ok=True)
+        finally:
+            await self.server.wait_closed()
         return False
+
+
+def _write_windows_control(path: Path, payload: str) -> None:
+    tmp = None
+    try:
+        fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+        tmp = Path(name)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp, path)
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 async def _start_windows_control(hub, path):
     token = secrets.token_hex(32)
     server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
-    tmp = None
+    payload = json.dumps({"port": server.sockets[0].getsockname()[1], "token": token})
+    writer = asyncio.get_running_loop().run_in_executor(None, _write_windows_control, path, payload)
     try:
-        fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
-        tmp = Path(name)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
-        os.replace(tmp, path)
+        await asyncio.shield(writer)
     except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
         server.close()
-        await server.wait_closed()
+        try:
+            # Wait for the writer thread to finish so a cancelled publish cannot
+            # leave a fresh endpoint file behind for the closed listener.
+            while not writer.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait([writer])
+            if writer.exception() is None:
+                await _in_thread(path.unlink, missing_ok=True)
+        finally:
+            await server.wait_closed()
         raise
     return _WindowsControl(server, path)
 
