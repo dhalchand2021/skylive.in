@@ -277,20 +277,9 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     if e.is_password {
         return Err("bad_command: secure text fields are never read or typed by element".into());
     }
-    if background {
-        let wants_focus = match action {
-            AxAction::Focus => true,
-            // Press on a field plans to Focus (below): same refusal.
-            AxAction::Press => matches!(role(e.control_type), "field" | "combobox" | "document"),
-            AxAction::Insert(_) => false,
-        };
-        if wants_focus {
-            return Err("background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode".into());
-        }
-    }
     let p = e.patterns;
     let field = matches!(role(e.control_type), "field" | "combobox" | "document");
-    Ok(match action {
+    let planned = match action {
         AxAction::Focus => UiaAct::Focus,
         AxAction::Press if p.invoke => UiaAct::Invoke,
         AxAction::Press if p.toggle => UiaAct::Toggle,
@@ -306,7 +295,16 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
             UiaAct::SetValue(format!("{current}{text}"))
         }
         AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
-    })
+    };
+    // Background refuses only what resolves to Focus: a combobox with
+    // ExpandCollapse still expands, a field press that would focus does not.
+    if background && planned == UiaAct::Focus {
+        return Err(
+            "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
+                .into(),
+        );
+    }
+    Ok(planned)
 }
 
 #[cfg(test)]
@@ -534,6 +532,36 @@ mod tests {
             ..Default::default()
         };
         assert!(plan_act(&text, &AxAction::Press, None, false).is_err());
+    }
+
+    #[test]
+    fn background_refuses_only_plans_that_resolve_to_focus() {
+        // #747: in Background, only a plan that resolves to Focus is refused.
+        // A combobox with ExpandCollapse still expands; a field press that
+        // would focus is refused; Invoke/SetValue still run.
+        let (window, _) = fixture();
+        let [pw, field, button] = [&window.children[0], &window.children[1], &window.children[2]];
+        assert!(
+            plan_act(button, &AxAction::Focus, None, true).is_err(),
+            "explicit Focus refused"
+        );
+        assert_eq!(plan_act(button, &AxAction::Press, None, true).unwrap(), UiaAct::Invoke);
+        assert!(
+            plan_act(field, &AxAction::Press, None, true).is_err(),
+            "field press would focus: refused"
+        );
+        let insert = AxAction::Insert("lo".into());
+        assert_eq!(
+            plan_act(field, &insert, Some("hel"), true).unwrap(),
+            UiaAct::SetValue("hello".into())
+        );
+        let mut combo = UiaElement {
+            control_type: control::COMBO_BOX,
+            ..Default::default()
+        };
+        combo.patterns.expand_collapse = true;
+        assert_eq!(plan_act(&combo, &AxAction::Press, None, true).unwrap(), UiaAct::Expand);
+        let _ = pw;
     }
 
     #[test]

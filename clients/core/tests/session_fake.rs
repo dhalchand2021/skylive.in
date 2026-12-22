@@ -273,6 +273,8 @@ fn background_refuses_focus_stealing_element_lines_and_says_why() {
     // before the backend is called, and the refusal goes back to the brain as
     // a failed result with a reason, never dropped.
     let (mut c, mut brain, h) = session(Mode::Background, true);
+    // The refusal is Windows-scoped (#747): Linux Background acts via focus.
+    c.cfg.platform = Some("windows".into());
     let field = AxNode {
         role: "field".into(),
         title: Some("Name".into()),

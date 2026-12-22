@@ -692,8 +692,11 @@ impl<T: Transport> Client<T> {
         // Background mode must not steal foreground focus (#747): a Focus
         // action (or Press on a text field, which focuses) is refused
         // recoverably so the planner can use coordinates or ask for Drive.
-        // Dry-run above already planned it without posting anything.
-        if self.cfg.mode == Mode::Background
+        // Windows only: Linux Background legitimately acts through
+        // focus/GrabFocus, and macOS has its own handling. (Dry-run below
+        // still plans without posting.)
+        if self.cfg.platform.as_deref() == Some("windows")
+            && self.cfg.mode == Mode::Background
             && (matches!(action, AxAction::Focus)
                 || (matches!(action, AxAction::Press)
                     && matches!(current.role.as_str(), "field" | "combobox" | "document")))
