@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import NaturalLanguage
 
 /// Spoken replies: every `say` line is spoken as it arrives.
 ///
@@ -76,9 +77,72 @@ public final class SystemSpeech: SpeechEngine {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
         let u = AVSpeechUtterance(string: t)
-        u.voice = voice
+        u.voice = voice ?? Self.voice(for: t)
         u.rate = rate
         return u
+    }
+
+    /// The voice for a line when the user kept Default: nil (the system voice)
+    /// unless the line is clearly in another language, written in another
+    /// script than the Mac's, that has an installed voice. The system voice
+    /// skips what it cannot read, so on a Mac set to English a Chinese reply
+    /// rendered as silence and a mixed one as its Latin words only. A voice the
+    /// user picked is never replaced.
+    static func voice(for text: String, system: String = AVSpeechSynthesisVoice.currentLanguageCode())
+        -> AVSpeechSynthesisVoice?
+    {
+        language(for: text, system: system).flatMap { installedVoice(language: $0) }
+    }
+
+    /// The language a line is read in when the user kept Default (a BCP 47
+    /// code, "ja", "zh-CN"), or nil for the system voice.
+    static func language(for text: String, system: String) -> String? {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 8)
+        guard let top = hypotheses.max(by: { $0.value < $1.value }) else { return nil }
+        let code = languageCode(top.key)
+        // A short reply in Chinese splits its confidence between Simplified and
+        // Traditional ("好的": 0.57 + 0.43), so the scripts of one language count
+        // together; the top one still picks the voice.
+        let confidence = hypotheses.filter { primaryLanguage(languageCode($0.key)) == primaryLanguage(code) }
+            .reduce(0) { $0 + $1.value }
+        guard confidence >= 0.6, primaryLanguage(code) != primaryLanguage(system) else { return nil }
+        // The system voice reads its own script, and a short line there is often
+        // shared by its neighbours: on a Russian Mac "Готово." and "Да." score
+        // 0.94 and 0.91 for Bulgarian. So a line in the Mac's script keeps the
+        // system voice whatever language the recognizer names; only another
+        // script, which the system voice would skip, changes the voice.
+        if let s = script(code), s == script(system) { return nil }
+        return code
+    }
+
+    /// The script a language is usually written in, from its likely subtags:
+    /// "ru-RU" and "bg" are "Cyrl", "en-US" is "Latn", "zh-CN" is "Hans", "ja"
+    /// is "Jpan". Nil when Foundation does not know it.
+    static func script(_ code: String) -> String? {
+        let full = Locale.Language(identifier: code).maximalIdentifier
+        return Locale.Language(identifier: full).script?.identifier
+    }
+
+    static func languageCode(_ language: NLLanguage) -> String {
+        switch language {
+        case .simplifiedChinese: return "zh-CN"
+        case .traditionalChinese: return "zh-TW"
+        default: return language.rawValue
+        }
+    }
+
+    /// An installed voice for a BCP 47 code ("ja", "zh-CN"): the system's pick
+    /// for it, else any voice of the same language.
+    static func installedVoice(language code: String) -> AVSpeechSynthesisVoice? {
+        if let v = AVSpeechSynthesisVoice(language: code) { return v }
+        let primary = primaryLanguage(code)
+        return AVSpeechSynthesisVoice.speechVoices().first { primaryLanguage($0.language) == primary }
+    }
+
+    static func primaryLanguage(_ code: String) -> String {
+        String(code.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first ?? "")
     }
 
     public func speak(_ text: String) {
