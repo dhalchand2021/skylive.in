@@ -44,8 +44,19 @@ REQUIRED_FILES = (
     "brain\\python\\python.exe",
     "LICENSE.txt",
 )
-# WixUI_Minimal: the license page first, then progress, then the last page.
-REQUIRED_DIALOGS = ("WelcomeEulaDlg", "ProgressDlg", "ExitDialog")
+# WixUI_InstallDir: welcome, license, directory picker (plus BrowseDlg),
+# progress, and last page. WelcomeDlg, ProgressDlg and ExitDialog are in
+# InstallUISequence; LicenseAgreementDlg, InstallDirDlg and BrowseDlg are
+# opened by control events.
+REQUIRED_SEQUENCE_DIALOGS = ("WelcomeDlg", "ProgressDlg", "ExitDialog")
+REQUIRED_DIALOGS = (
+    "WelcomeDlg",
+    "LicenseAgreementDlg",
+    "InstallDirDlg",
+    "BrowseDlg",
+    "ProgressDlg",
+    "ExitDialog",
+)
 # The tables the check reads. Only these are read: others, such as WixUI's
 # Binary table, hold streams, which msi.dll will not return as a string.
 TABLES = (
@@ -56,8 +67,12 @@ TABLES = (
     "Environment",
     "Dialog",
     "InstallUISequence",
+    "InstallExecuteSequence",
     "CustomAction",
     "Property",
+    "Registry",
+    "AppSearch",
+    "RegLocator",
 )
 VC_RUNTIME = re.compile(r"^(vcruntime\d+(_\d+)?|msvcp\d+(_\w+)?|vccorlib\d+|concrt\d+)\.dll$", re.IGNORECASE)
 
@@ -219,21 +234,69 @@ def problems(tables: dict[str, Table]) -> list[str]:
         out.append("Environment table: bin\\ is not added to PATH")
 
     dialogs = {d["Dialog"] for d in tables.get("Dialog", [])}
-    shown = {a["Action"] for a in tables.get("InstallUISequence", [])}
+    seq_rows = tables.get("InstallUISequence", [])
+    shown = {a["Action"] for a in seq_rows}
     for name in REQUIRED_DIALOGS:
-        if name not in dialogs or name not in shown:
-            out.append(
-                f"no setup page {name} (Dialog and InstallUISequence tables): the installer closes with no last page"
-            )
+        if name not in dialogs:
+            out.append(f"no setup page {name} (Dialog table)")
+    for name in REQUIRED_SEQUENCE_DIALOGS:
+        if name not in shown:
+            out.append(f"no setup page {name} (InstallUISequence table): the installer closes with no last page")
     if not any(
         c.get("Source") == "WIXUI_EXITDIALOGOPTIONALTEXT" and "[INSTALLFOLDER]" in c.get("Target", "")
         for c in tables.get("CustomAction", [])
     ):
         out.append("the last page does not say where Freefall went (WIXUI_EXITDIALOGOPTIONALTEXT)")
+    seq_num = {r["Action"]: int(r["Sequence"]) for r in seq_rows if r.get("Sequence", "").lstrip("-").isdigit()}
+    if "SetWIXUI_EXITDIALOGOPTIONALTEXT" in seq_num and "ExecuteAction" in seq_num:
+        if seq_num["SetWIXUI_EXITDIALOGOPTIONALTEXT"] <= seq_num["ExecuteAction"]:
+            out.append(
+                "SetWIXUI_EXITDIALOGOPTIONALTEXT runs before ExecuteAction: the last page would show the default folder"
+            )
 
     props = {p["Property"]: p["Value"] for p in tables.get("Property", [])}
     if props.get("UpgradeCode", "").upper() != UPGRADE_CODE:
         out.append(f"UpgradeCode is {props.get('UpgradeCode')!r}, expected {UPGRADE_CODE}: it would not upgrade 0.2.0")
+    if props.get("WIXUI_INSTALLDIR") != "INSTALLFOLDER":
+        out.append(f"WIXUI_INSTALLDIR is {props.get('WIXUI_INSTALLDIR')!r}, expected 'INSTALLFOLDER'")
+    secure = {p.strip() for p in props.get("SecureCustomProperties", "").split(";") if p.strip()}
+    if "INSTALLFOLDER" not in secure:
+        out.append("SecureCustomProperties is missing INSTALLFOLDER")
+
+    # Saved install path for silent major upgrades (64-bit HKLM, Root=2).
+    if not any(
+        r.get("Root") == "2"
+        and r.get("Key", "").lower() == "software\\freefall"
+        and r.get("Name") == "InstallFolder"
+        and r.get("Value") == "[INSTALLFOLDER]"
+        for r in tables.get("Registry", [])
+    ):
+        out.append("Registry table: InstallFolder is not saved under HKLM\\Software\\Freefall")
+    locators = {r["Signature_"]: r for r in tables.get("RegLocator", [])}
+    if not any(
+        a.get("Property") == "SAVED_INSTALLFOLDER"
+        and (loc := locators.get(a.get("Signature_", ""))) is not None
+        and loc.get("Root") == "2"
+        and loc.get("Key", "").lower() == "software\\freefall"
+        and loc.get("Name") == "InstallFolder"
+        and loc.get("Type") == "18"
+        for a in tables.get("AppSearch", [])
+    ):
+        out.append(
+            "AppSearch/RegLocator: SAVED_INSTALLFOLDER is not read from 64-bit HKLM\\Software\\Freefall (Type=18)"
+        )
+    exec_seq = {
+        r["Action"]: int(r["Sequence"])
+        for r in tables.get("InstallExecuteSequence", [])
+        if r.get("Sequence", "").lstrip("-").isdigit()
+    }
+    if not (
+        {"AppSearch", "SetINSTALLFOLDER", "CostFinalize"} <= exec_seq.keys()
+        and exec_seq["AppSearch"] < exec_seq["SetINSTALLFOLDER"] < exec_seq["CostFinalize"]
+    ):
+        out.append(
+            "InstallExecuteSequence: SetINSTALLFOLDER must run between AppSearch and CostFinalize for silent upgrades"
+        )
     return out
 
 

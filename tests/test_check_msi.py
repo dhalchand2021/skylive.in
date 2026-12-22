@@ -64,8 +64,31 @@ def good() -> dict:
             }
         ],
         "Environment": [{"Environment": "FreefallPath", "Name": "=-*PATH", "Value": "[~];[INSTALLFOLDER]bin"}],
-        "Dialog": [{"Dialog": n} for n in ("WelcomeEulaDlg", "ProgressDlg", "ExitDialog", "FatalError")],
-        "InstallUISequence": [{"Action": n} for n in ("CostFinalize", "WelcomeEulaDlg", "ProgressDlg", "ExitDialog")],
+        "Dialog": [
+            {"Dialog": n}
+            for n in (
+                "WelcomeDlg",
+                "LicenseAgreementDlg",
+                "InstallDirDlg",
+                "BrowseDlg",
+                "ProgressDlg",
+                "ExitDialog",
+                "FatalError",
+            )
+        ],
+        "InstallUISequence": [
+            {"Action": "CostFinalize", "Sequence": "1000"},
+            {"Action": "WelcomeDlg", "Sequence": "1296"},
+            {"Action": "ProgressDlg", "Sequence": "1299"},
+            {"Action": "ExecuteAction", "Sequence": "1300"},
+            {"Action": "SetWIXUI_EXITDIALOGOPTIONALTEXT", "Sequence": "1301"},
+            {"Action": "ExitDialog", "Sequence": "-1"},
+        ],
+        "InstallExecuteSequence": [
+            {"Action": "AppSearch", "Sequence": "50"},
+            {"Action": "SetINSTALLFOLDER", "Sequence": "51"},
+            {"Action": "CostFinalize", "Sequence": "1000"},
+        ],
         "CustomAction": [
             {
                 "Action": "SetWIXUI_EXITDIALOGOPTIONALTEXT",
@@ -74,7 +97,29 @@ def good() -> dict:
                 "Target": "Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall.",
             }
         ],
-        "Property": [{"Property": "UpgradeCode", "Value": "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"}],
+        "Property": [
+            {"Property": "UpgradeCode", "Value": "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"},
+            {"Property": "WIXUI_INSTALLDIR", "Value": "INSTALLFOLDER"},
+            {"Property": "SecureCustomProperties", "Value": "INSTALLFOLDER;SAVED_INSTALLFOLDER;WIX_UPGRADE_DETECTED"},
+        ],
+        "Registry": [
+            {
+                "Root": "2",
+                "Key": "Software\\Freefall",
+                "Name": "InstallFolder",
+                "Value": "[INSTALLFOLDER]",
+            }
+        ],
+        "AppSearch": [{"Property": "SAVED_INSTALLFOLDER", "Signature_": "FindSavedInstallFolder"}],
+        "RegLocator": [
+            {
+                "Signature_": "FindSavedInstallFolder",
+                "Root": "2",
+                "Key": "Software\\Freefall",
+                "Name": "InstallFolder",
+                "Type": "18",
+            }
+        ],
     }
 
 
@@ -82,9 +127,21 @@ def v020() -> dict:
     """What the published v0.2.0 MSI holds: no launchers, Shortcut, Dialog or CustomAction table."""
     t = good()
     t["File"] = [r for r in t["File"] if r["File"] not in ("fLaunch", "fBinBrain")]
-    for name in ("Shortcut", "Dialog", "CustomAction"):
+    for name in (
+        "Shortcut",
+        "Dialog",
+        "CustomAction",
+        "Registry",
+        "AppSearch",
+        "RegLocator",
+        "InstallExecuteSequence",
+    ):
         del t[name]
-    t["InstallUISequence"] = [{"Action": "CostFinalize"}, {"Action": "ExecuteAction"}]
+    t["InstallUISequence"] = [
+        {"Action": "CostFinalize", "Sequence": "1000"},
+        {"Action": "ExecuteAction", "Sequence": "1300"},
+    ]
+    t["Property"] = [{"Property": "UpgradeCode", "Value": "{8CE23E8A-4ACA-422D-93C7-FC73103F1D20}"}]
     return t
 
 
@@ -101,7 +158,13 @@ def test_the_v020_package_fails_on_every_missing_piece():
         "no bin\\freefall-brain.cmd",
         "no Shortcut table",
         "ExitDialog",
-        "WelcomeEulaDlg",
+        "WelcomeDlg",
+        "InstallDirDlg",
+        "BrowseDlg",
+        "WIXUI_INSTALLDIR",
+        "SecureCustomProperties",
+        "InstallFolder is not saved",
+        "SAVED_INSTALLFOLDER",
     ):
         assert needle in found, needle
     # What v0.2.0 did ship is not reported.
@@ -120,8 +183,16 @@ def test_the_v020_package_fails_on_every_missing_piece():
         (lambda t: t["Shortcut"][0].update(Directory_="DesktopFolder"), "no Start menu entry"),
         (lambda t: t["Environment"][0].update(Value="[INSTALLFOLDER]"), "PATH"),
         (lambda t: t["InstallUISequence"].pop(), "ExitDialog"),
+        (lambda t: t["InstallUISequence"][4].update(Sequence="1001"), "before ExecuteAction"),
         (lambda t: t["CustomAction"].clear(), "WIXUI_EXITDIALOGOPTIONALTEXT"),
         (lambda t: t["Property"][0].update(Value="{00000000-0000-0000-0000-000000000000}"), "UpgradeCode"),
+        (lambda t: t["Property"][1].update(Value="OTHER"), "WIXUI_INSTALLDIR"),
+        (lambda t: t["Property"][2].update(Value="WIX_UPGRADE_DETECTED"), "SecureCustomProperties"),
+        (lambda t: t["Registry"][0].update(Root="1"), "InstallFolder is not saved"),
+        (lambda t: t["AppSearch"].clear(), "SAVED_INSTALLFOLDER"),
+        (lambda t: t["RegLocator"][0].update(Type="2"), "Type=18"),
+        (lambda t: t["InstallExecuteSequence"].pop(1), "InstallExecuteSequence"),
+        (lambda t: t["InstallExecuteSequence"][1].update(Sequence="1001"), "InstallExecuteSequence"),
     ],
 )
 def test_each_missing_piece_fails(change, needle):

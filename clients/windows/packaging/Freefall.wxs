@@ -5,8 +5,9 @@
   files and passes the three variables below.
   Per-machine install into Program Files; bin\ goes on PATH. A Start menu
   entry "Freefall" runs freefall.cmd, which starts the brain and asks for
-  tasks. The installer shows the license, progress, and a last page that says
-  where Freefall went and how to start it. Apps and features lists it.
+  tasks. The installer shows the welcome page, license, install directory
+  picker (defaulting to Program Files\Freefall), progress, and a last page
+  that says where Freefall went and how to start it. Apps and features lists it.
 
   Built on the public msi job, which also installs it, checks the Start menu
   entry and the Apps and features entry, and removes it (check-msi.ps1).
@@ -24,10 +25,31 @@
     <MediaTemplate EmbedCab="yes" />
 
     <!-- Apps and features: links. No Modify button (there is one feature):
-         WixUI_Minimal below sets ARPNOMODIFY itself, and setting it here too
+         WixUI_InstallDir below sets ARPNOMODIFY itself, and setting it here too
          fails the build (WIX0091, duplicate property). -->
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/walidboulanouar/freefall" />
     <Property Id="ARPHELPLINK" Value="https://github.com/walidboulanouar/freefall/issues" />
+
+    <!-- Mark INSTALLFOLDER secure so a path chosen in the UI or passed on the
+         command line reaches the elevated execute sequence. -->
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+
+    <!-- Remember a custom install folder across silent major upgrades. Searched
+         into a separate property so an explicit CLI INSTALLFOLDER="..." still
+         wins over the saved value. -->
+    <Property Id="SAVED_INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="FindSavedInstallFolder"
+                      Root="HKLM"
+                      Key="Software\Freefall"
+                      Name="InstallFolder"
+                      Type="raw"
+                      Bitness="always64" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER"
+                 Value="[SAVED_INSTALLFOLDER]"
+                 After="AppSearch"
+                 Sequence="both"
+                 Condition="SAVED_INSTALLFOLDER AND NOT INSTALLFOLDER AND NOT Installed" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Freefall" />
@@ -40,6 +62,12 @@
 
     <Component Id="PathEntry" Directory="INSTALLFOLDER" Guid="5B0D6E43-2C55-4B7A-9E0E-4C1E8F0B9A21">
       <Environment Id="FreefallPath" Name="PATH" Value="[INSTALLFOLDER]bin" Permanent="no" Part="last" Action="set" System="yes" />
+    </Component>
+
+    <!-- Persist the chosen install folder in 64-bit HKLM (matches Scope="perMachine")
+         so silent major upgrades running under any admin account or SYSTEM keep it. -->
+    <Component Id="InstallFolderRecord" Directory="INSTALLFOLDER" Guid="2CD58543-5B58-4C4A-A058-42592F8BEB6A" Bitness="always64">
+      <RegistryValue Root="HKLM" Key="Software\Freefall" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
     </Component>
 
     <!-- The Start menu entry, for all users (ProgramMenuFolder is the common
@@ -60,16 +88,19 @@
     <Feature Id="Main" Title="Freefall" Level="1">
       <ComponentGroupRef Id="Staged" />
       <ComponentRef Id="PathEntry" />
+      <ComponentRef Id="InstallFolderRecord" />
       <ComponentRef Id="StartMenuEntry" />
     </Feature>
 
-    <!-- License, progress and a last page. The last page names the folder,
-         set at run time so [INSTALLFOLDER] is the real one. -->
-    <ui:WixUI Id="WixUI_Minimal" />
+    <!-- Welcome, license, folder picker, progress and a last page. The last
+         page text runs after ExecuteAction so [INSTALLFOLDER] reflects the
+         folder picked in InstallDirDlg rather than the CostFinalize default. -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <SetProperty Id="WIXUI_EXITDIALOGOPTIONALTEXT"
                  Value="Freefall is installed in [INSTALLFOLDER]. Start it from the Start menu: Freefall."
-                 After="CostFinalize"
-                 Sequence="ui" />
+                 After="ExecuteAction"
+                 Sequence="ui"
+                 Condition="NOT Installed" />
   </Package>
 </Wix>
