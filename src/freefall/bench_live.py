@@ -440,6 +440,10 @@ class Bench:
             if r.verified is not None:
                 r.end_to_verified_ms = round((r.verified - r.speech_end) * 1000)
         except GuardTripped as exc:
+            # The guard can trip while either label read is in flight.
+            # A matching label must not count as verification in an aborted run.
+            r.ok = False
+            r.verified = None
             r.guard_tripped = str(exc)
             r.notes.append(f"GuardTripped: {exc}")
         finally:

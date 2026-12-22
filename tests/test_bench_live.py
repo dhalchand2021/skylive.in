@@ -162,6 +162,48 @@ def test_bench_picks_bundled_native_client_or_override(monkeypatch, tmp_path, ov
         asyncio.run(bench_live.bench_live(args, Config()))
 
 
+@pytest.mark.parametrize("trip_on", [None, "result-label", "opened-label"])
+def test_guard_trip_during_label_read_never_scores_a_success(monkeypatch, tmp_path, trip_on):
+    from unittest.mock import Mock
+
+    from freefall.clock import SessionClock
+    from freefall.privacy import FrameGuard
+
+    bench = make_bench(tmp_path)
+    guard = FrameGuard()
+    session = Mock(
+        clock=SessionClock(), live=None, job=None, acted=[], action_times=[], receive=AsyncMock(), stop=AsyncMock()
+    )
+    session.ring.newest.return_value.jpeg = b"fixture"
+    proc = Mock(returncode=None, wait=AsyncMock())
+    monkeypatch.setattr(bench, "fixture_up", AsyncMock())
+    monkeypatch.setattr(bench, "client_up", AsyncMock(return_value=(proc, session, Mock())))
+    monkeypatch.setattr(bench_live, "assert_private", AsyncMock(return_value=guard))
+
+    async def read(ident):
+        if ident == trip_on:
+            guard.tripped = "fixture changed"
+        return bench_live.EXPECT_SEARCH if ident == "result-label" else bench_live.EXPECT_OPEN
+
+    monkeypatch.setattr(bench, "read_label", read)
+    try:
+        result = asyncio.run(
+            bench.run_one("planner", 1, b"", 24000, (0, 0), live_provider="fake", planner="fake", timeout_s=1)
+        )
+    finally:
+        session.telemetry.close()  # The mock session has no disconnect cleanup.
+    row = bench_live.summary([result])[0]
+    assert result.guard_tripped == ("fixture changed" if trip_on else None)
+    if trip_on:
+        assert not result.ok and result.verified is None
+        assert row["end_to_verified_ms"]["n"] == 0
+        assert row["runs"] == 1 and row["verified"] == 0 and row["failed_runs"] == [1]
+    else:
+        assert result.ok and result.verified is not None
+        assert row["end_to_verified_ms"]["n"] == 1
+        assert row["verified"] == 1 and row["failed_runs"] == []
+
+
 # ------------------------------------------------------- latency reporting (#72)
 def run(mode="planner", i=1, client="headless", ok=True, **ms):
     r = bench_live.RunResult(mode, i, client, ok=ok)
