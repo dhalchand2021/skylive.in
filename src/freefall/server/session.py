@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -22,7 +23,7 @@ from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
-from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.utterance import _norm, clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
 from ..brain.prompt import BACKGROUND_HINT
@@ -124,6 +125,23 @@ def insert_text(text):
 def _fit(*lines: str) -> str:
     """The first line that fits the app's overlay (OVERLAY_CHARS)."""
     return next((line for line in lines if len(line) <= OVERLAY_CHARS), lines[-1][:OVERLAY_CHARS])
+
+
+_A_MOMENT = r"(?: (?:a|one) (?:second|sec|moment|minute))?"
+_WAIT = (
+    rf"(?:wait|hold on|hang on){_A_MOMENT}|pause|(?:that's |that is )?enough"
+    r"|stop(?: (?:it|that|this|everything|the task|what(?:ever)? (?:you're|you are) doing|doing (?:that|this|it)"
+    r"|typing|clicking|scrolling|writing|moving|there|right there|immediately))?"
+)
+_WAITS = re.compile(rf"\b(?:{_WAIT}|no no)\b")
+_ONLY_WAITS = re.compile(rf"(?:(?:{_WAIT}|no|oh|ok|okay|hey|please|just|now|freefall)(?: |$))+")
+
+
+def _means_stop_now(text: str) -> bool:
+    """True for "wait", "hold on" or "that's enough": a stop when a task ran as it
+    was said, and any other request is refused as busy. Whole utterances only, as in is_stop."""
+    s = _norm(text)
+    return bool(_WAITS.search(s) and _ONLY_WAITS.fullmatch(s))
 
 
 def _transcription_error(spec: str, exc: Exception) -> str:
@@ -386,6 +404,7 @@ class Session:
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
+        self.spoken_during = None  # turn_owner() when the talk keys were released
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -668,7 +687,7 @@ class Session:
                 await self.emit("error", code="audio", message="No speech heard")
                 return
             failure = "Speech recognized. Task did not start."
-            if is_stop(text):
+            if is_stop(text) or (_means_stop_now(text) and self.meant_for_this_turn()):
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
@@ -788,6 +807,7 @@ class Session:
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
+                self.spoken_during = self.turn_owner()
                 early, self.early = self.early, None
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
                 self.audio.clear()
@@ -1080,6 +1100,17 @@ class Session:
     def turn_busy(self):
         """True while a planner task or a Live `act` owns the single turn."""
         return self.stopping or self.acting or (self.job is not None and not self.job.done())
+
+    def turn_owner(self):
+        """The task that has the single turn, None when nothing runs."""
+        if self.acting:
+            return self.acting_owner
+        return self.job if self.job is not None and not self.job.done() else None
+
+    def meant_for_this_turn(self):
+        """True for a "wait" said to what still runs, or to what ended before it
+        was understood. Never for a task that started since: a transcript can be late."""
+        return self.spoken_during is not None and self.turn_owner() in (self.spoken_during, None)
 
     def idle(self):
         if self.turn_busy():
