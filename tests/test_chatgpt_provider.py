@@ -45,8 +45,8 @@ def _ignore_real_codex_install(monkeypatch):
     monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
 
 
-@pytest.fixture
-def codex(tmp_path, monkeypatch):
+@pytest.fixture(name="codex")
+def codex_fixture(tmp_path):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
@@ -56,8 +56,11 @@ def codex(tmp_path, monkeypatch):
     exe.parent.mkdir()
     settings = tmp_path / "stub-settings.json"
     log = tmp_path / "codex.jsonl"
+    # child_env puts this bin directory first. Avoid spaces in the shebang
+    # without using a shell that would change the environment under test.
+    exe.with_name("freefall-stub-python").symlink_to(sys.executable)
     exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy\n"
+        "#!/usr/bin/env freefall-stub-python\nimport json, os, runpy\n"
         f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
         f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
         encoding="utf-8",

@@ -387,8 +387,14 @@ def make_codex_stub(folder: Path) -> tuple[Path, Path]:
     settings = folder / "settings.json"
     settings.write_text("{}")
     exe = folder / "codex"
+    # child_env puts the stub's directory first on PATH. A shebang cannot
+    # name the interpreter directly when the checkout path contains spaces.
+    python = folder / "freefall-stub-python"
+    if python.is_symlink():  # another run in the same scratch directory
+        python.unlink()
+    python.symlink_to(sys.executable)
     exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy, sys, time\n"
+        "#!/usr/bin/env freefall-stub-python\nimport json, os, runpy, sys, time\n"
         f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
         "if sys.argv[1:2] == ['app-server']:\n"
         "    time.sleep(float(os.environ.get('BENCH_CODEX_START_MS') or 0) / 1000)\n"

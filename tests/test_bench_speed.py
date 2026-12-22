@@ -151,6 +151,19 @@ def test_trace_runs_offline_through_the_real_wire(bench, tmp_path, monkeypatch, 
     assert click["ok"] and click["pointer_ms"] is not None and click["pointer_ms"] <= click["action_ms"], click
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the Codex stub is a POSIX executable")
+def test_codex_stub_handles_spaces_in_the_interpreter_path(bench, tmp_path, monkeypatch):
+    from freefall.providers import chatgpt
+
+    python = tmp_path / "a developer's python"
+    python.symlink_to(sys.executable)
+    monkeypatch.setattr(sys, "executable", str(python))
+    folder = tmp_path / "benchmark scratch"
+    for _ in range(2):  # A second benchmark reuses the same scratch directory.
+        exe, _ = bench.make_codex_stub(folder)
+        assert chatgpt.login_status(str(exe)) == "chatgpt"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
 def test_codex_stub_planner_runs_a_task_with_its_start_up_delay(bench, tmp_path, monkeypatch):
     """--planner codex-stub: the chatgpt: provider on tests/codex_stub.py, a
