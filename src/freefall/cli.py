@@ -681,6 +681,14 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
             "or Settings > Voice, or set stt to choose a hosted one)",
             None,
         )
+    if vendor == "gigaam-gguf":
+        from .audio.dev_speech import DevSpeech
+
+        try:
+            DevSpeech(split_spec(cfg.stt)[1])
+        except ValueError as exc:
+            return f"{cfg.stt}, local speech unavailable", str(exc)
+        return f"{cfg.stt}, local weights found (verified on first use)", None
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)

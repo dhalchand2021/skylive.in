@@ -75,6 +75,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gigaam-gguf = ["transcribe-cpp==0.6.0", "transcribe-cpp-native==0.6.0"]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
 # On-device speech-to-text (audio/local_speech.py), about 121 MB. Not in the
