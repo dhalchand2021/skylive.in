@@ -93,7 +93,10 @@ public final class BuddyModel: ObservableObject {
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
-    @Published public var bubble: Bubble?
+    @Published public var bubble: Bubble? {
+        didSet { liveCaption = false }
+    }
+    private var liveCaption = false
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
@@ -218,6 +221,17 @@ public final class BuddyModel: ObservableObject {
         if inside, c.hoverStart == nil { c.hoverStart = t }
         if !inside, let h = c.hoverStart { c.pausedFor += t - h; c.hoverStart = nil }
         confirm = c
+    }
+
+    /// Track the displayed user caption before notifying observers, who
+    /// may immediately stop Live or replace it with an on-device transcript.
+    func showLiveCaption(_ text: String) {
+        transcript(text)
+        liveCaption = true
+    }
+
+    public func clearLiveCaption() {
+        if liveCaption { bubble = nil }
     }
 
     public func setMicLevel(_ level: Double) { rawLevel = min(1, max(0, level)) }
