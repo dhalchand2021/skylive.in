@@ -30,7 +30,7 @@ from freefall.server import Hub
 
 from brain_host import as_brain_host
 from test_elements import FIELD, RESULT, SEARCH, SEND, W, H, payload, table
-from test_server import frame, send, until
+from test_server import ack, frame, send, until
 from ws_test_server import socket_dir, ws_connection
 
 
@@ -326,6 +326,44 @@ async def answer_all(ws, n, results=None):
         r = dict(cmd_id=c["cmd_id"], at=1, ok=err is None) | ({"error": err} if err else {})
         await send(ws, "computer.command.results", results=[r])
     return lines
+
+
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        ("answer: “It's here.”", "It's here."),
+        ("answer It's in the app's sidebar.", "It's in the app's sidebar."),
+    ],
+)
+def test_guide_delivers_the_answer_with_apostrophes_before_done(monkeypatch, reply, expected):
+    as_brain_host(monkeypatch, "macos")
+    planner = FakeProvider(script=f'{reply}\ndone "Shown"\n', chunk=1)
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="Where is the search box?")
+            task = await until(ws, "task.updated", state="active")
+            # A task can finish even if the answer card never reached the client.
+            lines = []
+            async with asyncio.timeout(5):
+                while True:
+                    event = json.loads(await ws.recv())
+                    data = event["data"]
+                    if event["type"] == "computer.commands":
+                        (cmd,) = data["cmds"]
+                        assert cmd["mode"] == "guide"
+                        lines.append(cmd["line"])
+                        await ack(ws, cmd)
+                    elif event["type"] == "task.updated" and data["state"] in ("done", "stopped"):
+                        assert data["task_id"] == task["task_id"]
+                        assert data["state"] == "done"
+                        break
+            assert lines == [f'answer "{expected}"', 'done "Shown"']
+            assert len(planner.calls) == 1
+            assert not s.acted
+
+    asyncio.run(run())
 
 
 def test_guide_answers_in_writing_and_draws(monkeypatch):
