@@ -300,6 +300,7 @@ WINDOWS_DENY_TEXT = re.compile(
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | wmic(?:\.exe)?\s++shadowcopy\b[^;&|\r\n]*?\bdelete\b
+          | wmic(?:\.exe)?\s++[^;&|\r\n]*?\bcall\s++(?:stopservice|terminate|uninstall)\b
           | """
     + _PS_RUNS_ENCODED
     + r"""
