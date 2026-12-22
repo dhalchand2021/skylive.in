@@ -129,6 +129,7 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "acp",
         "parakeet",
         "canary",
         "whisper",
@@ -745,6 +746,38 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     return line, fix
 
 
+def acp_check(cfg: Config) -> tuple[str, str | None]:
+    """(status line, fix or None) for ACP agents (provider acp:<name>). Only
+    looks at the configured executables; never starts an agent."""
+    from .providers import acp
+
+    vendor, name = split_spec(cfg.provider)
+    is_acp = vendor == "acp"
+    selected = name if is_acp else None
+    if not cfg.acp_agents:
+        line = "none configured (optional: plan with an agent you signed in to, provider acp:<name>)"
+        if not is_acp:
+            return line, None
+        if not name:
+            return line, f"The configured model {cfg.provider!r} needs an agent name (acp:<name>). {acp.CONFIG_HINT}"
+        return line, f"The configured model {cfg.provider} is an ACP agent. {acp.CONFIG_HINT}"
+    parts, ready, fix = [], [], None
+    for agent in sorted(cfg.acp_agents):
+        argv, problem = acp.resolve_agent(agent, cfg)
+        if argv:
+            ready.append(agent)
+        state = "ready" if argv else "not usable"
+        parts.append(f"{agent}: {state}" + (" (selected)" if agent == selected else ""))
+        if agent == selected and problem:
+            fix = f"The configured model {cfg.provider} cannot start: {problem}."
+    if is_acp and not name:
+        example = ready[0] if ready else sorted(cfg.acp_agents)[0]
+        fix = f"The configured model {cfg.provider!r} needs an agent name, for example acp:{example}."
+    elif selected and selected not in cfg.acp_agents:
+        fix = f"The configured model {cfg.provider} is not in [acp_agents]. {acp.CONFIG_HINT}"
+    return ", ".join(parts), fix
+
+
 def agent_accounts_check(detect=None) -> list[str]:
     """`codex login status`, `claude auth status` and `agy login --status`, at
     once, each with a deadline; categories only, no credential file opened."""
@@ -844,6 +877,8 @@ def cmd_doctor(args) -> int:
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
+    acp_line, acp_fix = acp_check(cfg)
+    print_report(f"ACP agents: {acp_line}", rest="  ")
     print_report("Agent CLIs signed in on this Mac (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
@@ -851,6 +886,8 @@ def cmd_doctor(args) -> int:
     up = _local_up(local)
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if ": ready" in acp_line:  # agent names cannot contain ":"
+        up.add("acp")  # an ACP agent signs in by itself: a usable model with no key
     fixes = app_fixes + doctor_fixes(perms, keys, up, cfg, _host_app(), selection, app_installed=has_app)
     if has_app:
         # Not fixes: turning these on helps only `freefall run` in this terminal, never Freefall.app.
@@ -864,6 +901,8 @@ def cmd_doctor(args) -> int:
         fixes.append(voice_fix)
     if plan_fix:
         fixes.append(plan_fix)
+    if acp_fix:
+        fixes.append(acp_fix)
     for note in doctor_notes(cfg):
         print()
         print_report(f"Note: {note}", rest="  ")
@@ -1094,6 +1133,10 @@ async def _run_async(args, cfg: Config) -> int:
         if voice_task:
             voice_task.cancel()
         await aclose_all()
+        if split_spec(cfg.provider)[0] == "acp":
+            from .providers import acp
+
+            await acp.close_all()  # the last turn's session is closed and deleted before the agent stops
 
     if result.status == "unverified":
         out(
