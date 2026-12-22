@@ -305,6 +305,22 @@ def test_cli_json_for_the_app(cli):
     assert code == 1 and json.loads(out)["error"] == "no notes for Courrier"
 
 
+def test_cli_reports_storage_errors_and_preserves_notes(cli, tmp_path):
+    assert cli("add", "Mail", MAIL_NOTE)[0] == 0
+    lock = tmp_path / "data" / "app-notes.json.lock"
+    lock.unlink()
+    lock.mkdir()
+
+    code, out, err = cli("--json", "remove", "Mail")
+    result = json.loads(out)
+    assert code == 1 and not err and not result["ok"] and result["error"]
+    assert result["apps"] == {"Mail": [MAIL_NOTE]}
+
+    code, out, err = cli("clear")
+    assert code == 2 and not out and err.startswith("error: ")
+    assert "Traceback" not in err
+
+
 def test_a_working_folder_config_cannot_turn_notes_back_on(tmp_path, monkeypatch, capsys):
     import freefall.config as config
 

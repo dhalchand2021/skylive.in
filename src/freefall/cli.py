@@ -1662,7 +1662,7 @@ def cmd_notes(args) -> int:
                 )
                 if not cfg.app_notes:
                     print("note: app_notes is off in the config, so these are not sent to the model")
-    except AppNotesError as exc:
+    except (AppNotesError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0
@@ -1686,7 +1686,7 @@ def _notes_json(args, cfg, store) -> int:
                     out.update(ok=False, error=f"no notes for {args.app.strip()}")
             case "clear":
                 store.clear()
-    except AppNotesError as exc:
+    except (AppNotesError, OSError) as exc:
         out.update(ok=False, error=str(exc))
     try:
         out["apps"] = store.all()  # what is stored now, also after a refused change
