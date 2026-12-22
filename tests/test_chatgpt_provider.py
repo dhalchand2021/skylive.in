@@ -34,6 +34,7 @@ FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
 # Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
 # trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+_REAL_CANDIDATE_DIRS = chatgpt._candidate_dirs
 
 
 @pytest.fixture(autouse=True)
@@ -181,6 +182,35 @@ def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     installed = make_exe(home / ".local/bin/codex")
     shadow = make_exe(tmp_path / "early/codex")
     assert chatgpt.find_codex(None, env={"PATH": str(shadow.parent)}, home=home) == str(installed)
+
+
+@posix_only
+def test_a_broken_codex_is_skipped_for_the_next_candidate(tmp_path):
+    """An npm wrapper with its native binary missing exits 1 for everything.
+    That used to be picked first and read as signed out, so sign-in could
+    never work even with a working Codex later in the search."""
+    home = tmp_path / "home"
+    broken = make_exe(home / ".nvm/versions/node/v22/bin/codex")
+    broken.write_text("#!/bin/sh\necho spawn codex ENOENT >&2\nexit 1\n", encoding="utf-8")
+    good = make_exe(tmp_path / "tools/codex")
+    assert chatgpt.find_codex(None, env={"PATH": str(good.parent)}, home=home) == str(good)
+    # An explicit broken choice is refused rather than offered for sign-in.
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(broken)), env={}, home=home) is None
+    # The ChatGPT app's bundled Codex is a candidate on macOS.
+    assert "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin" in _REAL_CANDIDATE_DIRS(home)
+
+
+@posix_only
+def test_a_slow_codex_is_skipped_for_the_next_candidate(tmp_path):
+    """A candidate that hangs on --version must not hold discovery hostage:
+    the probe times out and the working candidate after it wins. Output is
+    discarded, so undecodable bytes from the working one are harmless."""
+    home = tmp_path / "home"
+    slow = make_exe(home / ".local/bin/codex")
+    slow.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    good = make_exe(tmp_path / "tools/codex")
+    good.write_text("#!/bin/sh\nprintf '\\377\\376'\nexit 0\n", encoding="utf-8")
+    assert chatgpt.find_codex(None, env={"PATH": str(good.parent)}, home=home, probe_timeout=0.2) == str(good)
 
 
 @posix_only
@@ -404,7 +434,9 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     collect(provider_for(codex))
     runs = [e for e in codex.entries() if "argv" in e]
     kinds = {
-        "features"
+        "version"
+        if e["argv"] == ["--version"]
+        else "features"
         if e["argv"][:1] == ["features"]
         else "app-server"
         if e["argv"][:1] == ["app-server"]
@@ -413,7 +445,7 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
         else "other"
         for e in runs
     }
-    assert kinds == {"features", "mcp", "app-server"}
+    assert kinds == {"version", "features", "mcp", "app-server"}
     for e in runs:
         assert not {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "FREEFALL_APP_KEYS"} & set(e["env"]), e["argv"]
         assert all(os.path.isabs(d) for d in e["path"].split(os.pathsep)), e["path"]

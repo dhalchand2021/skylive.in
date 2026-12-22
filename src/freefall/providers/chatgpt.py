@@ -181,6 +181,9 @@ def _candidate_dirs(home: Path) -> list[str]:
         str(home / ".cargo/bin"),
     ]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
+    # The ChatGPT desktop app bundles a signed-in Codex. It comes last among
+    # the usual folders, so a working standalone install still wins.
+    dirs.append("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin")
     return dirs
 
 
@@ -239,29 +242,56 @@ def _path_dirs(env: dict[str, str]) -> list[str]:
     return out
 
 
-def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
+def _runs(codex: str, env: dict[str, str], home: Path, timeout: float = 5) -> bool:
+    """True when this Codex can start at all. An npm wrapper whose native
+    binary is missing exits 1 for every command, sign-in included; that is a
+    broken install, not a signed-out one, so discovery skips it."""
+    try:
+        # Only the exit status matters; discard output so a candidate
+        # printing undecodable bytes cannot fail the probe.
+        r = subprocess.run(
+            [codex, "--version"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            env=child_env(codex, env=env, home=home),
+            cwd=str(home if home.is_dir() else Path.home()),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def find_codex(
+    config: Any = None, env: dict[str, str] | None = None, home: Path | None = None, *, probe_timeout: float = 5
+) -> str | None:
     """Absolute path to the user's Codex CLI, or None. Looks only; never installs.
 
     An explicit `codex_bin` / FREEFALL_CODEX_BIN must be an absolute path to
     a trusted executable, and nothing else is tried. Otherwise the usual install
     folders come first, then absolute PATH folders (empty, relative and
     current-folder entries are skipped). Every candidate must pass
-    `trusted_executable`. Callers keep the returned path and use it for every
+    `trusted_executable` and actually run (`--version` exits 0); a broken
+    install is skipped for the next candidate instead of being read as
+    signed out. Callers keep the returned path and use it for every
     Codex command they run."""
     if ownership_issue():
         return None
     env = os.environ if env is None else env
+    home = home or Path.home()
     explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
     if explicit:
         p = os.path.expanduser(explicit)
-        return trusted_executable(p) if os.path.isabs(p) else None
+        found = trusted_executable(p) if os.path.isabs(p) else None
+        return found if found and _runs(found, env, home, probe_timeout) else None
     seen: set[str] = set()
-    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
+    for folder in [*_candidate_dirs(home), *_path_dirs(env)]:
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
         found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
+        if found and _runs(found, env, home, probe_timeout):
             return found
     return None
 

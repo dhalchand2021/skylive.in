@@ -20,7 +20,8 @@ import Testing
     /// machine, which must not count against the deadlines under test.
     func fake(_ name: String, _ script: String) throws {
         let path = bin + "/" + name
-        try ("#!/bin/sh\n[ \"$1\" = --ff-warm ] && exit 0\n" + script + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        // Codex discovery probes --version first; every fake answers it.
+        try ("#!/bin/sh\n[ \"$1\" = --ff-warm ] && exit 0\n[ \"$1\" = --version ] && exit 0\n" + script + "\n").write(toFile: path, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
         _ = CLIProbe.run(path, ["--ff-warm"], environment: [:], directory: root, timeout: 30)
     }
@@ -46,6 +47,29 @@ import Testing
         #expect(found[.claude] == .signedOut)
         #expect(found[.antigravity] == .missing)
         #expect(AgentAccounts.signedIn(found) == [.codex])
+    }
+
+    @Test func aSlowCodexIsSkippedForTheNextCandidate() throws {
+        // The first candidate hangs on --version; discovery must time it out
+        // and still reach the working candidate later in the search.
+        let slow = bin + "/codex"
+        try "#!/bin/sh\n[ \"$1\" = --ff-warm ] && exit 0\nexec sleep 30\n"
+            .write(toFile: slow, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slow)
+        _ = CLIProbe.run(slow, ["--ff-warm"], environment: [:], directory: root, timeout: 30)
+        let tools = root + "/tools"
+        try FileManager.default.createDirectory(atPath: tools, withIntermediateDirectories: true)
+        let good = tools + "/codex"
+        try "#!/bin/sh\n[ \"$1\" = --ff-warm ] && exit 0\n[ \"$1\" = --version ] && exit 0\necho \"Logged in using ChatGPT\"\n"
+            .write(toFile: good, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: good)
+        _ = CLIProbe.run(good, ["--ff-warm"], environment: [:], directory: root, timeout: 30)
+
+        let start = Date()
+        let found = AgentAccounts.check(.codex, env: ["HOME": root, "PATH": tools], home: root,
+                                        timeout: 1, isTrusted: onlyFakes)
+        #expect(found == .signedIn)
+        #expect(Date().timeIntervalSince(start) < 5, "slow candidate held discovery past its deadline")
     }
 
     @Test func everyStatusCommandAndItsAnswer() throws {
