@@ -17,10 +17,17 @@ import asyncio
 
 import pytest
 
-from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
+from freefall.brain.prompt import BACKGROUND_HINT, LINUX_BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
+from freefall.server.dispatch import (
+    CLIPBOARD_NOTICE,
+    LINUX_BACKGROUND_FOCUS_RECOVERY,
+    LINUX_BACKGROUND_RECOVERY,
+    MAX_RECOVERIES,
+    RECOVERY_HINTS,
+    recoverable,
+)
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
@@ -111,6 +118,60 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     feedback = seen[1][1]
     assert "click 10 10 did not run (background_focus)" in feedback
     assert RECOVERY_HINTS["background_focus"] in feedback and "Drive mode" in feedback
+
+
+def test_linux_background_hint_and_elements_only_refusal_recovers(monkeypatch):
+    # #2113: on Linux the background client acts on elements only and refuses
+    # pointer and key lines. The planner got no background hint there (the
+    # macOS one says to click and press keys), wrote a click, and the single
+    # refusal stopped the task. Now it gets the Linux hint up front, and the
+    # refusal comes back as feedback for one retry with an element command.
+    as_brain_host(monkeypatch, "linux")
+    seen = []
+    planner(monkeypatch, [["click 10 10"], ['done "typed"']], seen)
+    refusal = (
+        "bad_command: background mode on Linux acts on elements only "
+        "(press #N, type #N, focus #N); pointer and keys need drive mode"
+    )
+
+    async def run():
+        async with client("background", platform="linux") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="go to youtube and search for test")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "click 10 10"
+            await refuse(ws, first, refusal)
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "typed"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    context = seen[0][1]
+    assert LINUX_BACKGROUND_HINT in context and BACKGROUND_HINT not in context
+    feedback = seen[1][1]
+    assert "click 10 10 did not run (bad_command)" in feedback
+    assert LINUX_BACKGROUND_RECOVERY in feedback and "press #N" in feedback
+    # Only this refusal is recoverable: other bad_command errors, and Drive
+    # mode, still stop the task.
+    assert recoverable(refusal, "background") == LINUX_BACKGROUND_RECOVERY
+    assert recoverable("bad_command: nothing to copy in that region", "background") is None
+    assert recoverable(refusal, "drive") is None
+    # A bound field: focus is refused in Background, and the usual recovery
+    # (click it by position) is refused on Linux, so that hint would loop
+    # focus -> click -> focus. The Linux one sends the planner to type #N.
+    focus = "background_focus: focusing would steal the foreground in Background mode"
+    linux_focus = recoverable(focus, "background", "linux")
+    assert linux_focus == LINUX_BACKGROUND_FOCUS_RECOVERY
+    assert "type #N" in linux_focus and "Click it by its position" not in linux_focus
+    assert recoverable(focus, "background", "windows") == RECOVERY_HINTS["background_focus"]
+    assert "focus #N" not in LINUX_BACKGROUND_HINT
+    # No element table this turn: coordinates are refused here too, so the
+    # rejection must not suggest them; it tells the planner to say so.
+    rejected = parse_line('type #1 "test"', elements=None, elements_only=True)
+    assert "no control is available" in rejected.reason and "use coordinates" not in rejected.reason
+    assert "use coordinates" in parse_line('type #1 "test"', elements=None).reason
 
 
 @pytest.mark.parametrize(
