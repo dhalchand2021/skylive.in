@@ -54,6 +54,17 @@ def turn_of(call) -> str:
     return text[text.rindex("Turn ") :].split(".")[0]
 
 
+def test_an_unreadable_retry_keeps_the_previous_turns_feedback():
+    result, provider, _ = run("frobnicate 1 2\n", ProviderError(PARSE), 'done "ok"\n', max_turns=3)
+    assert result.status == "done"
+    assert len(provider.calls) == 3
+    previous = "Your last reply had no valid command lines"
+    assert previous in provider.calls[1]["messages"][1].content
+    retried = provider.calls[2]["messages"][1].content
+    assert retried.count(previous) == 1
+    assert "could not be read by the model server" in retried
+
+
 def test_the_parse_error_is_recognised_and_nothing_else_is():
     assert unreadable_reply(ProviderError(PARSE))
     assert unreadable_reply(ProviderError("ollama error: qwen tool call parsing failed"))

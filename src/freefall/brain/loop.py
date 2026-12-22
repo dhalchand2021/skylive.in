@@ -2447,6 +2447,9 @@ class Brain:
                     reread = True
                     self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
                     self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
+                    # _turn took the previous turn's feedback with it; the
+                    # retried turn gets it back before the retry note.
+                    self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
                     self.feedback.append(
                         "Your last reply could not be read by the model server. Answer in plain command "
                         "lines only, one per line, with no XML or tool-call markup."
