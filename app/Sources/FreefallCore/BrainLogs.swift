@@ -22,19 +22,22 @@ public enum BrainLogs {
     }
 
     /// Move `log` aside (when it has anything in it) and start an empty one
-    /// with mode 0600. Never throws: a log that cannot be rotated is replaced,
-    /// as before, rather than stopping the brain from starting.
+    /// with mode 0600. Never throws: when the move itself fails the log is
+    /// left in place — recreating it would erase the log this exists to keep.
     public static func rotate(_ log: URL, keep: Int = kept, fm: FileManager = .default) {
         let older = previous(log, keep: keep)
         let size = (try? fm.attributesOfItem(atPath: log.path)[.size] as? NSNumber)?.intValue ?? 0
+        var rotated = size == 0
         if size > 0, let last = older.last {
             try? fm.removeItem(at: last)
             for i in stride(from: older.count - 1, to: 0, by: -1) where fm.fileExists(atPath: older[i - 1].path) {
                 try? fm.moveItem(at: older[i - 1], to: older[i])
             }
-            try? fm.moveItem(at: log, to: older[0])
+            rotated = (try? fm.moveItem(at: log, to: older[0])) != nil
         }
-        fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
+        if rotated {
+            fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.path)
+        }
     }
 }

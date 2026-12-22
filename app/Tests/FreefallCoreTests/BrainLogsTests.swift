@@ -57,4 +57,20 @@ import Testing
         BrainLogs.rotate(log)  // started and stopped with nothing said
         #expect(!FileManager.default.fileExists(atPath: BrainLogs.previous(log)[0].path))
     }
+
+    /// A move that fails must not reach createFile: recreating brain.log in
+    /// place would erase the log rotate exists to keep (5aranx, #910).
+    @Test func aFailedMoveKeepsTheLogInsteadOfTruncatingIt() throws {
+        final class FailMoves: FileManager {
+            override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
+        let (log, done) = tempLog()
+        defer { done() }
+        try "sentinel".write(to: log, atomically: true, encoding: .utf8)
+        BrainLogs.rotate(log, fm: FailMoves())
+        #expect(read(log) == "sentinel", "the log keeps its content")
+        #expect(!FileManager.default.fileExists(atPath: BrainLogs.previous(log)[0].path))
+    }
 }
