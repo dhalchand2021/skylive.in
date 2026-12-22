@@ -1722,7 +1722,7 @@ class Session:
             from ..capture.gate import ChangeGate
 
             self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
+                make_backend(self.cfg.capture_backend, self.cfg.exclude_bundle_ids),
                 pick_display(self.cfg.display),
                 self.clock,
                 self.ring,
