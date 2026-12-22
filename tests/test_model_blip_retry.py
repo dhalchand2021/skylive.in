@@ -145,24 +145,18 @@ def test_next_steps_by_cause():
     assert next_step(ValueError("x")) is None
 
 
-def test_http_errors_carry_the_status_and_retry_after():
+def test_http_errors_carry_the_status_and_retry_after(monkeypatch):
     def handler(request):
         return httpx.Response(503, headers={"retry-after": "2"}, json={"error": {"message": "overloaded"}})
 
     async def go():
-        _http._clients.clear()
-        loop = asyncio.get_running_loop()
-        c = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        _http._clients["https://api.example.com"] = (loop, c)
-        try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+            monkeypatch.setattr(_http, "client", lambda base_url: mock_client)
             with pytest.raises(ProviderError) as streamed:
                 async for _ in _http.sse_json("https://api.example.com/v1/chat", headers={}, payload={}):
                     pass
             with pytest.raises(ProviderError) as posted:
                 await _http.post_json("https://api.example.com/v1/chat", headers={}, payload={})
-        finally:
-            await c.aclose()
-            _http._clients.clear()
         return streamed.value, posted.value
 
     streamed, posted = asyncio.run(go())
