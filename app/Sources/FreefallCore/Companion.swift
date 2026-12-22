@@ -36,15 +36,33 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
     public static func load(from d: UserDefaults, symbolicHotKeys: [String: Any]?,
                             keyboardSources: Int) -> (settings: CompanionSettings, moved: Bool) {
         var s = load(from: d)
+        let stored = d.data(forKey: defaultsKey) != nil
+        // Nothing saved: an earlier install may have set the move flag without
+        // writing `companion`, so the flag cannot decide this. Resolve the
+        // default for this Mac whenever nothing is stored. A shortcut the user
+        // saved on purpose is stored and is left to the branch below.
+        if !stored {
+            if s.talk == Shortcut.defaultTalk,
+               SystemShortcuts.holds(s.talk, symbolicHotKeys: symbolicHotKeys, keyboardSources: keyboardSources) {
+                s.talk = SystemShortcuts.fallbackTalk
+                if s.stop == s.talk { s.stop = nil }
+                // Save even when nothing was stored before: an unsaved move is
+                // undone by the next launch, which reads the default ⌃Space
+                // again (public #1774). `moved` stays false: there was no
+                // saved shortcut to announce.
+                s.save(to: d)
+                d.set(true, forKey: talkMovedKey)
+            }
+            return (s, false)
+        }
         guard !d.bool(forKey: talkMovedKey), s.talk == Shortcut.defaultTalk,
               SystemShortcuts.holds(s.talk, symbolicHotKeys: symbolicHotKeys, keyboardSources: keyboardSources)
         else { return (s, false) }
-        let stored = d.data(forKey: defaultsKey) != nil
         s.talk = SystemShortcuts.fallbackTalk
         if s.stop == s.talk { s.stop = nil }
-        if stored { s.save(to: d) }
+        s.save(to: d)
         d.set(true, forKey: talkMovedKey)
-        return (s, stored)
+        return (s, true)
     }
 
     public func save(to d: UserDefaults) {
