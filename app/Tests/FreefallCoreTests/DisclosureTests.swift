@@ -290,6 +290,7 @@ import Testing
         #expect(r(["jev:openrouter:typesafe/jev-1.14"]) == ["OpenRouter"])
         #expect(r(["jev"]) == ["TypeSafe"])
         #expect(r(["groq:whisper-large-v3"]) == ["Groq"])
+        #expect(r(["elevenlabs:scribe_v3"]) == ["ElevenLabs"])
         #expect(r(["someco:model"]) == ["someco"])  // unknown here: named by its id, never left out
         #expect(r([Disclosure.unknownSpeechSpec]) == ["an unknown speech-to-text service"])
         #expect(r(["nemotron"]).isEmpty)  // its default address is this Mac

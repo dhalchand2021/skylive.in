@@ -8,6 +8,7 @@
   openai-compatible:<model> a local or self-hosted server; the key is optional
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
+  elevenlabs:<model>      ElevenLabs Scribe /v1/speech-to-text (multipart; xi-api-key, e.g. scribe_v3)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
   fake:<text>             returns fixed text (tests)
@@ -79,7 +80,13 @@ def language_name(code: str | None) -> str:
     return LANGUAGES.get(base, base)
 
 
-VENDOR_LABELS = {"openai": "OpenAI", "groq": "Groq", "deepseek": "DeepSeek", "gemini": "Gemini"}
+VENDOR_LABELS = {
+    "openai": "OpenAI",
+    "groq": "Groq",
+    "deepseek": "DeepSeek",
+    "gemini": "Gemini",
+    "elevenlabs": "ElevenLabs",
+}
 
 
 class MissingSTTKey(RuntimeError):
@@ -380,6 +387,45 @@ class DeepSeekTranscription:
         return (resp.json().get("text") or "").strip()
 
 
+class ElevenLabsTranscription:
+    """ElevenLabs Scribe: one multipart POST to /v1/speech-to-text with the key
+    in the `xi-api-key` header (not a Bearer token). The model is `model_id`,
+    the optional language `language_code` (ISO 639-1; empty = detect)."""
+
+    def __init__(self, model: str, api_key: str | None, base_url: str, language: str = ""):
+        self.model = model or "scribe_v3"
+        self.name = f"elevenlabs:{self.model}"
+        self._key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.language = normalize_language(language)
+        self.last_ms = 0.0
+        self.last_request: dict[str, str] = {}  # form fields of the last call (tests, logs); never the key
+
+    @property
+    def key_missing(self) -> bool:
+        return not self._key
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if self.key_missing:
+            raise MissingSTTKey(self.name)
+        data = {"model_id": self.model}
+        if self.language:
+            data["language_code"] = self.language
+        self.last_request = data
+        t0 = time.perf_counter()
+        resp = await client(self.base_url).post(
+            f"{self.base_url}/v1/speech-to-text",
+            headers={"xi-api-key": self._key},
+            data=data,
+            files={"file": ("audio.wav", pcm_to_wav(pcm, rate), "audio/wav")},
+            timeout=httpx.Timeout(30.0),
+        )
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        if resp.status_code >= 400:
+            raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        return (resp.json().get("text") or "").strip()
+
+
 class SpeechOff(RuntimeError):
     """Push to talk is off: the planner runs on this computer and no speech
     model was picked for it (public #1220, safety/egress.keep_local)."""
@@ -433,4 +479,6 @@ def make_stt(spec: str, config: Config) -> STT:
         return LocalTranscription(spec, normalize_language(language))
     if vendor == "gemini":
         return GeminiTranscription(model, config.api_key("gemini"), config.base_url("gemini"), language)
+    if vendor == "elevenlabs":
+        return ElevenLabsTranscription(model, config.api_key("elevenlabs"), config.base_url("elevenlabs"), language)
     raise ValueError(f"unknown STT {spec!r}")

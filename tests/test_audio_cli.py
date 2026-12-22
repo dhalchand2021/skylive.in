@@ -421,3 +421,89 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
 
     asyncio.run(run())
     assert len(seen) == 1, "the long one never left the Mac"
+
+
+def _multipart_fields(req):
+    from email import policy
+    from email.parser import BytesParser
+
+    header = f"Content-Type: {req.headers['content-type']}\r\n\r\n".encode("ascii")
+    parts = BytesParser(policy=policy.default).parsebytes(header + req.content)
+    return {part.get_param("name", header="content-disposition"): part for part in parts.iter_parts()}
+
+
+def test_elevenlabs_stt_mocked(monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+    import pytest
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    pcm = tone(0.1)
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if len(seen) > 1:
+            return httpx.Response(401, json={"detail": {"status": "invalid_api_key", "message": "Invalid API key"}})
+        return httpx.Response(200, json={"text": " ouvre les réglages ", "language_code": "fr"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with patch.object(stt_mod, "client", return_value=c):
+                rec = stt_mod.make_stt("elevenlabs:scribe_v3", Config(stt_language="fr"))
+                text = await rec.transcribe(pcm, RATE)
+                with pytest.raises(RuntimeError, match="STT HTTP 401") as err:
+                    await rec.transcribe(pcm, RATE)
+                return text, rec, str(err.value)
+
+    text, rec, error = asyncio.run(run())
+    assert text == "ouvre les réglages"
+    assert rec.last_request == {"model_id": "scribe_v3", "language_code": "fr"}
+    req = seen[0]
+    assert req.method == "POST" and str(req.url) == "https://api.elevenlabs.io/v1/speech-to-text"
+    assert req.headers["xi-api-key"] == "test-key"
+    assert "authorization" not in req.headers
+    fields = _multipart_fields(req)
+    assert fields["model_id"].get_payload(decode=True) == b"scribe_v3"
+    assert fields["language_code"].get_payload(decode=True) == b"fr"
+    assert fields["file"].get_filename() == "audio.wav"
+    assert fields["file"].get_payload(decode=True) == stt_mod.pcm_to_wav(pcm, RATE)
+    assert "test-key" not in error
+
+
+def test_elevenlabs_stt_defaults_and_missing_key(monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+    import pytest
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    rec = stt_mod.make_stt("elevenlabs:scribe_v3", Config())
+    assert rec.key_missing and stt_mod.missing_key(rec)
+    with pytest.raises(stt_mod.MissingSTTKey) as err:
+        asyncio.run(rec.transcribe(tone(0.1), RATE))
+    assert err.value.vendor_label == "ElevenLabs"
+
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={"text": "hello"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with patch.object(stt_mod, "client", return_value=c):
+                rec = stt_mod.make_stt("elevenlabs:", Config())
+                assert rec.name == "elevenlabs:scribe_v3"
+                return await rec.transcribe(tone(0.1), RATE)
+
+    assert asyncio.run(run()) == "hello"
+    assert set(_multipart_fields(seen[0])) == {"model_id", "file"}
