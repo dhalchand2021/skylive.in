@@ -279,6 +279,12 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        # MCP observe/decide calls can outlive the app socket that supplied the
+        # screen. Only those non-local reads are tracked here, so closing the
+        # app can stop them without changing local sessions or other calls.
+        self.screen_reads: set[asyncio.Task] = set()
+        self._disconnected_reads: set[asyncio.Task] = set()
+        self.closing = False
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -418,7 +424,8 @@ class Session:
             self.held.clear()
         if value != self.status:
             self.status = value
-            await self.emit("computer.label.updated", label=value)
+            if not self.closing:
+                await self.emit("computer.label.updated", label=value)
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
@@ -1699,6 +1706,12 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        self.closing = True
+        reads = tuple(self.screen_reads)
+        for read in reads:
+            if not read.done():
+                self._disconnected_reads.add(read)
+                read.cancel()
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
@@ -1706,6 +1719,24 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            if reads:
+                # Registered last, so the reads finish before any resource that
+                # they might still use is closed. Shield the join from the close
+                # caller's cancellation: cleanup must finish before the remaining
+                # resource callbacks run, then that cancellation is re-raised.
+                async def join_reads():
+                    joined = asyncio.gather(*reads, return_exceptions=True)
+                    try:
+                        await asyncio.shield(joined)
+                    except asyncio.CancelledError:
+                        while not joined.done():
+                            try:
+                                await asyncio.shield(joined)
+                            except asyncio.CancelledError:
+                                continue
+                        raise
+
+                cleanup.push_async_callback(join_reads)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
@@ -1713,6 +1744,46 @@ class Session:
             await self.stop(False)
 
     async def call(self, op, **args):
+        if self.local or op not in ("observe", "decide"):
+            return await self._call(op, **args)
+        if self.closing:
+            raise ValueError("app disconnected")
+
+        # MCP reads run independently of the app socket. Track them so close
+        # can stop a read that is still waiting for the screen.
+        read = asyncio.create_task(self._call(op, **args))
+        self.screen_reads.add(read)
+        caller = asyncio.current_task()
+        cancel_count = caller.cancelling() if caller is not None else 0
+
+        def caller_cancelled():
+            return caller is not None and caller.cancelling() > cancel_count
+
+        try:
+            try:
+                result = await read
+            except asyncio.CancelledError:
+                if not caller_cancelled() and read in self._disconnected_reads:
+                    raise ValueError("app disconnected") from None
+                raise
+            except Exception:
+                if caller_cancelled():
+                    raise asyncio.CancelledError() from None
+                if read in self._disconnected_reads:
+                    raise ValueError("app disconnected") from None
+                raise
+            if caller_cancelled():
+                raise asyncio.CancelledError()
+            # A result that was ready before close is still valid. A result
+            # produced after close cancelled the read is not.
+            if read in self._disconnected_reads:
+                raise ValueError("app disconnected")
+            return result
+        finally:
+            self.screen_reads.discard(read)
+            self._disconnected_reads.discard(read)
+
+    async def _call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
