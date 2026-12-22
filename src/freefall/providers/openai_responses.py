@@ -30,10 +30,16 @@ def inputs(messages, images):
 class OpenAIResponses:
     supports_images = True
     supports_audio_in = False
+    # Subclasses for other vendors that serve the same Responses API (xai.py)
+    # set these, so a missing key names their variable and one vendor's key is
+    # never read for another.
+    vendor = "openai"
+    label = "OpenAI"
+    key_env = "OPENAI_API_KEY"
 
     def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"):
         self.model = model
-        self.name = f"openai:{model}"
+        self.name = f"{self.vendor}:{model}"
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
 
@@ -48,9 +54,9 @@ class OpenAIResponses:
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
-        key = self.api_key or os.environ.get("OPENAI_API_KEY")
+        key = self.api_key or os.environ.get(self.key_env)
         if not key:
-            raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
+            raise ProviderError(f"no {self.label} API key (set {self.key_env})")
         async with httpx.AsyncClient(timeout=60) as client:
             async with client.stream(
                 "POST",
@@ -98,7 +104,7 @@ class OpenAIResponses:
                         "response.incomplete",
                         "response.refusal.done",
                     ):
-                        raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
+                        raise ProviderError(f"{self.label} Responses: {kind}" + _event_reason(event))
                 if not saw_event:
                     kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
                     raise ProviderError(f"{host} sent no stream events (reply type {kind})")

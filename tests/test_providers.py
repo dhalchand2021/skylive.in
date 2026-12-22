@@ -166,6 +166,62 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     assert seen == []
 
 
+def _responses_mock(monkeypatch, events):
+    """xAI goes through the Responses adapter, which opens its own client."""
+    seen = []
+
+    def handle(request):
+        seen.append(request)
+        return sse(events)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: client)
+    return seen
+
+
+def test_xai_stream(monkeypatch):
+    seen = _responses_mock(
+        monkeypatch,
+        [
+            {"type": "response.output_text.delta", "delta": "click 1 "},
+            {"type": "response.output_text.delta", "delta": "2\n"},
+            {"type": "response.completed", "response": {"usage": {"input_tokens": 9, "output_tokens": 3}}},
+        ],
+    )
+    p = get_provider("xai:grok-4.7", cfg_with(monkeypatch, XAI_API_KEY="x", OPENAI_API_KEY="openai-key"))
+    assert p.name == "xai:grok-4.7"
+    assert collect(p) == ["click 1 ", "2\n"]
+    assert str(seen[0].url) == "https://api.x.ai/v1/responses"
+    assert seen[0].headers["authorization"] == "Bearer x"  # never the OpenAI key
+    body = json.loads(seen[0].content)
+    assert body["model"] == "grok-4.7" and body["stream"] is True and body["store"] is False
+    assert body["max_output_tokens"] == 50
+    image = body["input"][-1]["content"][-1]
+    assert image["type"] == "input_image" and image["image_url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (9, 3)
+
+
+def test_grok_is_an_alias_for_xai(monkeypatch):
+    _responses_mock(monkeypatch, [{"type": "response.completed", "response": {}}])
+    p = get_provider("grok:grok-4.7", cfg_with(monkeypatch, XAI_API_KEY="x"))
+    assert p.name == "xai:grok-4.7"
+
+
+def test_xai_needs_its_own_key(monkeypatch):
+    seen = _responses_mock(monkeypatch, [])
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")  # must not be sent to xAI
+    with pytest.raises(ProviderError, match="no xAI API key \\(set XAI_API_KEY\\)"):
+        collect(get_provider("xai:grok-4.7", Config()))
+    assert seen == []
+
+
+def test_xai_failure_names_xai(monkeypatch):
+    _responses_mock(monkeypatch, [{"type": "response.failed", "response": {"error": {"code": "x", "message": "busy"}}}])
+    with pytest.raises(ProviderError, match="^xAI Responses: response.failed"):
+        collect(get_provider("xai:grok-4.7", cfg_with(monkeypatch, XAI_API_KEY="x")))
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(
         lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"})
