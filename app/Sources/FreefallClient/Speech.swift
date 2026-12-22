@@ -212,10 +212,20 @@ public final class OpenAISpeech: SpeechEngine {
                 if even > 0 { sink.play(pending.prefix(even)); played = true }
             } catch {
                 guard current(gen) else { return }
-                onError?("cloud voice failed: \(Self.describe(error)); using the on-device voice")
+                onError?(Self.failureMessage(error, played: played, hasFallback: fallback != nil))
                 if !played { fallback?.speak(text) }
             }
         }
+    }
+
+    /// What the log says when a line fails. Once audio has reached the sink the
+    /// line is not replayed (it would repeat what was heard), so the log says
+    /// the reply was cut off rather than claiming a handoff that never happens.
+    static func failureMessage(_ error: Error, played: Bool, hasFallback: Bool) -> String {
+        let why = describe(error)
+        if played { return "cloud voice cut off: \(why); the rest of this line is not spoken" }
+        if hasFallback { return "cloud voice failed: \(why); using the on-device voice" }
+        return "cloud voice failed: \(why); this line is not spoken"
     }
 
     public enum FetchError: Error, Equatable { case status(Int) }

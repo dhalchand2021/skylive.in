@@ -303,4 +303,56 @@ final class FakeSink: PCMSink {
         #expect(errors.value.first?.contains("HTTP 401") == true)
         #expect(!errors.value.joined().contains("sk-secret"))
     }
+
+    /// Yields `chunks`, then drops the connection.
+    static func failingFetch(after chunks: [Data]) -> OpenAISpeech.Fetch {
+        { _ in
+            AsyncThrowingStream { c in
+                for ch in chunks { c.yield(ch) }
+                c.finish(throwing: URLError(.networkConnectionLost))
+            }
+        }
+    }
+
+    /// Speaks one line that fails after `chunks`; returns what reached the sink,
+    /// the fallback and the log.
+    func runInterrupted(_ chunks: [Data], withFallback: Bool) async -> (blocks: Int, fallback: [String], log: [String]) {
+        let sink = FakeSink()
+        let fallback = FakeSpeech()
+        let errors = Box<[String]>([])
+        let tts = OpenAISpeech(key: "sk-secret-777", sink: sink, fallback: withFallback ? fallback : nil,
+                               fetch: Self.failingFetch(after: chunks))
+        tts.onError = { errors.value.append($0) }
+        tts.speak("the reply that breaks")
+        await waitUntil { !errors.value.isEmpty }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(!errors.value.joined().contains("sk-secret") && !errors.value.joined().contains("breaks"))
+        return (sink.chunks.count, fallback.spoken, errors.value)
+    }
+
+    @Test func failureBeforeTheFirstBlockHandsOffToTheOnDeviceVoice() async {
+        for chunks in [[], [Data(repeating: 1, count: 4_798)]] {
+            let r = await runInterrupted(chunks, withFallback: true)
+            #expect(r.blocks == 0)
+            #expect(r.fallback == ["the reply that breaks"])
+            #expect(r.log.count == 1 && r.log[0].contains("network error") && r.log[0].contains("using the on-device voice"))
+        }
+    }
+
+    @Test func failureAfterTheFirstBlockReportsACutOffNotAHandoff() async {
+        let full = Data(repeating: 1, count: 4_800)
+        let half = Data(repeating: 1, count: 2_400)
+        for chunks in [[full], [full, Data([1, 2])], [half, half]] {
+            let r = await runInterrupted(chunks, withFallback: true)
+            #expect(r.blocks == 1)
+            #expect(r.fallback.isEmpty)  // no replay of what was already heard
+            #expect(r.log.count == 1 && r.log[0].contains("cut off") && !r.log[0].contains("on-device"))
+        }
+    }
+
+    @Test func failureWithNoFallbackDoesNotClaimTheOnDeviceVoice() async {
+        let r = await runInterrupted([], withFallback: false)
+        #expect(r.blocks == 0)
+        #expect(r.log.count == 1 && r.log[0].contains("not spoken") && !r.log[0].contains("on-device"))
+    }
 }
