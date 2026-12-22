@@ -470,6 +470,9 @@ class Brain:
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
+        self._target_hints: list[str] = []
+        self._start_frame: Frame | None = None
+        self._done_vetoes: int = 0
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
         self.timings: list[ActionTiming] = []
@@ -628,7 +631,9 @@ class Brain:
                 labels.append((lbl, el))
         if len(labels) < 2:
             if labels:
-                self.hints.append(f"Element under the cursor: {labels[0][0]}")
+                hint = f"Element under the cursor: {labels[0][0]}"
+                self.hints.append(hint)
+                self._target_hints.append(hint)
             return
         answers = await self._decide(
             [dq.target([l for l, _ in labels])], text=f"User said: {utterance}", images=[frame]
@@ -641,7 +646,9 @@ class Brain:
         if center and self.space == NORM1000:
             center = (round(center[0] * 1000 / frame.width), round(center[1] * 1000 / frame.height))
         where = f" at {center[0]} {center[1]}" if center else ""
-        self.hints.append(f"User most likely means: {answers[0].choice}{where}")
+        hint = f"User most likely means: {answers[0].choice}{where}"
+        self.hints.append(hint)
+        self._target_hints.append(hint)
         self.print(f"target -> {answers[0].choice}{where}")
 
     # ---------------------------------------------------------------- dispatch
@@ -2278,6 +2285,14 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def _verify_frames(self, frame: Frame) -> tuple[list[Frame], str]:
+        if self._start_frame is not None and self._start_frame.seq != frame.seq:
+            return (
+                [self._start_frame, frame],
+                "Compare Image 1 (before the task started) with Image 2 (the latest screenshot now).\n",
+            )
+        return [frame], ""
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         if self._frames_held_now():
@@ -2287,11 +2302,12 @@ class Brain:
             return None
         if self._app_check():
             return 0.0
+        verify_images, prefix = self._verify_frames(frame)
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            text=f"{prefix}Task: {self.task}\nExpected effect: everything the task asks for is complete."
             + await self._app_state(frame),
-            images=[frame],
+            images=verify_images,
         )
         if not answers or answers[0].probability is None:
             return None
@@ -2313,10 +2329,11 @@ class Brain:
         frame = self.ring.newest()
         if frame is None:
             return None
+        verify_images, prefix = self._verify_frames(frame)
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
-            images=[frame],
+            text=f"{prefix}Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            images=verify_images,
         )
         if not answers or answers[0].probability is None:
             return None
@@ -2362,6 +2379,8 @@ class Brain:
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
+        self._start_frame = first
+        self._done_vetoes = 0
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
@@ -2544,14 +2563,20 @@ class Brain:
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    self._done_vetoes += 1
+                    if not self.cfg.dry_run and turn < self.cfg.max_turns and self._done_vetoes < 2:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
                         )
                         self._done_summary = None
                         continue
-                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
+                    if self.cfg.dry_run:
+                        why = "dry-run: the screen never changes"
+                    elif turn < self.cfg.max_turns:
+                        why = f"stopped retrying after {self._done_vetoes} verifier vetoes"
+                    else:
+                        why = "no turns left"
                     result.status = "unverified"
                     result.summary = summary
                     result.error = (
@@ -2563,6 +2588,10 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
+            if self._turn_mutated and self._target_hints and not self.task_from_partial:
+                stale = set(self._target_hints)
+                self.hints = [h for h in self.hints if h not in stale]
+                self._target_hints.clear()
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn

@@ -545,3 +545,28 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_step_done_compares_before_after_frames_and_caps_vetoes():
+    brain, provider, _, decider = _live(
+        [
+            "click 10 10\n",
+            'click 20 20\ndone "first"\n',
+            'click 10 10\ndone "second"\n',
+            'click 10 10\ndone "third"\n',
+        ],
+        decider=FakeDecider({"risk": 0, "step_done": 0.0}),
+        max_turns=30,
+        early_done_threshold=None,
+    )
+    _screen_moves_after_each_action(brain)
+    hint = "User most likely means: TabItem 'Example' at 329 17"
+    brain.hints.append(hint)
+    brain._target_hints.append(hint)
+    result = asyncio.run(brain.run("close tab"))
+    assert result.status == "unverified"
+    assert result.turns == 3
+    assert not brain._target_hints
+    assert "User most likely means" not in provider.calls[1]["messages"][1].content
+    step_calls = [c for c in decider.calls if "step_done" in c["questions"]]
+    assert any("Compare Image 1" in c["text"] and c["images"] == 2 for c in step_calls)

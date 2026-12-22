@@ -41,8 +41,18 @@ def _field(row, key):
 
 def _rows(raw):
     """The answers list of a model reply, as a ValueError when malformed."""
+    parsed = None
     try:
-        rows = json.loads(raw)["answers"]
+        parsed = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        start, end = raw.find("{"), raw.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(raw[start : end + 1])
+            except (ValueError, TypeError, RecursionError):
+                parsed = None
+    try:
+        rows = parsed["answers"]
     except (ValueError, TypeError, KeyError, RecursionError):
         raise ValueError("Decision reply is not a JSON answers object") from None
     if not isinstance(rows, list):
