@@ -297,6 +297,17 @@ mod linux {
                 })
             }
             DisplayServer::Wayland => {
+                // Only acting modes need GlobalShortcuts. Start it before the
+                // ScreenCast picker so missing app-id or unbound shortcut errors
+                // fail fast without prompting the user to share a screen first.
+                let (monitor, monitor_error) = if mode.posts_nothing() {
+                    (None, None)
+                } else {
+                    match portal_dbus::start_shortcut_monitor(tx) {
+                        Ok(()) => (Some(monitor), None),
+                        Err(err) => return Err(with_cause(require_monitor(mode, None).unwrap_err(), Some(err))),
+                    }
+                };
                 let target = match (private, atspi.as_mut()) {
                     (Some(name), Some(a)) => Some(target::resolve_waiting(name, REGISTER_WAIT, REGISTER_POLL, || {
                         atspi_candidates(a, &probe)
@@ -311,11 +322,6 @@ mod linux {
                     Box::new(portal_dbus::RemoteInput::new(session))
                 } else {
                     Box::new(input::ElementsOnly)
-                };
-                // No bound stop shortcut means no monitor: acting modes are refused.
-                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx) {
-                    Ok(()) => (Some(monitor), None),
-                    Err(err) => (None, Some(err)),
                 };
                 Ok(Real {
                     backends: Backends {

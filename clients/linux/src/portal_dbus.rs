@@ -123,6 +123,21 @@ impl Portal {
         OwnedObjectPath::try_from(s).map_err(e)
     }
 
+    fn available_cursor_modes(&self, iface: &str) -> Option<u32> {
+        let reply = self
+            .conn
+            .call_method(
+                Some(DESTINATION),
+                OBJECT,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(iface, "AvailableCursorModes"),
+            )
+            .ok()?;
+        let v: OwnedValue = reply.body().deserialize().ok()?;
+        u32::try_from(v).ok()
+    }
+
     fn create_session(&mut self, iface: &str) -> Result<OwnedObjectPath, String> {
         let token = self.token();
         let session_token = self.token();
@@ -147,21 +162,18 @@ impl Portal {
             o.insert("types", Value::from(portal::DEVICE_KEYBOARD | portal::DEVICE_POINTER));
             self.request(RD, "SelectDevices", &token, &(&handle, o))?;
         }
+        let available_cursor_modes = self.available_cursor_modes(SC);
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
-        o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
-            // Some backends do not offer an embedded cursor: ask without it.
-            let token = self.token();
-            let mut o = Options::new();
-            o.insert("handle_token", Value::from(token.as_str()));
-            o.insert("types", Value::from(portal::source_type(private)));
-            o.insert("multiple", Value::from(false));
-            self.request(SC, "SelectSources", &token, &(&handle, o))?;
+        if let Some(mode) = portal::cursor_mode(available_cursor_modes) {
+            o.insert("cursor_mode", Value::from(mode));
         }
+        // Any non-zero Response from SelectSources closes the session, so never
+        // retry on the same handle (which would mask cancellation as Invalid session).
+        self.request(SC, "SelectSources", &token, &(&handle, o))?;
         let token = self.token();
         let mut o = Options::new();
         o.insert("handle_token", Value::from(token.as_str()));
@@ -491,7 +503,9 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         )
         .map(|_| ())
         .map_err(e);
-    let session = p.create_session(GS)?;
+    let session = p
+        .create_session(GS)
+        .map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
     let token = p.token();
     let mut o = Options::new();
     o.insert("handle_token", Value::from(token.as_str()));
