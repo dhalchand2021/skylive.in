@@ -208,6 +208,18 @@ freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voi
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### oMLX support
+
+Start your oMLX server and open **Freefall > Settings > Models**. Select **oMLX**, then choose an installed model or enter its exact model ID. If your server requires authentication, save its key in Models. For screen-based tasks, choose a model that accepts images.
+
+For the CLI, use `--provider 'omlx:<model-id>' --decider local`. Supply `OMLX_API_KEY` in the environment if the server requires it. The default endpoint is `http://127.0.0.1:8000/v1`. Set `base_urls.omlx` in `freefall.toml` or `FREEFALL_OMLX_BASE_URL` to use another endpoint.
+
+### FluidVoice support
+
+Open FluidVoice 1.6.15 or later, choose its speech model and language, and enable **Local API** in FluidVoice settings. In **Freefall > Settings > Voice**, choose **FluidVoice** (CLI: `--stt fluidvoice`). Freefall sends WAV snapshots while you hold the talk shortcut and transcribes the full recording on release. Preview latency depends on the speech model and recording length. Set `stt_early = "off"` to transcribe on release only. The Freefall brain must run on the same Mac as FluidVoice.
+
+FluidVoice defaults to `http://127.0.0.1:47733/v1`. For a different port, set `base_urls.fluidvoice` or `FREEFALL_FLUIDVOICE_BASE_URL` to its literal loopback URL. Run `freefall doctor --stt fluidvoice` to check the service without sending audio.
+
 ### Voice that stays on your Mac
 
 `--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):

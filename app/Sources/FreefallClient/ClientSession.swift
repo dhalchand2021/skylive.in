@@ -296,7 +296,7 @@ public final class ClientSession {
             }
             if !t.start() {
                 if config.mode == .drive {
-                    events.disconnected("Drive requires Input Monitoring")
+                    events.disconnected("Drive requires Input Monitoring for Freefall. Open System Settings > Privacy & Security > Input Monitoring, enable this copy of Freefall, then reopen it.")
                     return
                 }
                 events.log("input tap unavailable; user takeover detection is off")
@@ -320,6 +320,7 @@ public final class ClientSession {
 
     public func close() {
         stopped = true
+        cancelTalk()
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -579,7 +580,27 @@ public final class ClientSession {
     }
 
     /// Push to talk pressed (not Live, which streams continuously).
+    var recordingID: String?
+    var partialTranscriptsEnabled = false
+    private var partialBubble: BuddyModel.Bubble?
+    private func clearPartialBubble() {
+        if let partialBubble, overlay?.model.bubble == partialBubble {
+            overlay?.model.bubble = nil
+        }
+        partialBubble = nil
+    }
+    public func cancelTalk() {
+        clearPartialBubble()
+        recordingID = nil
+        talk.end()
+    }
     public func beginTalk() {
+        clearPartialBubble()
+        let id = UUID().uuidString
+        recordingID = id
+        if partialTranscriptsEnabled {
+            send(EventType.inputAudioStart, ["recording_id": id])
+        }
         talk.begin(keeping: config.onDeviceSpeech != nil)
     }
 
@@ -587,6 +608,8 @@ public final class ClientSession {
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
     public func endAudio() {
+        clearPartialBubble()
+        recordingID = nil
         talk.end()
         let p = Displays.pointer
         send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
@@ -898,6 +921,7 @@ public final class ClientSession {
             guard !brainVerified else { return }  // one per session
             if let c = try? env.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
+                partialTranscriptsEnabled = c.stt?.split(separator: ":").first == "fluidvoice"
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
@@ -961,6 +985,12 @@ public final class ClientSession {
             if let t = try? env.payload(LiveTranscript.self) {
                 if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
                 events.liveTranscript(t)
+            }
+        case EventType.audioTranscriptPartial:
+            if let t = try? env.payload(AudioTranscriptPartial.self),
+               t.recording_id == recordingID {
+                overlay?.model.transcript(t.text)
+                partialBubble = overlay?.model.bubble
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
@@ -1363,6 +1393,7 @@ public final class ClientSession {
 
     /// Cancel pending work, release held input, tell the brain.
     func halt(nack scope: NackScope?) {
+        if scope != nil { cancelTalk() }
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop

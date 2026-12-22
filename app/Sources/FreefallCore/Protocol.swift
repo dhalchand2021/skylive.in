@@ -5,6 +5,7 @@ public enum EventType {
     // client -> brain
     public static let sessionCreate = "session.create"
     public static let inputTextAppend = "input.text.append"
+    public static let inputAudioStart = "input.audio.start"
     public static let inputAudioEnd = "input.audio.end"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
@@ -28,6 +29,7 @@ public enum EventType {
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
+    public static let audioTranscriptPartial = "audio.transcript.partial"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
     public static let sessionCreated = "session.created"
@@ -234,6 +236,15 @@ public struct LiveTranscript: Codable, Equatable, Sendable {
     public var role: String  // user | agent
     public var text: String
     public var final: Bool?
+}
+
+public struct AudioStart: Codable, Equatable, Sendable {
+    public var recording_id: String
+}
+
+public struct AudioTranscriptPartial: Codable, Equatable, Sendable {
+    public var recording_id: String
+    public var text: String
 }
 
 public struct LiveActivity: Codable, Equatable, Sendable {

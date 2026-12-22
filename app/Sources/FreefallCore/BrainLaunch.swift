@@ -14,6 +14,7 @@ public enum BrainLaunch {
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+        public var keyOptional: Bool { vendor == "omlx" }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -53,6 +54,8 @@ public enum BrainLaunch {
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
+        Provider(name: "oMLX", vendor: "omlx", keyAccount: "OMLX_API_KEY",
+                 defaultModel: "", keyHint: "Optional oMLX server API key"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
@@ -383,7 +386,9 @@ public enum BrainLaunch {
         /// can never inject another flag.
         public var serveArguments: [String] {
             var out: [String] = []
-            if let m = LocalSpeechModel.named(model) {
+            if model == "fluidvoice" {
+                out += ["--stt", "fluidvoice"]
+            } else if let m = LocalSpeechModel.named(model) {
                 out += ["--stt", m.id]  // a speech model the brain runs itself
             } else if local {
                 out += ["--stt", Self.localSTT]
@@ -402,6 +407,10 @@ public enum BrainLaunch {
         /// Before it reports, or for an older brain, false.
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
     }
+
+    /// Reasoning effort accepted by OpenAI-compatible local providers.
+    /// `none` explicitly disables thinking where the server supports it.
+    public static let reasoningEfforts = ["none", "low", "medium", "high"]
 
     /// Pick the command: the brain bundled in the app (DMG build), then the
     /// recorded venv Python, then the venv next to the app, then `uv run` in

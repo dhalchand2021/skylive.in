@@ -25,6 +25,8 @@ struct SettingsView: View {
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
     @ViewState var reportNote: String?
+    @ViewState var omlxModels: [String] = []
+    @ViewState var omlxModelsNote = ""
     @ViewState var noteApp = ""
     @ViewState var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
@@ -180,8 +182,43 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                    TextField("Model ID", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 150)
                         .onSubmit { state.brainSettingsChanged() }
+                    if state.provider == "oMLX" {
+                        Button("Apply") { state.brainSettingsChanged() }
+                            .disabled(state.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            Picker("Thinking effort", selection: $state.reasoningEffort) {
+                Text("Off").tag("none")
+                Text("Low").tag("low")
+                Text("Medium").tag("medium")
+                Text("High").tag("high")
+            }
+            .pickerStyle(.segmented)
+            if state.provider == "oMLX" {
+                HStack {
+                    Button("Find oMLX models") {
+                        AppState.listOMLXModels(baseURL: state.brainBaseURL(vendor: "omlx"),
+                                                key: KeychainStore.read(account: "OMLX_API_KEY")) { names in
+                            omlxModels = names
+                            omlxModelsNote = names.isEmpty ? "No models found. Check oMLX and its API key." : ""
+                        }
+                    }
+                    if !omlxModels.isEmpty {
+                        Menu("Choose model") {
+                            ForEach(omlxModels, id: \.self) { name in
+                                Button(name) {
+                                    state.model = name
+                                    state.brainSettingsChanged()
+                                }
+                            }
+                        }
+                    }
+                }
+                if !omlxModelsNote.isEmpty {
+                    Text(omlxModelsNote).font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
@@ -281,6 +318,11 @@ struct SettingsView: View {
                 permissionRow(ControlPermission.name(), granted.accessibility) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
+                permissionRow("Input Monitoring", false, button: "Open") {
+                    PermissionsModel.open("Privacy_ListenEvent")
+                }
+                Text("Drive mode uses this permission for its listen-only takeover monitor. It is not needed for Background or Dry-run.")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 if let note = ControlPermission.note() {
                     Text(note).font(T.callout).foregroundStyle(P.ink2)
                 }
@@ -364,18 +406,15 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
+                Text("An unplugged microphone falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {
-                Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
-                            .font(T.callout).foregroundStyle(P.ink2)
-                        if let m = LocalSpeechModel.named(state.speechModel) {
-                            // The model wins over this switch, so off here does not mean Live can start.
-                            Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                if state.speechModel.isEmpty {
+                    Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Use a local Whisper server")
+                            Text(BrainLaunch.Voice.localURL)
                                 .font(T.callout).foregroundStyle(P.ink2)
                         }
                     }
@@ -386,8 +425,6 @@ struct SettingsView: View {
                 })) {
                     ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
-                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {

@@ -57,11 +57,11 @@ public enum Disclosure {
     /// scripted fakes, push to talk turned off, the loopback Whisper server and
     /// the speech models the brain runs itself (audio/local_speech.py).
     private static let offlineSpecs: Set<String> = [
-        "local", "heuristic", "none", "fake", "off", "whisper-local", "parakeet", "canary", "whisper",
+        "local", "heuristic", "none", "fake", "off", "whisper-local", "fluidvoice", "parakeet", "canary", "whisper",
     ]
     /// Servers the user runs: named only when their address is not loopback.
     private static let selfHosted: [String: String] = [
-        "ollama": "Ollama", "lmstudio": "LM Studio", "vllm": "vLLM", "nemotron": "Nemotron", "openai-compatible": "model",
+        "ollama": "Ollama", "omlx": "oMLX", "lmstudio": "LM Studio", "vllm": "vLLM", "nemotron": "Nemotron", "openai-compatible": "model",
     ]
 
     /// Stands in for the speech-to-text of an older brain that reports its
@@ -112,7 +112,8 @@ public enum Disclosure {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        let vendor = BrainLaunch.provider(named: provider).vendor
+        if let label = selfHosted[vendor] { add(remoteServer(baseURL: localBaseURL, label: label)) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -245,7 +246,9 @@ public enum Disclosure {
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
     public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        if let label = selfHosted[BrainLaunch.provider(named: provider).vendor] {
+            return remoteServer(baseURL: localBaseURL, label: label)
+        }
         return plannerName(provider: provider, model: model)
     }
 

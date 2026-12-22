@@ -34,6 +34,17 @@ import Testing
         #expect(offer?.title == "Use Gemini")
     }
 
+    @Test func optionalOMLXKeyDoesNotOfferAReplacementProvider() {
+        #expect(!ModelChoice.needsRealModel(provider: "oMLX", keySaved: { _ in false }))
+        #expect(ModelChoice.offer(provider: "oMLX", chatgpt: .chatgpt, keySaved: noKeys) == nil)
+    }
+
+    @Test func savedOMLXKeyAloneDoesNotMakeOMLXAReadyFallback() {
+        let offer = ModelChoice.offer(provider: "Demo", chatgpt: .signedOut, keySaved: { $0 == "OMLX_API_KEY" })
+        #expect(offer?.provider == nil)
+        #expect(offer?.title == "Pick a real model")
+    }
+
     @Test func missingKeyWithCodexSignedInOffersTheChatGPTPlan() {
         let offer = ModelChoice.offer(provider: "OpenAI", chatgpt: .chatgpt, keySaved: noKeys)
         #expect(offer?.provider == ChatGPTPlan.providerName)

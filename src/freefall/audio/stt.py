@@ -5,6 +5,7 @@
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
                           loopback only: the audio never leaves the machine (README: Voice that stays on your Mac)
+  fluidvoice              FluidVoice Local API on this Mac, loopback only
   openai-compatible:<model> a local or self-hosted server; the key is optional
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
                           only when DeepSeek is the model, see cli.serve_notes)
@@ -35,6 +36,8 @@ from ..providers._http import _safe_error_text, client
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
 
 LOCAL_VENDOR = "whisper-local"
+FLUIDVOICE_VENDOR = "fluidvoice"
+LOOPBACK_STT_VENDORS = frozenset({LOCAL_VENDOR, FLUIDVOICE_VENDOR})
 LOCAL_RATE = 16000  # what Whisper models take; resampling here keeps the server simple
 LOCAL_DEFAULT_MODEL = "whisper-1"  # whisper.cpp ignores the name; faster-whisper servers want a real one
 
@@ -243,20 +246,22 @@ def loopback_url(url: str) -> str:
     return str(u).rstrip("/")
 
 
-class LocalWhisper(OpenAITranscription):
-    """OpenAI-compatible transcription on a Whisper server bound to loopback.
+class LoopbackTranscription(OpenAITranscription):
+    """OpenAI-compatible transcription on a server bound to loopback.
 
     Audio stays on this Mac: the URL must be 127.0.0.1 or ::1, redirects are
     refused (never followed), proxy settings from the environment are ignored
     (a proxy would carry the audio off the Mac), and no key is sent."""
 
+    connection_hint = ""
+
     def __init__(self, model: str, base_url: str, language: str = "", timeout_s: float = 60.0):
-        super().__init__(model or LOCAL_DEFAULT_MODEL, None, loopback_url(base_url), LOCAL_VENDOR, language)
+        super().__init__(model, None, loopback_url(base_url), self.vendor, language)
         self.timeout_s = timeout_s
 
     @property
     def key_missing(self) -> bool:
-        return False  # a Whisper server on this Mac takes no key
+        return False
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -279,45 +284,77 @@ class LocalWhisper(OpenAITranscription):
             # shows; brain.log gets the detail. Only the loopback host and
             # port are named, never the URL's path or query.
             where = httpx.URL(self.base_url).netloc.decode("ascii")
+            short = f"No {self.label} server. See Settings."
+            if self.connection_hint and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                short = self.connection_hint
             raise LocalSpeechError(
-                "No local Whisper server. See Settings.",
-                f"No local Whisper server answers at {where} ({type(exc).__name__}). Start it as in "
-                "the README section Voice that stays on your Mac, pick a speech model on this Mac, or turn off Voice stays on this Mac "
-                "in Settings > Voice.",
+                short,
+                f"No {self.label} server answers at {where} ({type(exc).__name__}). {self.setup_hint}",
             ) from exc
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.is_redirect or 300 <= resp.status_code < 400:
             # The audio reached the loopback server; only the redirect is not followed.
             raise LocalSpeechError(
-                f"Local Whisper redirected (HTTP {resp.status_code}).",
-                f"Local Whisper redirected (HTTP {resp.status_code}); not followed.",
+                f"{self.display_name} redirected (HTTP {resp.status_code}).",
+                f"{self.display_name} redirected (HTTP {resp.status_code}); not followed.",
             )
         if resp.status_code >= 400:
             # No server text: it can echo the transcript or the request.
             raise LocalSpeechError(
-                f"Local Whisper error (HTTP {resp.status_code}).",
-                f"Local Whisper error (HTTP {resp.status_code}). Try again or type.",
+                f"{self.display_name} error (HTTP {resp.status_code}).",
+                f"{self.display_name} error (HTTP {resp.status_code}). Try again or type.",
             )
         try:
-            return (resp.json().get("text") or "").strip()
-        except (ValueError, AttributeError):
+            payload = resp.json()
+            text = payload["text"]
+        except (KeyError, TypeError, ValueError):
             raise LocalSpeechError(
-                "Local Whisper answer unreadable.", "Local Whisper returned an unreadable answer."
+                f"{self.display_name} answer unreadable.", f"{self.display_name} returned an unreadable answer."
             ) from None
+        if not isinstance(text, str):
+            raise LocalSpeechError(
+                f"{self.display_name} answer unreadable.", f"{self.display_name} returned an unreadable answer."
+            )
+        return text.strip()
 
 
-async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
-    """Does a local Whisper server answer? Plain words, never raises.
+class LocalWhisper(LoopbackTranscription):
+    vendor = LOCAL_VENDOR
+    label = "local Whisper"
+    display_name = "Local Whisper"
+    setup_hint = (
+        "Start it as in the README section Voice that stays on your Mac, pick a speech model on this Mac, "
+        "or turn off Voice stays on this Mac in Settings > Voice."
+    )
 
-    Asks for a tiny GET (the model list when the server has one, else its
-    front page); sends no audio. Same loopback, no-redirect, no-proxy rules."""
+    def __init__(self, model: str, base_url: str, language: str = "", timeout_s: float = 60.0):
+        super().__init__(model or LOCAL_DEFAULT_MODEL, base_url, language, timeout_s)
+
+
+class FluidVoiceTranscription(LoopbackTranscription):
+    vendor = FLUIDVOICE_VENDOR
+    label = display_name = "FluidVoice"
+    setup_hint = "Open FluidVoice and enable its Local API."
+    connection_hint = "Enable Local API in FluidVoice."
+
+    def form(self) -> dict[str, str]:
+        # FluidVoice uses the speech model and language selected in its app.
+        return {"response_format": "json"}
+
+
+async def probe_local(base_url: str, timeout_s: float = 1.0, *, health_path: str = "") -> str:
+    """Does a local transcription server answer? Plain words, never raises.
+
+    Uses the health endpoint when known, otherwise the model list or front
+    page. Sends no audio. Same loopback, no-redirect, no-proxy rules."""
     try:
         base = loopback_url(base_url)
     except LocalURLError as exc:
         return f"REFUSED: {exc}"
     origin = str(httpx.URL(base).copy_with(path="/", query=None, fragment=None))
     async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=timeout_s) as c:
-        for url in (f"{base}/models", origin):
+        urls = (f"{base}/{health_path}",) if health_path else (f"{base}/models", origin)
+        for url in urls:
             try:
                 r = await c.get(url)
             except httpx.TransportError:
@@ -326,6 +363,8 @@ async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
                 return f"REFUSED: {url} redirects elsewhere"
             if r.status_code < 400:
                 return f"answers at {base}"
+    if health_path:
+        return f"not ready at {base} (HTTP {r.status_code} on health check)"
     return f"answers at {base} (HTTP {r.status_code} on GET; transcription not checked)"
 
 
@@ -410,10 +449,10 @@ class FakeSTT:
 
 
 def voice_stays_local(config: Config) -> bool:
-    """True when speech-to-text is the loopback Whisper server or a speech
+    """True when speech-to-text is a loopback server or a speech
     model the brain runs itself ("Voice stays on this Mac"). Live mode, which
     streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+    return split_spec(config.stt)[0] in LOOPBACK_STT_VENDORS or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -425,6 +464,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+    if vendor == FLUIDVOICE_VENDOR:
+        return FluidVoiceTranscription(model, config.base_url_unchecked(vendor))
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":

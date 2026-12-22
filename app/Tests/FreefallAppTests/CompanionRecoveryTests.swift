@@ -78,9 +78,10 @@ struct CompanionRecoveryTests {
         let (state, starts, _) = app()
         let s = session(state)
         state.status = .connecting  // never connected
-        s.events.disconnected("Drive requires Input Monitoring")
+        let reason = "Drive requires Input Monitoring for Freefall. Open System Settings > Privacy & Security > Input Monitoring, enable this copy of Freefall, then reopen it."
+        s.events.disconnected(reason)
         #expect(starts() == 0 && state.reconnectAttempt == 0)
-        #expect(state.status == .unreachable("Drive requires Input Monitoring"))
+        #expect(state.status == .unreachable(reason))
     }
 
     @Test func aSessionClosedOnPurposeDoesNotRecover() {

@@ -103,7 +103,11 @@ struct PopoverView: View {
             Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             Spacer(minLength: 0)
-            if failed { Button("Retry") { state.connect() }.buttonStyle(LinkButton()) }
+            if state.waitingForOMLXModel {
+                Button("Settings") { openSettings() }.buttonStyle(LinkButton())
+            } else if failed {
+                Button("Retry") { state.connect() }.buttonStyle(LinkButton())
+            }
         }
         .accessibilityElement(children: .combine)
     }

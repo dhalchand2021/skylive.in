@@ -16,8 +16,6 @@ extension AppState {
     }
 
     func reportFacts(now: Date = Date()) -> DiagnosticReport.Facts {
-        let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
         let brainState: String = switch status {
         case .off: "off"
         case .connecting: "connecting"
@@ -30,7 +28,7 @@ extension AppState {
         return DiagnosticReport.Facts(
             appVersion: Freefall.version, macOS: ProcessInfo.processInfo.operatingSystemVersionString,
             macModel: Self.macModel(), mode: mode.rawValue, captureMode: captureMode.rawValue,
-            provider: provider, model: model, modelKey: key, brain: "\(brainState) at \(brainURL)",
+            provider: provider, model: model, modelKey: modelKeyStatus, brain: "\(brainState) at \(brainURL)",
             permissions: currentPermissions(now: now), lastTask: last,
             lastProblem: answerIsProblem ? answer : nil)
     }

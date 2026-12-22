@@ -3,6 +3,14 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
+private final class NoModelRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 /// A fresh install starts on the benchmark's best model for the first
 /// provider that works on this Mac (`ModelChoice.firstWorking`, picks from
 /// model_picks.json): a saved key whose best model passed every safety check
@@ -14,6 +22,38 @@ import SwiftUI
 /// consent to the current provider's recipients, and a pick that changes the
 /// company asks again.
 extension AppState {
+    static func omlxModelsURL(baseURL: String?) -> URL? {
+        let base = (baseURL ?? "http://127.0.0.1:8000/v1").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard var components = URLComponents(string: base),
+              let host = components.host?.lowercased(),
+              ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host),
+              ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else { return nil }
+        if host == "localhost" { components.host = "127.0.0.1" }
+        components.path += "/models"
+        return components.url
+    }
+    /// A user-requested local model list. The API key never follows redirects.
+    static func listOMLXModels(baseURL: String?, key: String?, done: @escaping ([String]) -> Void) {
+        guard let url = omlxModelsURL(baseURL: baseURL) else {
+            DispatchQueue.main.async { done([]) }
+            return
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 3
+        let session = URLSession(configuration: config, delegate: NoModelRedirects(), delegateQueue: nil)
+        var request = URLRequest(url: url)
+        if let key, !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+        session.dataTask(with: request) { data, response, _ in
+            let ok = (response as? HTTPURLResponse)?.statusCode == 200
+            let names = ok ? (data.flatMap { ollamaModelNames($0) } ?? []) : []
+            session.finishTasksAndInvalidate()
+            DispatchQueue.main.async { done(names) }
+        }.resume()
+    }
     /// At launch, before the first connect: refine the pick made from saved
     /// keys with the slow checks (Codex sign-in, Ollama's list), then call
     /// `done` on the main queue. Does nothing to a provider the user chose,

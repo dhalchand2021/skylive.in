@@ -29,7 +29,7 @@ public enum ModelChoice {
     public static func needsRealModel(provider name: String, keySaved: (String) -> Bool) -> Bool {
         let p = BrainLaunch.provider(named: name)
         if p.scripted { return true }
-        if let account = p.keyAccount { return !keySaved(account) }
+        if !p.keyOptional, let account = p.keyAccount { return !keySaved(account) }
         return false
     }
 
@@ -45,7 +45,7 @@ public enum ModelChoice {
             return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
                          note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")
         }
-        if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
+        if let ready = keyedProviders.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
             return Offer(provider: ready.name, title: "Use \(ready.name)",
                          note: why + " Your \(ready.name) key is already saved.")
         }
@@ -87,7 +87,7 @@ public enum ModelChoice {
     }
 
     /// Providers with a key, in the Settings order.
-    static var keyedProviders: [BrainLaunch.Provider] { BrainLaunch.providers.filter { $0.keyAccount != nil } }
+    static var keyedProviders: [BrainLaunch.Provider] { BrainLaunch.providers.filter { $0.keyAccount != nil && !$0.keyOptional } }
 
     /// The model a new user starts on (same rule as first_model.pick):
     /// 1. Providers with a key whose benchmark best overall passed every
@@ -128,7 +128,7 @@ public enum ModelChoice {
 
     public static func providerAfterSavingKey(current name: String, account: String) -> String? {
         guard BrainLaunch.provider(named: name).scripted else { return nil }
-        return BrainLaunch.providers.first { $0.keyAccount == account }?.name
+        return BrainLaunch.providers.first { $0.keyAccount == account && !$0.keyOptional }?.name
     }
 
     /// Turning "Use my ChatGPT plan" off restores the provider from before,

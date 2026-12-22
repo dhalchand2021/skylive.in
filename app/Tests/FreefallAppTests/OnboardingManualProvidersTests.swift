@@ -1,6 +1,16 @@
 import FreefallCore
+import Foundation
 import Testing
 @testable import FreefallApp
+
+@MainActor
+@Test func omlxDiscoveryNormalizesLocalhostAndRejectsRemoteAddresses() {
+    #expect(AppState.omlxModelsURL(baseURL: "http://localhost:8000/v1")?.absoluteString
+            == "http://127.0.0.1:8000/v1/models")
+    #expect(AppState.omlxModelsURL(baseURL: "http://remote.example:8000/v1") == nil)
+    #expect(AppState.omlxModelsURL(baseURL: "http://localhost.evil:8000/v1") == nil)
+    #expect(AppState.omlxModelsURL(baseURL: "http://user@localhost:8000/v1") == nil)
+}
 
 /// Regression (#759): onboarding's Configure manually list was its own
 /// hard-coded copy and left out DeepSeek, so a built-in key provider could not

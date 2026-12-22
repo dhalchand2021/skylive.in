@@ -3,6 +3,13 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct DisclosureTests {
+    @Test func omlxAndFluidVoiceRecipients() {
+        #expect(Disclosure.recipient(spec: "fluidvoice") == nil)
+        #expect(Disclosure.recipient(spec: "omlx:vision", baseURL: { _ in "http://127.0.0.1:8000/v1" }) == nil)
+        #expect(Disclosure.recipients(provider: "oMLX", liveProvider: nil, openAIKey: false,
+                                      localBaseURL: "http://gpu-box.lan:8000/v1")
+            == ["the oMLX server at gpu-box.lan"])
+    }
     @Test func firstRunTextNamesTheProvider() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"])
             == "Freefall sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")

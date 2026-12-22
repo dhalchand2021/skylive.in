@@ -33,7 +33,7 @@ OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
 OFFLINE_PROVIDERS = frozenset({"fake"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
-SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron"})
+SELF_HOSTED = frozenset({"openai-compatible", "ollama", "omlx", "lmstudio", "vllm", "nemotron"})
 
 
 def _loopback_server(cfg: Config, vendor: str) -> bool:
@@ -68,11 +68,10 @@ OFFLINE_STT = frozenset({"fake", "off"})
 def stt_is_local(spec: str, cfg: Config) -> bool:
     """True when speech-to-text `spec` keeps the voice on this computer."""
     from ..audio import local_speech
-    from ..audio.stt import LOCAL_VENDOR
+    from ..audio.stt import LOOPBACK_STT_VENDORS
 
     vendor, _ = split_spec(spec)
-    if vendor in OFFLINE_STT or vendor == LOCAL_VENDOR or local_speech.is_local(spec):
-        # whisper-local only ever talks to a loopback server (stt.loopback_url).
+    if vendor in OFFLINE_STT or vendor in LOOPBACK_STT_VENDORS or local_speech.is_local(spec):
         return True
     return vendor == "openai-compatible" and _loopback_server(cfg, vendor)
 

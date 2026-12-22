@@ -19,6 +19,7 @@ pub mod ev {
     // client -> brain
     pub const SESSION_CREATE: &str = "session.create";
     pub const INPUT_TEXT_APPEND: &str = "input.text.append";
+    pub const INPUT_AUDIO_START: &str = "input.audio.start";
     pub const INPUT_AUDIO_END: &str = "input.audio.end";
     pub const COMMAND_RESULTS: &str = "computer.command.results";
     pub const INPUT_NACK: &str = "computer.input.nack";
@@ -53,13 +54,15 @@ pub mod ev {
     pub const ERROR: &str = "error";
     pub const LIVE_STATE: &str = "live.state";
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
+    pub const AUDIO_TRANSCRIPT_PARTIAL: &str = "audio.transcript.partial";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 19] = [
+pub const CLIENT_TO_BRAIN: [&str; 20] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
+    ev::INPUT_AUDIO_START,
     ev::INPUT_AUDIO_END,
     ev::COMMAND_RESULTS,
     ev::INPUT_NACK,
@@ -78,7 +81,7 @@ pub const CLIENT_TO_BRAIN: [&str; 19] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 15] = [
+pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -92,6 +95,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::ERROR,
     ev::LIVE_STATE,
     ev::LIVE_TRANSCRIPT,
+    ev::AUDIO_TRANSCRIPT_PARTIAL,
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
 ];

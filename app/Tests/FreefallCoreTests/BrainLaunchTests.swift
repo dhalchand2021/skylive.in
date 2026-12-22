@@ -11,9 +11,19 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
         #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
+                                            "DEEPSEEK_API_KEY", "OMLX_API_KEY"])
         #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
         #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
+    }
+
+    @Test func localIntegrationsUseTheirOwnSpecs() {
+        #expect(BrainLaunch.spec(provider: "oMLX", model: "qwen/vl") == "omlx:qwen/vl")
+        #expect(BrainLaunch.provider(named: "oMLX").keyOptional)
+        #expect(BrainLaunch.brainKeyAccounts(provider: "oMLX", liveProvider: "")
+            .contains("OMLX_API_KEY"))
+        #expect(BrainLaunch.Voice(local: true, model: "fluidvoice").serveArguments == ["--stt", "fluidvoice"])
+        #expect(BrainLaunch.Voice(language: "en", model: "fluidvoice").serveArguments
+            == ["--stt", "fluidvoice", "--stt-language", "en"])
     }
 
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
