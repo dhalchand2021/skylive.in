@@ -1574,6 +1574,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
+    inspect = sub.add_parser("voice-inspect", help="show offline voice detection boundaries for a PCM16 WAV")
+    inspect.add_argument("wav", type=Path)
+    inspect.set_defaults(func=cmd_voice_inspect)
+
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1925,6 +1929,20 @@ def cmd_speech_model(args):
         print(f"error {exc}", flush=True)
         return 1
     print("ready", flush=True)
+    return 0
+
+
+def cmd_voice_inspect(args) -> int:
+    import wave
+
+    from .audio.inspect import inspect_voice
+
+    try:
+        report = asyncio.run(inspect_voice(args.wav))
+    except (OSError, EOFError, ValueError, wave.Error) as exc:
+        print(f"cannot inspect WAV: {exc or 'incomplete header'}", file=sys.stderr)
+        return 1
+    print(json.dumps(report))
     return 0
 
 

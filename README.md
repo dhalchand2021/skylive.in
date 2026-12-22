@@ -381,6 +381,16 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+## Check voice boundaries offline
+
+Run `freefall voice-inspect request.wav` on a short 16-bit PCM WAV to check
+whether two requests separated by a pause are detected separately. It uses
+the CLI voice detector without real-time pacing, transcription, capture or actions.
+The JSON report lists sample rate, duration and each utterance in milliseconds.
+`detected_ms` is when the detector opened, after its speech threshold.
+`end_ms` includes the closing delay. `flushed: true` means the recording
+ended while the detector was open. Silence produces an empty list.
+
 ## Use any model
 
 | Provider string | Uses |
