@@ -562,7 +562,7 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 - Signed and notarized app downloads, so you do not need to build the app yourself.
 - MCP server: more tools and remote brains.
 - More providers and decision backends.
-- Published latency benchmarks across models.
+- The wider feature roadmap — screen markup and on-screen text reading, routines on a schedule, voice improvements, never-touch apps, phone pairing and more — is tracked in [the roadmap issue](https://github.com/walidboulanouar/freefall/issues/165). Look for a good first issue, check the discussion, and comment on the feature issue before starting.
 
 ## Contributing
 
