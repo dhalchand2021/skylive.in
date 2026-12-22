@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +45,11 @@ RECORDED = {
     "scroll-down-still-page": True,
 }
 MEASURED: dict[str, bool] = {}
+BENCHMARK_DOC = Path(__file__).resolve().parents[3] / "docs" / "bench-everyday.md"
+
+
+def test_benchmark_documentation_exists():
+    assert BENCHMARK_DOC.is_file(), f"benchmark documentation is missing: {BENCHMARK_DOC}"
 
 
 class StubModel:

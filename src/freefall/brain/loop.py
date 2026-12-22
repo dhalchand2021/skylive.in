@@ -115,6 +115,11 @@ WINDOWS_BACKGROUND_OPENED = (
     "UI Automation; it cannot focus fields or send keyboard shortcuts. Do not reopen the app or claim you have "
     "interacted with it. If the task needs a different target, ask the user to select that app or switch to Drive."
 )
+WINDOWS_BACKGROUND_FOLDER_OPENED = (
+    "{line} ran. Windows Background opened the folder without activating it, so it stays behind and the screenshot "
+    "and UI Automation elements still belong to the currently bound app. Do not reopen the folder or claim you "
+    "interacted with it. If the task needs another target, ask the user to select an app or switch to Drive."
+)
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -1513,16 +1518,20 @@ class Brain:
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
-            if self.cfg.background and res.opened_kind == "app":
+            windows = resolve_platform(self.cfg.platform) == "windows"
+            if self.cfg.background and (
+                res.opened_kind == "app" or (windows and res.opened_kind == "folder")
+            ):
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
                 # model opened the app again and again ("switch to safari"
                 # repeated for 23 s, public benchmark).
-                note = (
-                    WINDOWS_BACKGROUND_OPENED
-                    if resolve_platform(self.cfg.platform) == "windows"
-                    else BACKGROUND_OPENED
-                )
+                if windows and res.opened_kind == "folder":
+                    note = WINDOWS_BACKGROUND_FOLDER_OPENED
+                elif windows:
+                    note = WINDOWS_BACKGROUND_OPENED
+                else:
+                    note = BACKGROUND_OPENED
                 self.feedback.append(note.format(line=cmd.as_written))
         if res.error:
             timing.extra["error"] = res.error
