@@ -328,4 +328,33 @@ import Testing
         }
         #expect(answered == .secure(Self.secureField))
     }
+
+    // MARK: Own pid (public #1855)
+
+    @Test func ourOwnTreeIsProbedOnMainOnly() {
+        // AX elements of our own process are served in-process: asked from
+        // the probe queue they evaluate AttributeGraph off main and can
+        // deadlock with layout. Own-pid scopes go through the main thread.
+        let own = getpid()
+        #expect(SecureFieldMask.ownProbePid(.app(own)) == own)
+        #expect(SecureFieldMask.ownProbePid(.screen(front: own)) == own)
+        #expect(SecureFieldMask.ownProbePid(.app(own + 1)) == nil)
+        #expect(SecureFieldMask.ownProbePid(.screen(front: own + 1)) == nil)
+        // No frontmost named: our pid only when the focused app is ours —
+        // under `swift test` the frontmost is someone else's, not ours.
+        #expect(SecureFieldMask.ownProbePid(.screen(front: nil)) != own)
+    }
+
+    /// ripter, #1883: the main hop is bounded — a main queue that never
+    /// answers returns the fallback instead of parking the caller.
+    @Test func aBusyMainFailsClosedOnTheHopDeadline() {
+        let mainIsUs = Thread.isMainThread
+        if !mainIsUs {
+            // Occupy main ahead of the hop's work (serial queue: FIFO), so
+            // only the deadline can free the caller.
+            DispatchQueue.main.async { Thread.sleep(forTimeInterval: 0.4) }
+        }
+        let out = SecureFieldMask.onMain(limit: 0.05, fallback: -1) { 42 }
+        #expect(out == (mainIsUs ? 42 : -1))
+    }
 }

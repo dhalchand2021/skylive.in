@@ -676,6 +676,11 @@ public final class SecureFieldMask: @unchecked Sendable {
         let page = pages[id]
         pagesLock.unlock()
         guard let page else { return .failed }
+        // A remembered page can be ours (own-pid reads go through main).
+        var pid: pid_t = 0
+        if AXUIElementGetPid(page, &pid) == .success, pid == getpid(), !Thread.isMainThread {
+            return onMain(limit: 0.3, fallback: .failed) { checkPage(page, liveAX) }
+        }
         return checkPage(page, liveAX)
     }
 
@@ -690,8 +695,65 @@ public final class SecureFieldMask: @unchecked Sendable {
             case .screen(let front): if let front { enableManualAccessibility(pid: front) }
             case .app(let pid): enableManualAccessibility(pid: pid)
             }
+            // Public #1855: AX elements of our own process are served
+            // in-process, so asking them from this queue evaluates
+            // AttributeGraph off the main thread while layout holds its
+            // lock — a deadlock the AX messaging timeout cannot interrupt.
+            // As with the scan (#1280) our own tree is probed on main —
+            // bounded (ripter, #1883): a busy main fails closed instead of
+            // parking the probe queue behind layout.
+            if let own = ownProbePid(scope), !Thread.isMainThread {
+                return onMain(limit: focusWait, fallback: .unknown) { focusedField(.app(own), liveAX) }
+            }
             return focusedField(scope, liveAX)
         }
+    }
+
+    /// Our pid when the scope's probe can reach our own AX elements: the
+    /// scope's own pid, or the focused application's when `.screen` names no
+    /// front app. `AXUIElementGetPid` reads a value stored on the element —
+    /// safe off main, unlike the `NSApp?.isActive` check this replaces.
+    static func ownProbePid(_ scope: Scope) -> pid_t? {
+        let pid: pid_t?
+        switch scope {
+        case .app(let p): pid = p
+        case .screen(let front):
+            if let front {
+                pid = front
+            } else if case .value(let el) = liveAX.focusedApp() {
+                var p: pid_t = 0
+                pid = AXUIElementGetPid(el, &p) == .success ? p : nil
+            } else {
+                pid = nil
+            }
+        }
+        return pid == getpid() ? pid : nil
+    }
+
+    /// `work` on the main thread, at most `limit` seconds; a main thread that
+    /// stays busy returns `fallback` instead of blocking the caller. For the
+    /// own-process AX reads that deadlock off main (#1855): `main.sync` would
+    /// just move the wait here — and deadlock outright if a main-thread
+    /// caller ever waited on the probe queue.
+    static func onMain<T: Sendable>(limit: Double, fallback: T, work: @escaping @Sendable () -> T) -> T {
+        if Thread.isMainThread { return work() }
+        let hop = MainHop(fallback)
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            hop.set(work())
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + limit)
+        return hop.get()
+    }
+
+    /// The result of an `onMain` hop, written on main at most once.
+    final class MainHop<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: T
+        init(_ fallback: T) { result = fallback }
+        func set(_ v: T) { lock.lock(); result = v; lock.unlock() }
+        func get() -> T { lock.lock(); defer { lock.unlock() }; return result }
     }
 
     /// The element at the start of a web area's selection (the caret):
@@ -752,6 +814,15 @@ public final class SecureFieldMask: @unchecked Sendable {
     }
 
     static func scanSecure(pid: pid_t, maxNodes: Int = 1500, deadline: Double = 0.3) -> Scan {
+        // Any caller reaching us off main for our own tree goes through the
+        // bounded main hop (the verdict's refresh is already on main, #1280);
+        // a busy main reports the scan incomplete rather than freezing or
+        // deadlocking the caller (#1855).
+        if pid == getpid(), !Thread.isMainThread {
+            return onMain(limit: deadline, fallback: Scan(rects: [], capped: true)) {
+                scanSecure(pid: pid, maxNodes: maxNodes, deadline: deadline)
+            }
+        }
         // Our native windows need no Chromium flag, and main (where our own
         // scan runs, #1280) stays off the lock held while setting it.
         if pid != getpid() { enableManualAccessibility(pid: pid) }
@@ -877,6 +948,10 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// (AXEnhancedUserInterface is never set: it changes window behaviour.)
     /// `force`: whatever the app (its focused page showed no content).
     static func enableManualAccessibility(pid: pid_t, force: Bool = false) {
+        // Our own process is never Electron or Chromium: the flag would do
+        // nothing, and the AX write on our own tree can deadlock off main
+        // like every other own-AX read (#1855).
+        guard pid != getpid() else { return }
         manualLock.lock()
         defer { manualLock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime

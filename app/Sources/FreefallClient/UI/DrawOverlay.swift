@@ -484,6 +484,11 @@ final class BlockMenuItem: NSMenuItem {
 /// nothing is drawn over one.
 public enum SecureFields {
     public static func rects(pid: pid_t, maxNodes: Int = 3000) -> [CGRect] {
+        // Our own AX tree is read on main like every own-pid read (#1855):
+        // a busy main returns no fields rather than freezing the caller.
+        if pid == getpid(), !Thread.isMainThread {
+            return SecureFieldMask.onMain(limit: 0.3, fallback: []) { rects(pid: pid, maxNodes: maxNodes) }
+        }
         var out: [CGRect] = []
         var seen = 0
         var stack = AXNode.application(pid: pid).windows
