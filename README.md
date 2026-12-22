@@ -117,6 +117,8 @@ supported provider with a key and may incur charges. It uses your configured mod
 text provider and defaults for the others. To test just one model, use
 `freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
 20 tokens is inconclusive about model access and appears as a failed check.
+For Vercel AI Gateway, automatic pings check only your configured `vercel:MODEL` when its key
+is available; there is no gateway default model.
 
 ## How it works
 
