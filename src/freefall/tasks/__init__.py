@@ -8,6 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..private_fs import ensure_private_dir, make_owner_only, owner_only_umask
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,16 +51,27 @@ class TaskStore:
 
     def __init__(self, path: str | Path = ":memory:", session: str = "", next_id: Callable[[], int] | None = None):
         in_memory = str(path) == ":memory:"
+        self.path = path
         if not in_memory:
             # Private like the brain's control socket, which shares this folder.
-            Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
-        self.db.executescript(SCHEMA)
+            ensure_private_dir(Path(path).parent)
+        with owner_only_umask():
+            # The umask keeps the journal and the write-ahead log 0600 too, and
+            # a store an older version left world-readable is tightened now.
+            self.db = sqlite3.connect(str(path))
+            self.db.executescript(SCHEMA)
+            if not in_memory:
+                make_owner_only(path)
         self.session = session
         self.next_id = next_id
         if in_memory:
             # Sessions publish notes for every task. The rowid already orders each task's notes by id.
             self.db.execute("CREATE INDEX notes_by_task ON notes(task_id)")
+
+    def _commit(self) -> None:
+        """Commit with the same owner-only umask, so a journal is never world-readable."""
+        with owner_only_umask():
+            self.db.commit()
 
     def close(self) -> None:
         self.db.close()
@@ -74,7 +87,7 @@ class TaskStore:
         # committed).
         new_id = self.next_id() if self.next_id else None  # None: AUTOINCREMENT
         status = "queued"
-        with self.db:  # one transaction: both changes, or neither
+        with owner_only_umask(), self.db:  # one transaction: both changes, or neither
             if activate or self.active() is None:
                 self._deactivate()
                 status = "active"
@@ -93,7 +106,7 @@ class TaskStore:
             return None
         self._deactivate()
         self.db.execute("UPDATE tasks SET status='active', updated=? WHERE id=?", (time.time(), task_id))
-        self.db.commit()
+        self._commit()
         self.log("task_activate", "", task_id)
         return self.get(task_id)
 
@@ -101,7 +114,7 @@ class TaskStore:
         if self.get(task_id) is None:
             return None
         self.db.execute("UPDATE tasks SET status='done', updated=? WHERE id=?", (time.time(), task_id))
-        self.db.commit()
+        self._commit()
         self.log("task_done", "", task_id)
         return self.get(task_id)
 
@@ -140,7 +153,7 @@ class TaskStore:
     def note_for(self, task_id: int | None, text: str) -> None:
         """Save to the chosen task. An unassigned note stays unassigned."""
         self.db.execute("INSERT INTO notes (task_id, text, created) VALUES (?,?,?)", (task_id, text, time.time()))
-        self.db.commit()
+        self._commit()
 
     def notes(self, task_id: int | None = None, limit: int = 10) -> list[str]:
         if task_id is None:

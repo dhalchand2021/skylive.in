@@ -47,6 +47,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from ..private_fs import ensure_private_dir
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 TOOL_NAME = "freefall_commands"
@@ -776,7 +777,7 @@ class ChatGPTProvider:
     async def _client(self) -> CodexClient:
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
         if self.workdir:
-            Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
+            ensure_private_dir(self.workdir)
         client = await shared_client(argv, self.workdir, self._factory)
         if not client.account:
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
@@ -954,6 +955,9 @@ class ChatGPTProvider:
 
 def create(model: str, config: Any) -> ChatGPTProvider:
     data_dir = Path(getattr(config, "data_dir", "") or Path.home() / ".freefall").expanduser()
+    # The Codex workdir below can be the first thing a fresh install writes, and
+    # it lives in the data folder: keep that folder owner-only from the start.
+    ensure_private_dir(data_dir)
     return ChatGPTProvider(
         model,
         codex_bin=find_codex(config),
