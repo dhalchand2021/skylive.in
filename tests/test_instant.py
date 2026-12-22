@@ -111,6 +111,27 @@ def test_everything_else_goes_to_the_model(text):
     assert instant.match(text) is None
 
 
+@pytest.mark.parametrize("text", ["rıght click", "zoom ın", "scroll up fıve pages", "ſcroll down"])
+def test_unicode_command_lookalikes_fall_through(text):
+    assert instant.match(text) is None
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("right click", instant.Intent("click", button="right")),
+        ("RIGHT CLICK", instant.Intent("click", button="right")),
+        ("right\u00a0click", instant.Intent("click", button="right")),
+        ("right\tclick", instant.Intent("click", button="right")),
+        ("zoom in", instant.Intent("press", keys=("cmd", "="))),
+        ("Zoom In", instant.Intent("press", keys=("cmd", "="))),
+        ("scroll up five pages", instant.Intent("scroll", pages=-5.0)),
+    ],
+)
+def test_command_case_and_spacing(text, expected):
+    assert instant.match(text, platform="macos") == expected
+
+
 @pytest.mark.parametrize("gap", [" \t\u00a0", " " * 600], ids=["mixed", "padded"])
 def test_strip_only_the_separators_of_trailing_words(gap):
     assert instant.match(f"open my Rain  Notes{gap}APP,{gap}Please.!") == instant.Intent("open", text="Rain  Notes")
@@ -134,6 +155,12 @@ def test_padded_requests_match_or_fall_through_promptly():
         assert instant.match(f"scroll down,{gap}please continue") is None
         elapsed.append(time.perf_counter() - start)
     assert min(elapsed) < 0.05, elapsed
+
+
+def test_repeat_lookalike_falls_through_after_a_scroll():
+    last = (100.0, 0, 360)
+    assert instant.match("again", last_scroll=last, now=101).kind == "repeat"
+    assert instant.match("agaın", last_scroll=last, now=101) is None
 
 
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
