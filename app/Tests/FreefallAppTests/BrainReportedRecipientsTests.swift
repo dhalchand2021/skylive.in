@@ -85,4 +85,23 @@ struct BrainReportedRecipientsTests {
                                                      voice_local: true))
         #expect(here.status == .connected && here.session === s)
     }
+
+    @Test func aBrainUsingGeminiDecisionMatchesAcceptedGoogleConsent() {
+        let (state, s, disclosed) = connected(SessionCreated(
+            session: "s-gemini-decider", provider: "gemini:gemini-3.1-flash-lite",
+            decider: "gemini-decision:gemini-decision-2", stt: "off", voice_local: false),
+            provider: "Gemini", model: "gemini-3.1-flash-lite")
+        #expect(state.recipients(includeLive: false) == ["Google"])
+        #expect(state.disclosureAccepted && disclosed() == 0)
+        #expect(state.status == .connected && state.session === s)
+    }
+
+    @Test func aBrainUsingGeminiDecisionNamesGoogleAndAsks() {
+        let (state, _, disclosed) = connected(SessionCreated(
+            session: "s-gemini-decider-ask", provider: "ollama:qwen2.5vl:7b",
+            decider: "gemini-decision:gemini-decision-2", stt: "off", voice_local: false))
+        #expect(state.recipients(includeLive: false) == ["Google"])
+        #expect(!state.disclosureAccepted && state.needsDisclosure && disclosed() == 1)
+        #expect(state.session == nil && state.status == .off)
+    }
 }

@@ -286,6 +286,9 @@ import Testing
         #expect(r(["ollama:qwen2.5vl:7b", "heuristic", "whisper-local", "parakeet:v3"]).isEmpty)
         #expect(r(["ollama:qwen2.5vl:7b", "openai:gpt-6-luna", "openai:gpt-4o-mini-transcribe"]) == ["OpenAI"])
         #expect(r(["anthropic:claude-sonnet-5", "openai:gpt-6-luna"]) == ["Anthropic", "OpenAI"])
+        #expect(r(["anthropic:claude-sonnet-5", "gemini-decision:gemini-decision-2"]) == ["Anthropic", "Google"])
+        #expect(r(["gemini:gemini-3.1-flash-lite", "gemini-decision:gemini-decision-2"]) == ["Google"])
+        #expect(r(["gemini-duplex:gemini-live-duplex-1"]) == ["Google"])
         #expect(r(["structured:openrouter:google/gemini-2.5-flash"]) == ["OpenRouter (Google model)"])
         #expect(r(["jev:openrouter:typesafe/jev-1.14"]) == ["OpenRouter"])
         #expect(r(["jev"]) == ["TypeSafe"])
@@ -312,6 +315,10 @@ import Testing
                                       decider: "gemini-decision:gemini-decision-2") == ["Anthropic", "Google"])
         #expect(Disclosure.recipients(provider: "Gemini", liveProvider: nil, openAIKey: true, decider: "gemini-decision")
             == ["Google", "OpenAI"])
+        #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false,
+                                      decider: "gemini-decision:gemini-decision-2",
+                                      brainSpecs: ["anthropic:claude-haiku-5-5", "gemini-decision:gemini-decision-2", "off"])
+            == ["Anthropic", "Google"])
         #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:gemini-4-live", liveOn: false,
                                     openAIKey: false, decider: "gemini-decision").contains("to Anthropic and Google"))
         #expect(Disclosure.deciderCompany("structured:gemini:gemini-3.1-flash-lite") == "Google")

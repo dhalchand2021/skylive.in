@@ -34,7 +34,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "openai" | "openai-responses" | "openai-realtime" | "realtime" | "openai-decisions" | "decisions"
         | "chatgpt" | "codex" => "OpenAI",
         "anthropic" | "claude" => "Anthropic",
-        "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "Google",
+        "gemini" | "google" | "gemini-live" | "gemini-duplex" | "gemini-decision" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
         "vercel" => "Vercel",
@@ -326,5 +326,63 @@ mod tests {
         assert_eq!(brain_recipient("ws://127.0.0.1:8765/v1/session"), None);
         assert_eq!(brain_recipient("ws://[::1]:8765/v1/session"), None);
         assert_eq!(brain_recipient("ws://localhost:8765/v1/session"), None);
+    }
+
+    #[test]
+    fn gemini_decision_and_duplex_name_google() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        assert_eq!(
+            recipient("gemini-decision:gemini-decision-2", &none).as_deref(),
+            Some("Google")
+        );
+        assert_eq!(recipient("gemini-decision", &none).as_deref(), Some("Google"));
+        assert_eq!(
+            recipient("gemini-duplex:gemini-live-duplex-1", &none).as_deref(),
+            Some("Google")
+        );
+        let gemini = created(
+            "gemini:gemini-3.1-flash-lite",
+            "gemini-decision:gemini-decision-2",
+            "off",
+            false,
+        );
+        assert_eq!(
+            line(&gemini, &none),
+            "hosted services the brain sends screen, text or audio to: Google (planner, safety check)"
+        );
+        assert_eq!(recipients(&gemini, &none), ["Google"]);
+        assert_eq!(
+            recipients(
+                &created(
+                    "anthropic:claude-sonnet-5",
+                    "gemini-decision:gemini-decision-2",
+                    "off",
+                    false
+                ),
+                &none,
+            ),
+            ["Anthropic", "Google"]
+        );
+        let dir = std::env::temp_dir().join(format!("freefall-disclosure-consent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(crate::consent::FILE);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let mut gate = crate::consent::Gate::new(
+            Some(path),
+            false,
+            Box::new(move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                Some("\n".into())
+            }),
+        );
+        let mut out = Vec::new();
+        gate.check(&["Google".to_string()], &mut |l| out.push(l)).unwrap();
+        gate.check(&recipients(&gemini, &none), &mut |l| out.push(l)).unwrap();
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        assert!(out[1].contains("earlier run"), "{out:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
