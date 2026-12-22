@@ -105,6 +105,49 @@ def test_leak_patterns(gate):
     assert not gate.EMAIL.search("cargo-deny" + "@" + "0.22.1")  # a version, not an address
 
 
+def test_iter_emails_matches_finditer_and_stays_linear(gate):
+    import random
+    import time
+
+    def spans(fn, text):
+        return [(m.start(), m.end(), m.group(0)) for m in fn(text)]
+
+    at = "@"
+    edge_cases = [
+        "",
+        "plain words without an at sign",
+        f"{at}example.com",
+        f"a{at}b.com+x{at}y.org",
+        f"1+a{at}users.noreply.github.com+real{at}mail.test",
+        f"a{at}bad{at}good.org",
+        f"a{at}b.com.x{at}y.org",
+        f"cargo-deny{at}0.22.1",
+        f"caf\u00e9\u203fname{at}sub.mail.test",
+        f"{at}{at}a{at}b.c{at}{at}d{at}e.f{at}",
+    ]
+    for sample in edge_cases:
+        assert spans(gate._iter_emails, sample) == spans(gate.EMAIL.finditer, sample), sample
+
+    rng = random.Random(1090)
+    alphabet = list(f"ab12._+-{at}{at}! \u00e9\u203f")
+    for _ in range(1500):
+        sample = "".join(rng.choices(alphabet, k=rng.randint(0, 48)))
+        assert spans(gate._iter_emails, sample) == spans(gate.EMAIL.finditer, sample), sample
+
+    # Linear time on multi-million-character lines (public #1090).
+    big_lines = [
+        "a" * 1_000_000,
+        "a" * 1_000_000 + f"{at}bad",
+        ("a" * 1000 + f"{at}0.1 ") * 1000,
+        "a" * 999_980 + f" user{at}mail.test",
+    ]
+    t0 = time.perf_counter()
+    found = [m.group(0) for line in big_lines for m in gate._iter_emails(line)]
+    elapsed = time.perf_counter() - t0
+    assert found == [f"user{at}mail.test"]
+    assert elapsed < 1.0, f"took {elapsed:.3f}s"
+
+
 def test_conflict_markers_are_found(gate, tmp_path):
     ours, base, mid, theirs = "<" * 7, "|" * 7, "=" * 7, ">" * 7
     text = f"intro\n{ours} HEAD\nmine\n{base} base\nold\n{mid}\nyours\n{theirs} origin/main\nend\n"
