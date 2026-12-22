@@ -103,6 +103,16 @@ def test_noise_tags_are_not_a_request():
         "멈춰",
         "Стоп!",
         "रुको",
+        "থামো",
+        "থামো।",
+        "থামুন",
+        "থামো থামো",
+        "বন্ধ করো",
+        "থামাও",
+        "থামান",
+        "বন্ধ করুন",
+        "বাতিল",
+        "বাতিল করো",
     ],
 )
 def test_stop_words(text):
@@ -122,6 +132,8 @@ def test_stop_words(text):
         "[BLANK_AUDIO]",
         "",
         "Open the notes fixture",
+        "গান বন্ধ করো",
+        "থামো না",
     ],
 )
 def test_not_stop_words(text):
