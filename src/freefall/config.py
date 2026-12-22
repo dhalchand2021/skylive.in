@@ -20,7 +20,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -142,6 +142,18 @@ def _is_loopback(host: str | None) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return ip.is_loopback
+
+
+def realtime_ws_url(base_url: str, model: str) -> str:
+    """WebSocket URL for an OpenAI-style realtime endpoint.
+
+    `https` becomes `wss` and `http` becomes `ws`, in any letter case. The
+    model is query-encoded, so a slash or space in the id cannot break the URL.
+    """
+    parts = urlsplit(base_url)
+    scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
+    path = parts.path.rstrip("/") + "/realtime"
+    return urlunsplit((scheme, parts.netloc, path, urlencode({"model": model}), ""))
 
 
 def ws_proxy(url: str) -> bool | None:

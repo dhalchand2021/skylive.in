@@ -10,7 +10,16 @@ import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from freefall.config import realtime_ws_url
 from freefall.providers._http import _origin, aclose_all, client, post_json, sse_json
+
+
+def test_realtime_url_maps_http_and_encodes_the_model():
+    assert realtime_ws_url("https://api.openai.com/v1", "gpt-realtime") == (
+        "wss://api.openai.com/v1/realtime?model=gpt-realtime"
+    )
+    assert realtime_ws_url("HTTP://127.0.0.1:9/v1", "a/b c") == "ws://127.0.0.1:9/v1/realtime?model=a%2Fb+c"
+    assert realtime_ws_url("wss://already.example/v1", "m").startswith("wss://already.example/v1/realtime?")
 
 
 class _Handler(BaseHTTPRequestHandler):
