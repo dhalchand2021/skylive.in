@@ -366,6 +366,8 @@ class Session:
         self.ax_windows = []  # target window rects from the last ax.result, frame px
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
+        # First MCP observe waits once for a table when the client sends them.
+        self._observe_waited_for_elements = False
         # Acting modes: earlier tasks and how they ended, oldest first, so
         # "make it bigger" or "go back to the game" means something. Part of
         # the user's Memory: kept only while memory is on (memory.set with
@@ -1742,13 +1744,33 @@ class Session:
                     raise ValueError("no screen frame")
                 await self.fresh()
                 f = self.ring.newest()
-                return dict(
+                out = dict(
                     jpeg=f.b64(),
                     seq=f.seq,
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
                 )
+                # The element table the planner would see: an MCP agent needs
+                # the #N ids to act in modes that take element commands only.
+                # Only when a table can exist at all — a local session or one
+                # with no target app reports no key, not an empty list an
+                # agent could read as "this app has no controls" (#1685).
+                if self.target_app and not self.local:
+                    # wait_for returns at once while nothing has been received,
+                    # so the first observe could report elements: [] even
+                    # though the table arrives ~80 ms after the frame. Wait
+                    # once, and only when this client advertised ax.elements.
+                    wait_empty = (
+                        not self._observe_waited_for_elements
+                        and self.elements.received == 0
+                        and "ax.elements" in self.capabilities
+                    )
+                    table = await self.elements.wait_for(f.seq, f.width, f.height, wait_empty=wait_empty)
+                    if wait_empty:
+                        self._observe_waited_for_elements = True
+                    out["elements"] = table.lines() if table else []
+                return out
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":

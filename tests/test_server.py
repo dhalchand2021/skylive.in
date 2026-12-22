@@ -450,6 +450,169 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     asyncio.run(run())
 
 
+def test_observe_returns_the_element_table(monkeypatch, tmp_path):
+    """MCP observe hands the driver the same #N table the planner sees."""
+    from freefall.mcp import Bridge
+    from freefall.capture.capturer import Capturer
+    from freefall.types import DisplayGeometry, Frame
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
+    monkeypatch.setattr("freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
+    display = DisplayGeometry(1, 0, 0, 128, 96, 1)
+    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)
+
+    def fake_start(self):
+        self.ring.push(Frame(frame()[13:], 128, 96, 0, display=display))
+        return self
+
+    monkeypatch.setattr(Capturer, "start", fake_start)
+
+    async def run():
+        bridge = Bridge()
+        try:
+            # A local session has no element source: no key, not an empty list
+            # an agent could read as "this app has no controls" (#1685).
+            assert "elements" not in (await bridge.call("observe"))
+            s = bridge.local
+            s.local = False  # as a real client bound to one app reports
+            assert "elements" not in (await bridge.call("observe"))  # still no target app
+            s.target_app = "FixtureApp"
+            s.elements.receive(
+                {
+                    "table": "t0",
+                    "frame_seq": 0,
+                    "frame": [64, 48],
+                    "elements": [{"n": 1, "role": "AXButton", "x": 1, "y": 1, "w": 4, "h": 4}],
+                }
+            )
+            assert (await bridge.call("observe"))["elements"] == []  # a table for another frame size
+            s.elements.receive(
+                {
+                    "table": "t1",
+                    "frame_seq": 0,
+                    "frame": [128, 96],
+                    "elements": [
+                        {"n": 2, "role": "AXButton", "x": 10, "y": 10, "w": 20, "h": 10, "title": "Search"},
+                        # A secure field a buggy client sent anyway: never in the tool output.
+                        {
+                            "n": 3,
+                            "role": "AXTextField",
+                            "x": 10,
+                            "y": 40,
+                            "w": 60,
+                            "h": 10,
+                            "secure": True,
+                            "value": "hunter2",
+                        },
+                    ],
+                }
+            )
+            elements = (await bridge.call("observe"))["elements"]
+            assert elements == ['#2 button "Search" @20,15']
+            assert "hunter2" not in " ".join(elements)
+        finally:
+            await bridge.close()
+
+    asyncio.run(run())
+
+
+def test_observe_waits_once_for_the_first_element_table(monkeypatch, tmp_path):
+    """The first private observe waits for a table the client sends just after the frame."""
+    import time
+
+    from freefall.mcp import Bridge
+    from freefall.capture.capturer import Capturer
+    from freefall.types import DisplayGeometry, Frame
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
+    monkeypatch.setattr("freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
+    display = DisplayGeometry(1, 0, 0, 128, 96, 1)
+    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)
+
+    def fake_start(self):
+        self.ring.push(Frame(frame()[13:], 128, 96, 0, display=display))
+        return self
+
+    monkeypatch.setattr(Capturer, "start", fake_start)
+
+    table = {
+        "table": "t1",
+        "frame_seq": 0,
+        "frame": [128, 96],
+        "elements": [{"n": 2, "role": "AXButton", "x": 10, "y": 10, "w": 20, "h": 10, "title": "Search"}],
+    }
+
+    async def run():
+        bridge = Bridge()
+        try:
+            # observe starts the local capturer; bind it as a private client after that.
+            seq = (await bridge.call("observe"))["seq"]
+            s = bridge.local
+            s.local = False
+            s.target_app = "FixtureApp"
+            s.capabilities = {"ax.elements"}
+            table["frame_seq"] = seq
+
+            async def arrive():
+                await asyncio.sleep(0.08)
+                s.elements.receive(table)
+
+            late = asyncio.create_task(arrive())
+            started = time.monotonic()
+            first = await bridge.call("observe")
+            waited = time.monotonic() - started
+            await late
+            assert first["elements"] == ['#2 button "Search" @20,15']
+            assert waited < 0.25
+
+            # Already populated: the next observe does not spend the first-table budget.
+            started = time.monotonic()
+            again = await bridge.call("observe")
+            assert again["elements"] == first["elements"]
+            assert time.monotonic() - started < 0.1
+        finally:
+            await bridge.close()
+
+        bridge = Bridge()
+        try:
+            await bridge.call("observe")
+            s = bridge.local
+            s.local = False
+            s.target_app = "FixtureApp"
+            # No ax.elements capability: do not wait for a table that will not come.
+            started = time.monotonic()
+            empty = await bridge.call("observe")
+            assert empty["elements"] == []
+            assert time.monotonic() - started < 0.1
+        finally:
+            await bridge.close()
+
+        bridge = Bridge()
+        try:
+            await bridge.call("observe")
+            s = bridge.local
+            s.local = False
+            s.target_app = "FixtureApp"
+            s.capabilities = {"ax.elements"}
+            started = time.monotonic()
+            missing = await bridge.call("observe")
+            first_wait = time.monotonic() - started
+            assert missing["elements"] == []
+            assert first_wait >= 0.25
+            started = time.monotonic()
+            missing_again = await bridge.call("observe")
+            assert missing_again["elements"] == []
+            assert time.monotonic() - started < 0.1
+        finally:
+            await bridge.close()
+
+    asyncio.run(run())
+
+
 def test_confirmation_approval_and_task_events(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     # A background task needs a non-scripted planner (fake: runs in dry-run only),

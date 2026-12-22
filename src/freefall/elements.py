@@ -167,6 +167,8 @@ def parse_table(data: dict) -> ElementTable:
         box = [_int(e.get(k)) for k in ("x", "y", "w", "h")]
         if n is None or n < 1 or role is None or None in box or n in seen:
             raise ValueError("invalid element")
+        if e.get("secure") is True:
+            continue  # a client never sends one; a buggy one must not leak it (#1685)
         seen.add(n)
         x, y, ew, eh = box
         if ew <= 0 or eh <= 0 or not (0 <= x + ew // 2 < w and 0 <= y + eh // 2 < h):
@@ -234,9 +236,17 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
-    async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
+    async def wait_for(
+        self, seq: int, width: int, height: int, timeout: float = 0.3, *, wait_empty: bool = False
+    ) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one
-        read at or after frame `seq` when the newest is older."""
+        read at or after frame `seq` when the newest is older.
+
+        `wait_empty` keeps the timeout even while nothing has been received.
+        The planner leaves it off so a client that never sends tables does
+        not stall; MCP observe turns it on once for the first private look
+        when the client advertised `ax.elements`.
+        """
         loop = asyncio.get_running_loop()
         end = loop.time() + timeout
         while True:
@@ -244,9 +254,13 @@ class ElementStore:
             if t is not None and t.frame_seq >= seq:
                 break
             left = end - loop.time()
-            if left <= 0 or self.received == 0:
+            if left <= 0 or (self.received == 0 and not wait_empty):
                 break
             self._changed.clear()
+            # A table can land between the check above and the clear.
+            t = self.latest
+            if t is not None and t.frame_seq >= seq:
+                break
             try:
                 async with asyncio.timeout(left):  # not wait_for: see tests/test_no_wait_for.py
                     await self._changed.wait()
