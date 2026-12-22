@@ -63,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(restoreOutput),
+                                                          name: NSWorkspace.willPowerOffNotification, object: nil)
         // Apps a crashed or killed run asked for their accessibility tree go back first.
         try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)
         SecureFieldMask.manualStateFile = UpdateController.profile.appendingPathComponent("manual-accessibility.json")
@@ -319,7 +321,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             : (held ? SystemShortcuts.note(talk) : nil)
     }
 
+    @objc private func restoreOutput(_ notification: Notification) {
+        state.outputDucking.end()
+    }
+
     func applicationWillTerminate(_ n: Notification) {
+        state.outputDucking.end()
         state.session?.close()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started

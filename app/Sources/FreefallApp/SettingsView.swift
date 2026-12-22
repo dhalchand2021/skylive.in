@@ -363,6 +363,14 @@ struct SettingsView: View {
                         Text("Not connected (system default)").tag(uid)
                     }
                 }
+                Picker("System volume during push to talk", selection: $state.companion.talkVolumeLimit) {
+                    Text("Unchanged").tag(Int?.none)
+                    ForEach(CompanionSettings.talkVolumeLimits, id: \.self) { limit in
+                        Text("At most \(limit)%").tag(Optional(limit))
+                    }
+                }
+                Text("Lowers other audio on supported outputs. Freefall restores the previous volume when you finish unless you adjust it yourself. Live is unaffected.")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 Text("The microphone opens while you hold the talk keys, and stays open while Live is on. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
