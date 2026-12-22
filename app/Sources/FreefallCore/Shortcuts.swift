@@ -139,15 +139,27 @@ public enum SystemShortcuts {
                 out.append(d.shortcut)
                 continue
             }
-            guard (entry["enabled"] as? NSNumber)?.boolValue ?? false else { continue }
-            let parameters = ((entry["value"] as? [String: Any])?["parameters"] as? [NSNumber]) ?? []
-            guard parameters.count >= 3, let key = UInt16(exactly: parameters[1].intValue) else {
+            guard isEnabled(entry) else { continue }
+            guard let live = shortcut(from: entry) else {
                 out.append(d.shortcut)
                 continue
             }
-            out.append(Shortcut(keyCode: key, modifiers: Shortcut.modifiers(fromFlags: parameters[2].uint64Value)))
+            out.append(live)
         }
         return out
+    }
+
+    /// The keys one `AppleSymbolicHotKeys` entry is bound to, or nil when its
+    /// parameters are missing or unreadable.
+    public static func shortcut(from entry: [String: Any]) -> Shortcut? {
+        let parameters = ((entry["value"] as? [String: Any])?["parameters"] as? [NSNumber]) ?? []
+        guard parameters.count >= 3, let key = UInt16(exactly: parameters[1].intValue) else { return nil }
+        return Shortcut(keyCode: key, modifiers: Shortcut.modifiers(fromFlags: parameters[2].uint64Value))
+    }
+
+    /// Whether an `AppleSymbolicHotKeys` entry is switched on.
+    public static func isEnabled(_ entry: [String: Any]) -> Bool {
+        (entry["enabled"] as? NSNumber)?.boolValue ?? false
     }
 
     /// Keyboard layouts and input methods among `AppleEnabledInputSources`
@@ -219,12 +231,17 @@ public enum ShortcutRules {
         var combo: String
         var name: String
         var blocking = true
+        /// The `AppleSymbolicHotKeys` id when macOS owns this shortcut in
+        /// `com.apple.symbolichotkeys` (64 Spotlight, 65 the Finder search
+        /// window). Turning that shortcut off or moving it in System Settings
+        /// frees these keys, so the conflict is only real while it is held.
+        var symbolic: String? = nil
     }
 
     /// Common macOS system and app shortcuts (US layout key codes).
     static let known: [Known] = [
-        Known(combo: "cmd+space", name: "Spotlight"),
-        Known(combo: "option+cmd+space", name: "Finder search"),
+        Known(combo: "cmd+space", name: "Spotlight", symbolic: "64"),
+        Known(combo: "option+cmd+space", name: "Finder search", symbolic: "65"),
         Known(combo: "control+cmd+space", name: "Emoji & Symbols"),
         Known(combo: "cmd+tab", name: "the app switcher"),
         Known(combo: "shift+cmd+tab", name: "the app switcher"),
@@ -269,8 +286,34 @@ public enum ShortcutRules {
         return t
     }()
 
-    /// Nil when `s` is fine. `other` is the other Freefall shortcut (talk vs stop).
-    public static func conflict(_ s: Shortcut, other: Shortcut? = nil) -> Conflict? {
+    /// True when macOS still acts on `s` for this entry. An entry that macOS
+    /// does not own in `AppleSymbolicHotKeys` is always held. A symbolic one
+    /// is held while it is switched on for these keys; the table unreadable
+    /// (`nil`), the entry missing or unreadable, or the entry present without
+    /// `enabled` keeps the macOS default, which is on. Once it is off or
+    /// moved, the keys are free unless another switched-on entry now has them
+    /// (Spotlight moved onto the combo, or the input source moved there).
+    static func held(_ k: Known, _ s: Shortcut, symbolicHotKeys: [String: Any]?) -> Bool {
+        guard let id = k.symbolic else { return true }
+        guard let symbolicHotKeys else { return true }
+        guard let entry = symbolicHotKeys[id] as? [String: Any] else { return true }
+        guard let enabled = entry["enabled"] as? NSNumber,
+              let live = SystemShortcuts.shortcut(from: entry) else { return true }
+        if enabled.boolValue && live == s { return true }
+        return symbolicHotKeys.values.contains { other in
+            guard let e = other as? [String: Any],
+                  (e["enabled"] as? NSNumber)?.boolValue == true,
+                  let held = SystemShortcuts.shortcut(from: e) else { return false }
+            return held == s
+        }
+    }
+
+    /// Nil when `s` is fine. `other` is the other Freefall shortcut (talk vs
+    /// stop). `symbolicHotKeys` is `AppleSymbolicHotKeys` in
+    /// `com.apple.symbolichotkeys`: pass it so a shortcut the user freed in
+    /// System Settings (Spotlight on ⌘Space, for example) is allowed.
+    public static func conflict(_ s: Shortcut, other: Shortcut? = nil,
+                                symbolicHotKeys: [String: Any]? = nil) -> Conflict? {
         if s.keyCode == Shortcut.escapeKeyCode {
             return Conflict(message: "Esc is kept for stopping: Esc twice always stops everything.", blocking: true)
         }
@@ -281,26 +324,29 @@ public enum ShortcutRules {
         if strong.isEmpty && !s.isFunctionKey {
             return Conflict(message: "Add ⌃, ⌥ or ⌘ so normal typing never triggers it.", blocking: true)
         }
-        if let k = table[s] {
+        if let k = table[s], held(k, s, symbolicHotKeys: symbolicHotKeys) {
             return Conflict(message: "\(s.display) is used by macOS for \(k.name).", blocking: k.blocking)
         }
         return nil
     }
 
     /// True when Settings may save `s`.
-    public static func allowed(_ s: Shortcut, other: Shortcut? = nil) -> Bool {
-        !(conflict(s, other: other)?.blocking ?? false)
+    public static func allowed(_ s: Shortcut, other: Shortcut? = nil,
+                               symbolicHotKeys: [String: Any]? = nil) -> Bool {
+        !(conflict(s, other: other, symbolicHotKeys: symbolicHotKeys)?.blocking ?? false)
     }
 
     /// The same rules against every other Freefall shortcut (talk, stop, open).
-    public static func conflict(_ s: Shortcut, others: [Shortcut]) -> Conflict? {
+    public static func conflict(_ s: Shortcut, others: [Shortcut],
+                                symbolicHotKeys: [String: Any]? = nil) -> Conflict? {
         if s.keyCode != Shortcut.escapeKeyCode, others.contains(s) {
             return Conflict(message: "\(s.display) is already a Freefall shortcut. Each one needs its own keys.", blocking: true)
         }
-        return conflict(s, other: nil)
+        return conflict(s, other: nil, symbolicHotKeys: symbolicHotKeys)
     }
 
-    public static func allowed(_ s: Shortcut, others: [Shortcut]) -> Bool {
-        !(conflict(s, others: others)?.blocking ?? false)
+    public static func allowed(_ s: Shortcut, others: [Shortcut],
+                               symbolicHotKeys: [String: Any]? = nil) -> Bool {
+        !(conflict(s, others: others, symbolicHotKeys: symbolicHotKeys)?.blocking ?? false)
     }
 }

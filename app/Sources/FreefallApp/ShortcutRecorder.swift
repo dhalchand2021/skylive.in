@@ -9,6 +9,9 @@ struct ShortcutRecorder: View {
     var current: Shortcut?
     /// The other Freefall shortcuts: a new one must differ from each.
     var others: [Shortcut?]
+    /// `AppleSymbolicHotKeys` in `com.apple.symbolichotkeys`: a system
+    /// shortcut the user turned off or moved is not a conflict any more.
+    var symbolicHotKeys: [String: Any]? = nil
     var clearable: Bool
     var onSet: (Shortcut?) -> Void
 
@@ -28,7 +31,8 @@ struct ShortcutRecorder: View {
                     }
                 }
             }
-            if let p = problem ?? current.flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 }) }) {
+            if let p = problem ?? current.flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 },
+                                                                         symbolicHotKeys: symbolicHotKeys) }) {
                 Text(p.message).font(T.caption).foregroundStyle(p.blocking ? P.cutaway : P.hold)
                     .multilineTextAlignment(.trailing).frame(maxWidth: 280, alignment: .trailing)
             }
@@ -45,7 +49,8 @@ struct ShortcutRecorder: View {
                 stop()
                 return nil
             }
-            let c = ShortcutRules.conflict(s, others: others.compactMap { $0 })
+            let c = ShortcutRules.conflict(s, others: others.compactMap { $0 },
+                                           symbolicHotKeys: symbolicHotKeys)
             problem = c
             if !(c?.blocking ?? false) { onSet(s) }
             stop()

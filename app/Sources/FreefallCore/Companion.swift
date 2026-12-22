@@ -20,9 +20,22 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
 
     public static let defaultsKey = "companion"
 
+    /// Without the system hotkeys: a macOS default shortcut counts as held, so
+    /// a saved ⌘Space falls back here even where Spotlight was turned off. The
+    /// app reads settings through `load(from:symbolicHotKeys:keyboardSources:)`.
     public static func load(from d: UserDefaults) -> CompanionSettings {
-        guard let data = d.data(forKey: defaultsKey) else { return CompanionSettings() }
-        return (try? JSONDecoder().decode(CompanionSettings.self, from: data)) ?? CompanionSettings()
+        decode(from: d) ?? CompanionSettings()
+    }
+
+    /// Carries `AppleSymbolicHotKeys` into `init(from:)` so a shortcut the
+    /// user freed in System Settings (Spotlight on ⌘Space) is kept.
+    public static let symbolicHotKeysKey = CodingUserInfoKey(rawValue: "ai.freefall.symbolicHotKeys")!
+
+    static func decode(from d: UserDefaults, symbolicHotKeys: [String: Any]? = nil) -> CompanionSettings? {
+        guard let data = d.data(forKey: defaultsKey) else { return nil }
+        let decoder = JSONDecoder()
+        if let symbolicHotKeys { decoder.userInfo[Self.symbolicHotKeysKey] = symbolicHotKeys }
+        return try? decoder.decode(CompanionSettings.self, from: data)
     }
 
     /// Set once the ⌃Space clash was handled on this Mac, so a user who then
@@ -35,16 +48,28 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
     /// `moved` is true when a saved ⌃Space was changed: the app says so.
     public static func load(from d: UserDefaults, symbolicHotKeys: [String: Any]?,
                             keyboardSources: Int) -> (settings: CompanionSettings, moved: Bool) {
-        var s = load(from: d)
+        var s = decode(from: d, symbolicHotKeys: symbolicHotKeys) ?? CompanionSettings()
         guard !d.bool(forKey: talkMovedKey), s.talk == Shortcut.defaultTalk,
               SystemShortcuts.holds(s.talk, symbolicHotKeys: symbolicHotKeys, keyboardSources: keyboardSources)
         else { return (s, false) }
         let stored = d.data(forKey: defaultsKey) != nil
         s.talk = SystemShortcuts.fallbackTalk
-        if s.stop == s.talk { s.stop = nil }
+        s.validate(symbolicHotKeys: symbolicHotKeys)  // the new talk may clash with a saved stop or open
         if stored { s.save(to: d) }
         d.set(true, forKey: talkMovedKey)
         return (s, stored)
+    }
+
+    /// Drops a stored shortcut the rules refuse: an unknown or now-unsafe one
+    /// falls back. `symbolicHotKeys` is `AppleSymbolicHotKeys` in
+    /// `com.apple.symbolichotkeys`, so a shortcut the user freed in System
+    /// Settings (Spotlight on ⌘Space, for example) is kept. Pass nil when the
+    /// table cannot be read: macOS defaults then count as still held.
+    public mutating func validate(symbolicHotKeys: [String: Any]? = nil) {
+        if !ShortcutRules.allowed(talk, symbolicHotKeys: symbolicHotKeys) { talk = Shortcut.defaultTalk }
+        if let s = stop, !ShortcutRules.allowed(s, other: talk, symbolicHotKeys: symbolicHotKeys) { stop = nil }
+        if let o = open, !ShortcutRules.allowed(o, others: [talk, stop].compactMap { $0 },
+                                                symbolicHotKeys: symbolicHotKeys) { open = nil }
     }
 
     public func save(to d: UserDefaults) {
@@ -63,9 +88,13 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         microphoneUID = try? c.decodeIfPresent(String.self, forKey: .microphoneUID)
         memoryEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .memoryEnabled)) ?? true
         // A saved shortcut that became unsafe (rules tightened) falls back.
-        if !ShortcutRules.allowed(talk) { talk = Shortcut.defaultTalk }
-        if let s = stop, !ShortcutRules.allowed(s, other: talk) { stop = nil }
-        if let o = open, !ShortcutRules.allowed(o, others: [talk, stop].compactMap { $0 }) { open = nil }
+        // The user's `AppleSymbolicHotKeys` rides in `decoder.userInfo`, so a
+        // shortcut freed in System Settings (Spotlight on ⌘Space) stays valid.
+        let symbolic = decoder.userInfo[Self.symbolicHotKeysKey] as? [String: Any]
+        if !ShortcutRules.allowed(talk, symbolicHotKeys: symbolic) { talk = Shortcut.defaultTalk }
+        if let s = stop, !ShortcutRules.allowed(s, other: talk, symbolicHotKeys: symbolic) { stop = nil }
+        if let o = open, !ShortcutRules.allowed(o, others: [talk, stop].compactMap { $0 },
+                                                symbolicHotKeys: symbolic) { open = nil }
     }
 
     public func encode(to encoder: Encoder) throws {
