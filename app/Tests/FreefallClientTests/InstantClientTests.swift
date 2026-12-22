@@ -53,6 +53,16 @@ import Testing
         #expect(e.lastPID == 4242 && opens.calls.first?.1 == false)
     }
 
+    @Test func invalidBackgroundHandlerPIDDoesNotFallBackToFrontmost() {
+        let e = executor(.background, opens: Opens())
+        e.launchWait = 0
+        e.frontmostPID = { 3131 }
+        e.defaultHandler = { _ in URL(fileURLWithPath: "/Applications/Browser.app") }
+        e.runningPID = { _ in -1 }
+        #expect(e.execute(.open(target: "https://example.com"), mapping: nil).ok)
+        #expect(e.targetPID(at: nil) == nil)
+    }
+
     @Test func privateLinksRequireTheBoundBrowser() throws {
         let opens = Opens()
         let e = executor(.drive, target: "Test Browser", opens: opens)
@@ -153,6 +163,29 @@ import Testing
             other.runningPID = { _ in 4242 }
             #expect(other.execute(.open(target: "Safari"), mapping: nil).ok && other.lastPID == nil)
         }
+    }
+
+    @Test(arguments: [pid_t(-1), 0], [false, true])
+    func invalidBackgroundLaunchPIDRefusesKeys(pid: pid_t, delayed: Bool) {
+        let poster = RecordingPoster()
+        let e = Executor(mode: .background, poster: poster)
+        e.preferAX = false
+        e.launchWait = 0
+        e.frontmostPID = { 3131 }
+        e.resolveOpen = { _ in .app(path: "/tmp/FixtureApp.app") }
+        e.performOpen = { _, _ in nil }
+        var current: pid_t? = delayed ? nil : pid
+        e.runningPID = { _ in current }
+        #expect(e.execute(.open(target: "FixtureApp"), mapping: nil).ok)
+        current = pid
+        #expect(e.targetPID(at: nil) == nil)
+        let result = e.execute(.press(keys: ["7"]), mapping: nil)
+        #expect(result.error == "no_target_app")
+        #expect(poster.log.isEmpty)
+
+        // A later valid lookup can still resolve the pending launch.
+        current = 4242
+        #expect(e.targetPID(at: nil) == 4242)
     }
 
     /// Public benchmark: "open calculator and add 2 and 2" typed into Finder.

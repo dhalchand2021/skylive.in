@@ -298,6 +298,8 @@ The on-device Canary model uses this setting for English (`en`), French (`fr`), 
 
 If screen capture cannot start, the overlay says why. Check Screen Recording for Freefall under System Settings > Privacy & Security; after granting it, quit and reopen Freefall, since macOS applies the permission only to a new launch. In Private mode, select an app and keep its window visible on the current desktop, then reconnect. Private mode never falls back to sharing your whole display.
 
+On macOS, if AppKit reports an invalid process ID for a running app such as Device Hub, Freefall checks the owners of visible windows. It uses a process only if exactly one owner matches the running app. If identification fails, bring the target window onto the current desktop and retry.
+
 **Four modes.** Pick one in the popover.
 
 <p align="center">
