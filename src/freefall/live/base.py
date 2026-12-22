@@ -105,6 +105,8 @@ def resample_pcm16(pcm: bytes, src: int, dst: int) -> bytes:
     a = array.array("h")
     a.frombytes(pcm[: len(pcm) // 2 * 2])
     n = len(a)
+    if not n:
+        return b""  # less than one whole sample: nothing to resample
     m = max(1, int(n * dst / src))
     out = array.array("h", bytes(2 * m))
     ratio = src / dst
