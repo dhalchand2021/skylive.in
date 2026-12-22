@@ -133,13 +133,13 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   stops it when the run ends; the brain also exits when the client's pipe to
   it closes. If the brain exits before it listens, never listens, or dies
   during the run, the error ends with the brain's own output, one `brain:`
-  line each. `--fake` never starts one (it is the Start menu entry's check),
+  line each. `--fake` never starts one,
   and a client outside an install adds how to start a brain to "cannot reach
   the brain".
 
 - **The brain proves it is ours.** A brain the client or the Start menu entry
   starts gets a fresh 32-byte owner token in `FREEFALL_OWNER_TOKEN` (the
-  entry makes it with the bundled Python). Every client run sends a fresh
+  entry uses the same Rust client). Every client run sends a fresh
   nonce and HMAC-SHA256(token, "freefall owner app\n" + nonce) in
   `session.create` and needs HMAC-SHA256(token, "freefall owner brain\n" +
   nonce) back in `session.created`: the Mac app's handshake. Until then the
@@ -155,10 +155,10 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   Freefall that started it. A second Start menu launch, or
   `freefall-windows` in a terminal, while that brain runs is refused by
   it: the client says "another Freefall is running ... Close that Freefall
-  first (on Windows, the "Freefall brain" window on the taskbar)" and exits
+  first" and exits
   3, and the Start menu entry prints "Freefall is already running" at once
   instead of waiting a minute for a second brain that cannot get the port.
-  If the first launch's brain window was closed, `freefall-windows` starts
+  If the first Freefall window was closed, `freefall-windows` starts
   its own brain with a fresh token.
 
 - **Keys and hosted services.** The brain the client or the Start menu entry
@@ -182,13 +182,11 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   Start menu (WiX's UI extension, pinned to the WiX version). The Start menu
   entry "Freefall" (all users) runs `freefall.cmd`. It first says that the
   Windows preview plans each task and shows what it would do, and does not
-  click or type yet. It starts the brain in its own minimized window through
-  `freefall-brain.cmd`, unless a brain already answers. It waits up to a
-  minute for the connection check to pass (`freefall-windows --fake` with no
-  task: fake backends, so the check installs no input hooks and captures no
-  screen), then asks for tasks and runs each one with `freefall-windows` in
-  dry-run. `cmd.exe` runs both launchers, so no new program ships for them;
-  the build writes them with CRLF line ends. Apps and features lists Freefall
+  click or type yet. The foreground client (`freefall-windows --start-menu`)
+  checks the connection without capturing the screen, then asks for tasks
+  in dry-run mode. Type `/quit` or close the terminal to stop Freefall and
+  any brain it started. A separately started brain stays running.
+  Apps and features lists Freefall
   with links to the project and its issues, and removes it.
 - **Package check.** Before installing anything, the `msi` CI job and the
   release job run `scripts/ci/check_msi.py tables` on the built MSI. It reads

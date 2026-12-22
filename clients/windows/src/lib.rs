@@ -61,7 +61,8 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
+    let interactive = args == ["--start-menu"];
+    let a = match runner::parse_args(if interactive { &[] } else { &args }) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
@@ -70,19 +71,18 @@ pub fn main() -> i32 {
     };
     let print = |line: String| println!("{line}");
     let result = if a.fake {
-        // --fake never starts a brain: it is the Start menu entry's check
-        // for one that already answers.
+        // --fake never starts a brain.
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
     } else {
-        run_real(&a, print)
+        run_real(&a, interactive, print)
     };
     runner::exit_code(result)
 }
 
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
-fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+fn run_real(a: &Args, interactive: bool, print: impl FnMut(String) + Copy) -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let ensured = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     let mut started = ensured.started;
@@ -100,16 +100,39 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
     // A run without --text only checks the connection: no capture backend,
     // no input hooks; the fake ones stand in and no frame is sent. It still
     // proves the token of the brain this run started.
+    #[cfg(windows)]
+    if interactive || a.text.is_some() {
+        win::init()?;
+    }
     let result = if a.text.is_none() {
         let backends = fakes::backends(None).0;
         let hooks = RunHooks {
-            owner_token,
+            owner_token: owner_token.clone(),
             ..RunHooks::fake()
         };
         runner::run_with_output(CLIENT_NAME, a, backends, hooks, print)
     } else {
-        real(a, owner_token, print)
+        real(a, owner_token.clone(), print)
     };
+    // Keep StartedBrain and its stdin pipe alive exactly as long as the prompt.
+    // A failed handshake must never reach the ready message.
+    let result = result.and_then(|()| {
+        if !interactive {
+            return Ok(());
+        }
+        prompt(
+            |line| std::io::stdin().read_line(line),
+            std::io::stdout(),
+            |text| {
+                let task = Args {
+                    text: Some(text),
+                    ..a.clone()
+                };
+                real(&task, owner_token.clone(), print)
+            },
+        )
+        .map_err(|e| format!("Freefall terminal: {e}"))
+    });
     match &mut started {
         // The brain this run started: if it died, its own output says why.
         Some(b) => result.map_err(|e| match b.exited() {
@@ -117,6 +140,31 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
             None => e,
         }),
         None => result.map_err(explain),
+    }
+}
+
+fn prompt(
+    mut read: impl FnMut(&mut String) -> std::io::Result<usize>,
+    mut output: impl std::io::Write,
+    mut run: impl FnMut(String) -> Result<(), String>,
+) -> std::io::Result<()> {
+    writeln!(output, "Freefall is ready. Esc twice stops a task. Type /quit to exit.")?;
+    loop {
+        write!(output, "What should Freefall do? ")?;
+        output.flush()?;
+        let mut line = String::new();
+        if read(&mut line)? == 0 {
+            return Ok(());
+        }
+        match line.trim() {
+            "/quit" => return Ok(()),
+            "" => continue,
+            _ => {
+                if let Err(e) = run(line.trim_end_matches(['\r', '\n']).to_owned()) {
+                    writeln!(output, "error: {e}")?;
+                }
+            }
+        }
     }
 }
 
@@ -132,7 +180,6 @@ pub fn explain(error: String) -> String {
 
 #[cfg(windows)]
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
-    win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
@@ -162,6 +209,31 @@ fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_keeps_tasks_literal_and_exits_on_quit_or_eof() {
+        for end in ["", "/quit\nignored\n"] {
+            let long = "x".repeat(4096);
+            let input = format!("\n   \r\n{long}\r\nC:\\tasks\\\r\n\"\r\nfirst\n\"a & b\" | --mode drive\n{end}");
+            let mut tasks = Vec::new();
+            let mut output = Vec::new();
+            let mut data = input.as_bytes();
+            prompt(
+                |line| std::io::BufRead::read_line(&mut data, line),
+                &mut output,
+                |task| {
+                    tasks.push(task);
+                    Err("task failed".into())
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                tasks,
+                [long.as_str(), "C:\\tasks\\", "\"", "first", "\"a & b\" | --mode drive"]
+            );
+            assert!(String::from_utf8(output).unwrap().contains("task failed"));
+        }
+    }
 
     #[test]
     fn client_name_reports_the_package_release() {

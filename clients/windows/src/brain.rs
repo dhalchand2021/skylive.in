@@ -204,7 +204,7 @@ pub struct Ensured {
 /// How long one probe of the brain port may take.
 const PROBE_WAIT: Duration = Duration::from_secs(1);
 
-/// Before a run. A launcher (the Start menu entry) that started a brain for
+/// Before a run. A launcher that started a brain for
 /// `url` gave its token in the environment: while something listens there,
 /// that brain must prove it. Otherwise,
 /// in an install, start the bundled brain with a fresh owner token when
