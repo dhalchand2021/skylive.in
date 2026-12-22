@@ -654,6 +654,9 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
     }
 
     public var startedByUser: Bool { origin == "user" }
+    /// A question ends the run but still needs an answer in a new request.
+    public var outcome: String?
+    public var needsInput: Bool { state == "done" && outcome == "needs_input" }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -673,6 +676,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
             notes = nil
         }
         origin = try? c.decode(String.self, forKey: .origin)
+        outcome = try? c.decode(String.self, forKey: .outcome)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }
 }

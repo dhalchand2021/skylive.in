@@ -9,6 +9,18 @@ import Testing
 
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
+    @MainActor @Test func aQuestionDoesNotCelebrateCompletion() throws {
+        let overlay = OverlayController()
+        let session = ClientSession(config: SessionConfig(), overlay: overlay)
+        #expect(session.capabilities.contains("task.outcome"))
+        let question = try Envelope.decode(#"{"type":"task.updated","id":"e","ts":1,"data":{"task_id":1,"state":"done","title":"Draft","outcome":"needs_input"}}"#)
+        let completed = try Envelope.decode(#"{"type":"task.updated","id":"e","ts":1,"data":{"task_id":1,"state":"done","title":"Draft"}}"#)
+        session.handle(question)
+        #expect(overlay.model.state != .done)
+        session.handle(completed)  // legacy brain
+        #expect(overlay.model.state == .done)
+    }
+
     // MARK: Self-test session switches
 
     @Test func sessionsCaptureAndTapByDefaultAndBlankFramesHoldNoPixels() throws {

@@ -4,8 +4,8 @@ answer for another task (public #1159).
 #1164: a run that ends on a question to the user ("asked", #94) leaves the
 task "done", like a finished one, so an MCP client could not tell "Freefall
 needs your answer" from "Freefall finished". The MCP read paths now add an
-`outcome`; state, notes and ids are unchanged, and the app's task.updated
-schema stays as it is.
+`outcome`; state, notes and ids are unchanged, and only apps that opt in
+receive the outcome on task.updated.
 
 #1159 / public #1178 review (Theskr142): TaskStore.add made the active task
 queued before asking for the new id, so an id that failed left it queued in
@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from freefall.brain import RunResult
+from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.server import Hub
 from freefall.server.session import Session
@@ -64,7 +65,7 @@ def test_the_mcp_status_says_how_a_task_ended(status, summary, outcome, state):
         await finish(session, task, status, summary)
         for got in (await session.call("task_status", id=task.id), (await session.call("tasks"))[0]):
             assert got["outcome"] == outcome and got["state"] == state and got["task_id"] == task.id
-        # The app's task.updated is unchanged: no outcome there.
+        # The base description stays compatible with older clients.
         assert "outcome" not in session.describe(session.tasks.get(task.id))
 
     with_session(body)
@@ -91,6 +92,68 @@ def test_the_user_closing_an_asked_task_ends_needs_input(event):
         await session.receive(json.dumps({"type": event, "data": {"task_id": task.id}}))
         expected = "completed" if event == "task.finish" else "stopped"
         assert (await session.call("task_status", id=task.id))["outcome"] == expected
+
+    with_session(body)
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+@pytest.mark.parametrize("event", ["task.finish", "task.dismiss"])
+def test_app_can_distinguish_a_question_and_its_resolution(opt_in, event):
+    async def body(session):
+        session.ws = object()  # publish to the mock emitter
+        if opt_in:
+            session.capabilities.add("task.outcome")
+
+        def updates():
+            return [c.kwargs for c in session.emit.await_args_list if c.args[0] == "task.updated"]
+
+        task = session.tasks.add("Prepare a draft", activate=True)
+        session.current = task.id
+        await session.publish_tasks()
+        await finish(session, task, "asked", "Which folder?")
+        active, question = updates()
+        assert "outcome" not in active
+        assert question["state"] == "done" and question["notes"] == ["Which folder?"]
+        if opt_in:
+            assert question["outcome"] == "needs_input"
+        else:
+            assert "outcome" not in question
+
+        # Finishing an already-done task changes only the outcome. Publish
+        # exactly once for clients that can see that change.
+        await session.receive(json.dumps({"type": event, "data": {"task_id": task.id}}))
+        await session.publish_tasks()
+        assert len(updates()) == (3 if opt_in or event == "task.dismiss" else 2)
+        last = updates()[-1]
+        if opt_in:
+            assert last["outcome"] == ("completed" if event == "task.finish" else "stopped")
+        else:
+            assert "outcome" not in last
+
+    with_session(body)
+
+
+def test_planner_finishing_a_question_publishes_the_outcome_even_without_a_new_note():
+    async def body(session):
+        session.ws = object()
+        session.capabilities.add("task.outcome")
+        task = session.tasks.add("Prepare a draft", activate=True)
+        session.current = task.id
+        await finish(session, task, "asked", "Which folder?")
+        session.emit.reset_mock()
+
+        brain = session.brain(provider="fake", decider="fake", planning=True)
+        brain._task_cmd(parse_line(f"task done {task.id + 1}"))  # unknown id
+        await session.publish_tasks()
+        session.emit.assert_not_awaited()
+        assert (await session.call("task_status", id=task.id))["outcome"] == "needs_input"
+
+        brain._task_cmd(parse_line(f"task done {task.id}"))
+        await session.publish_tasks()
+        await session.publish_tasks()
+        status = await session.call("task_status", id=task.id)
+        assert status["outcome"] == "completed" and status["notes"] == ["Which folder?"]
+        session.emit.assert_awaited_once_with("task.updated", **status)
 
     with_session(body)
 
