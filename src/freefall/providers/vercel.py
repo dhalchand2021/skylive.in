@@ -117,8 +117,32 @@ class VercelProvider(OpenAICompatibleProvider):
                     self.timing.mark_token()
                     yield text
                 for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(int(tc.get("index", len(calls))), {"name": "", "arguments": ""})
                     fn = tc.get("function") or {}
+                    # The default applies only when the key is absent: a
+                    # present null or a non-numeric value would reach int()
+                    # and take every call collected so far down with it,
+                    # since they are flushed only after this loop.
+                    raw_index = tc.get("index")
+                    try:
+                        index = None if raw_index is None else int(raw_index)
+                    except (TypeError, ValueError):
+                        index = None
+                    if index is None:
+                        # With no usable index, go by the field that tells a
+                        # new call from the continuation of one: a delta
+                        # carrying a function name opens a call, a delta
+                        # carrying only arguments continues the last one.
+                        # `len(calls)` was wrong both ways round. With a first
+                        # index of 1 it names slot 1 again, so two calls merge
+                        # into one and both come out as nonsense; and for a
+                        # continuation it opens a second slot, so one call's
+                        # arguments are split across two lines. `max + 1` also
+                        # cannot land on a slot a sparse index already took.
+                        if fn.get("name") or not calls:
+                            index = max(calls) + 1 if calls else 0
+                        else:
+                            index = max(calls)
+                    slot = calls.setdefault(index, {"name": "", "arguments": ""})
                     slot["name"] += fn.get("name") or ""
                     slot["arguments"] += fn.get("arguments") or ""
                 if choice.get("finish_reason") == "length":
