@@ -632,6 +632,27 @@ impl Settings {
         self.local_live_voice && self.voice_stays_local()
     }
 
+    /// Effective `--stt-language` passed to the brain and mic test.
+    ///
+    /// Explicit `voice_language` always wins. When left on Auto (`""`) with a local
+    /// Qwen3-ASR model on a Chinese UI (`language == "zh"`), default to `"zh"` so
+    /// 52-language auto-detection does not misclassify short Mandarin commands as
+    /// Russian or another unrelated script (Qwen3-ASR Chinese mode remains natively
+    /// code-switching friendly for English app names such as WPS, Chrome, and Edge).
+    pub fn effective_voice_language(&self) -> Option<&str> {
+        let explicit = self.voice_language.trim();
+        if !explicit.is_empty() {
+            return Some(explicit);
+        }
+        if self.voice_stays_local()
+            && self.speech_model.trim().starts_with("qwen3-asr:")
+            && self.language == super::i18n::Lang::Zh
+        {
+            return Some("zh");
+        }
+        None
+    }
+
     /// The `--stt` value for the brain, if local STT is selected.
     pub fn stt_spec(&self) -> Option<&str> {
         if !self.speech_model.trim().is_empty() {
@@ -1300,5 +1321,46 @@ mod tests {
         assert!(!old.local_live_voice);
         let rt: Settings = serde_json::from_str(&serde_json::to_string(&local_model).unwrap()).unwrap();
         assert!(rt.local_live_voice && rt.local_live_ready());
+    }
+
+    #[test]
+    fn effective_voice_language_defaults_to_zh_for_qwen_asr_on_chinese_ui() {
+        use super::super::i18n::Lang;
+
+        // Explicit voice_language always wins regardless of UI language or speech model.
+        let explicit = Settings {
+            language: Lang::Zh,
+            voice_language: "en".into(),
+            speech_model: "qwen3-asr:1.7b".into(),
+            ..Settings::default()
+        };
+        assert_eq!(explicit.effective_voice_language(), Some("en"));
+
+        // Auto ("") + Chinese UI + local Qwen3-ASR defaults to "zh" to prevent 52-language drift.
+        let zh_qwen = Settings {
+            language: Lang::Zh,
+            voice_language: String::new(),
+            speech_model: "qwen3-asr:1.7b".into(),
+            ..Settings::default()
+        };
+        assert_eq!(zh_qwen.effective_voice_language(), Some("zh"));
+
+        // English UI + Auto ("") stays None (Auto).
+        let en_qwen = Settings {
+            language: Lang::En,
+            voice_language: String::new(),
+            speech_model: "qwen3-asr:1.7b".into(),
+            ..Settings::default()
+        };
+        assert_eq!(en_qwen.effective_voice_language(), None);
+
+        // Non-Qwen speech models leave Auto as None.
+        let zh_whisper = Settings {
+            language: Lang::Zh,
+            voice_language: String::new(),
+            speech_model: "whisper:small".into(),
+            ..Settings::default()
+        };
+        assert_eq!(zh_whisper.effective_voice_language(), None);
     }
 }

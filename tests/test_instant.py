@@ -565,3 +565,23 @@ def test_a_repeat_with_no_app_reported_keeps_the_plain_window():
     assert instant.match("again", last_scroll=(100.0, 0, 120, None), now=105.0, app=None).kind == "repeat"
     assert instant.match("again", last_scroll=(100.0, 0, 120), now=105.0, app="Notes").kind == "repeat"
     assert instant.match("again", last_scroll=(100.0, 0, 120, "Safari"), now=130.0, app="Safari") is None
+
+
+def test_mandarin_open_strips_modal_particles_and_routes_new_window_to_planner():
+    assert instant.match("打开WPS啊！", platform="windows") == instant.Intent("open", text="WPS")
+    assert instant.match("打开WPS啊。", platform="windows") == instant.Intent("open", text="WPS")
+    assert instant.match("打开记事本吧。", platform="windows") == instant.Intent("open", text="记事本")
+    assert instant.match("打开一个浏览器。", platform="windows") == instant.Intent("open", text="浏览器")
+    # Preserve real app/site names ending in 吧 or starting with 新.
+    assert instant.match("打开百度贴吧", platform="windows") == instant.Intent("open", text="百度贴吧")
+    assert instant.match("打开新浪", platform="windows") == instant.Intent("open", text="新浪")
+    # Requests for a fresh/new document or window go to the planner instead of failing as open "一个新的记事本".
+    for phrase in (
+        "打开一个新的记事本。",
+        "打开新的记事本",
+        "打开新记事本",
+        "打开新窗口",
+        "打开新标签页",
+        "打开另一个浏览器",
+    ):
+        assert instant.match(phrase, platform="windows") is None, phrase

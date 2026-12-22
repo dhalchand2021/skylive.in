@@ -447,7 +447,10 @@ def preprocess_for_asr(pcm: bytes, src_rate: int, dst_rate: int = TARGET_RATE) -
         speech_rms_db = sorted_dbs[int(len(sorted_dbs) * 0.85)]
 
     gain_db = 0.0
-    if MIN_ACTIVE_SPEECH_DBFS <= speech_rms_db < TARGET_SPEECH_DBFS - 2.0:
+    # Avoid cranking +15 dB gain onto sparse faint ambient clicks/breaths (< 20% voiced
+    # and < -38 dBFS), which otherwise amplify into short ASR hallucinations.
+    genuine_speech = speech_rms_db >= -38.0 or voiced_ratio >= 0.20
+    if genuine_speech and MIN_ACTIVE_SPEECH_DBFS <= speech_rms_db < TARGET_SPEECH_DBFS - 2.0:
         desired = TARGET_SPEECH_DBFS - speech_rms_db
         # Never boost room noise above MAX_NOISE_AFTER_GAIN_DBFS (-38 dBFS).
         noise_headroom = max(0.0, MAX_NOISE_AFTER_GAIN_DBFS - noise_db)

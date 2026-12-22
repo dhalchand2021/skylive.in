@@ -485,7 +485,7 @@ pub fn format_voice_diag_line(
 /// Bounded pre-roll ring buffer for continuous local Live listening.
 ///
 /// While waiting for speech onset, keeps only the most recent `PRE_ROLL_CHUNKS`
-/// (~400 ms at 40 ms/chunk) in memory and forwards zero silence bytes to the
+/// (~600 ms at 40 ms/chunk) in memory and forwards zero silence bytes to the
 /// brain. Once `ClickToTalkVad` hears speech onset, flushes the buffered
 /// pre-roll in chronological order and passes subsequent chunks straight
 /// through so `EarlyTranscriber` keeps full speed without accumulating silence.
@@ -501,7 +501,7 @@ impl Default for LocalLivePreRoll {
 }
 
 impl LocalLivePreRoll {
-    pub const PRE_ROLL_CHUNKS: usize = 10;
+    pub const PRE_ROLL_CHUNKS: usize = 15;
 
     pub fn new() -> Self {
         Self {
@@ -559,6 +559,10 @@ pub struct ClickToTalkVad {
     heard_speech: bool,
     finished: bool,
     decision: Option<VadDecision>,
+    min_speech_ms: u64,
+    voice_min_dbfs: f32,
+    voice_margin_db: f32,
+    no_speech_timeout_ms: Option<u64>,
 }
 
 impl Default for ClickToTalkVad {
@@ -573,6 +577,9 @@ impl ClickToTalkVad {
     pub const ARM_SETTLE_MS: u64 = 80;
     /// Cumulative voice duration required before silence can auto-end the utterance.
     pub const MIN_SPEECH_MS: u64 = 120;
+    /// Firmer cumulative voice duration for continuous always-on Local Live capture so
+    /// 120-160 ms desk bumps / breaths never trigger spurious ASR turns.
+    pub const CONTINUOUS_MIN_SPEECH_MS: u64 = 200;
     /// Continuous quiet time after speech before ending the utterance.
     pub const SILENCE_HANGOVER_MS: u64 = 800;
     /// Steady post-speech noise well below peak speech ends the utterance (fan spin-up).
@@ -584,6 +591,9 @@ impl ClickToTalkVad {
     /// Absolute voice onset floor (dBFS) and margin above adaptive room noise.
     const VOICE_MIN_DBFS: f32 = -46.0;
     const VOICE_MARGIN_DB: f32 = 10.0;
+    /// Continuous Local Live voice onset floor and margin above quiet room floor.
+    const CONTINUOUS_VOICE_MIN_DBFS: f32 = -40.0;
+    const CONTINUOUS_VOICE_MARGIN_DB: f32 = 14.0;
     /// Hysteresis ceiling (dBFS) for quiet frames after voice onset.
     const QUIET_MIN_DBFS: f32 = -49.0;
     const QUIET_MARGIN_DB: f32 = 6.0;
@@ -608,6 +618,25 @@ impl ClickToTalkVad {
             heard_speech: false,
             finished: false,
             decision: None,
+            min_speech_ms: Self::MIN_SPEECH_MS,
+            voice_min_dbfs: Self::VOICE_MIN_DBFS,
+            voice_margin_db: Self::VOICE_MARGIN_DB,
+            no_speech_timeout_ms: Some(Self::NO_SPEECH_TIMEOUT_MS),
+        }
+    }
+
+    /// Continuous hands-free detector for Local Live mode:
+    /// - Disables `NoSpeechTimeout` so WinMM never closes/reopens mid-word every 10 s.
+    /// - Uses a firmer speech onset gate (200 ms, >= -40 dBFS, +14 dB over room floor)
+    ///   so brief desk bumps or quiet breaths never fire spurious ASR turns while
+    ///   `LocalLivePreRoll` preserves the full 600 ms lead-in before onset.
+    pub fn new_continuous() -> Self {
+        Self {
+            min_speech_ms: Self::CONTINUOUS_MIN_SPEECH_MS,
+            voice_min_dbfs: Self::CONTINUOUS_VOICE_MIN_DBFS,
+            voice_margin_db: Self::CONTINUOUS_VOICE_MARGIN_DB,
+            no_speech_timeout_ms: None,
+            ..Self::new()
         }
     }
 
@@ -714,7 +743,7 @@ impl ClickToTalkVad {
             return VadDecision::Continue;
         }
 
-        let voice_thresh = Self::VOICE_MIN_DBFS.max(self.noise_dbfs + Self::VOICE_MARGIN_DB);
+        let voice_thresh = self.voice_min_dbfs.max(self.noise_dbfs + self.voice_margin_db);
         let quiet_thresh = Self::QUIET_MIN_DBFS.max(self.noise_dbfs + Self::QUIET_MARGIN_DB);
         let is_voice = db > voice_thresh;
         let is_quiet = db <= quiet_thresh;
@@ -731,7 +760,7 @@ impl ClickToTalkVad {
             if db > self.peak_speech_dbfs {
                 self.peak_speech_dbfs = db;
             }
-            if self.speech_ms >= Self::MIN_SPEECH_MS {
+            if self.speech_ms >= self.min_speech_ms {
                 self.heard_speech = true;
             }
             if self.heard_speech
@@ -743,12 +772,14 @@ impl ClickToTalkVad {
         }
 
         if !self.heard_speech {
-            // Transient click/bump shorter than MIN_SPEECH_MS resets on quiet so
+            // Transient click/bump shorter than `min_speech_ms` resets on quiet so
             // scattered noise bursts cannot accumulate into a false onset.
             if is_quiet {
                 self.speech_ms = 0;
             }
-            if self.elapsed_ms >= Self::NO_SPEECH_TIMEOUT_MS {
+            if let Some(timeout_ms) = self.no_speech_timeout_ms
+                && self.elapsed_ms >= timeout_ms
+            {
                 self.finished = true;
                 self.decision = Some(VadDecision::NoSpeechTimeout);
                 return VadDecision::NoSpeechTimeout;
@@ -1129,20 +1160,70 @@ mod tests {
     fn local_live_pre_roll_withholds_silence_and_flushes_chronologically_on_onset() {
         let mut gate = LocalLivePreRoll::new();
         assert!(!gate.is_streaming());
-        // 15 quiet chunks: zero bytes forwarded, only the latest PRE_ROLL_CHUNKS kept.
-        for i in 0u8..15 {
+        // 20 quiet chunks: zero bytes forwarded, only the latest PRE_ROLL_CHUNKS (15) kept.
+        for i in 0u8..20 {
             let out = gate.push(vec![i; 4], false);
             assert!(out.is_empty());
             assert!(!gate.is_streaming());
         }
-        // Speech onset on chunk 15: flushes chunks 5..15 (10 pre-roll) + chunk 15 = 11 chunks in order.
-        let flushed = gate.push(vec![15; 4], true);
+        // Speech onset on chunk 20: flushes chunks 5..20 (15 pre-roll) + chunk 20 = 16 chunks in order.
+        let flushed = gate.push(vec![20; 4], true);
         assert!(gate.is_streaming());
         assert_eq!(flushed.len(), LocalLivePreRoll::PRE_ROLL_CHUNKS + 1);
         let ids: Vec<u8> = flushed.iter().map(|c| c[0]).collect();
-        assert_eq!(ids, (5u8..=15).collect::<Vec<_>>());
+        let expected_start = 20u8 - LocalLivePreRoll::PRE_ROLL_CHUNKS as u8;
+        assert_eq!(ids, (expected_start..=20).collect::<Vec<_>>());
         // Subsequent chunks stream straight through (even after speech stops during hangover).
-        let tail = gate.push(vec![16; 4], false);
-        assert_eq!(tail, vec![vec![16; 4]]);
+        let tail = gate.push(vec![21; 4], false);
+        assert_eq!(tail, vec![vec![21; 4]]);
+    }
+
+    #[test]
+    fn continuous_vad_never_times_out_on_long_silence_and_rejects_faint_micro_noise() {
+        let mut vad = ClickToTalkVad::new_continuous();
+        let quiet = vec![0u8; 960 * 2]; // 40 ms @ 24 kHz
+        // 15 seconds of silence: never drops the mic via NoSpeechTimeout.
+        for _ in 0..375 {
+            assert_eq!(vad.feed_pcm16(&quiet, 24_000), VadDecision::Continue);
+        }
+        assert!(!vad.snapshot().heard_speech);
+
+        // Faint 160 ms ambient bump around -42 dBFS (~0.011 peak sine -> -42.2 dBFS RMS) must NOT arm.
+        let faint: Vec<u8> = (0..960)
+            .flat_map(|i| {
+                let s = (0.011 * (2.0 * core::f32::consts::PI * 350.0 * i as f32 / 24_000.0).sin() * 32767.0) as i16;
+                s.to_le_bytes()
+            })
+            .collect();
+        for _ in 0..4 {
+            assert_eq!(vad.feed_pcm16(&faint, 24_000), VadDecision::Continue);
+        }
+        assert!(!vad.snapshot().heard_speech);
+        // Brief loud click (160 ms, under 200 ms CONTINUOUS_MIN_SPEECH_MS) also resets on quiet.
+        let loud: Vec<u8> = (0..960)
+            .flat_map(|i| {
+                let s = (0.12 * (2.0 * core::f32::consts::PI * 440.0 * i as f32 / 24_000.0).sin() * 32767.0) as i16;
+                s.to_le_bytes()
+            })
+            .collect();
+        for _ in 0..4 {
+            assert_eq!(vad.feed_pcm16(&loud, 24_000), VadDecision::Continue);
+        }
+        assert!(!vad.snapshot().heard_speech);
+        assert_eq!(vad.feed_pcm16(&quiet, 24_000), VadDecision::Continue);
+
+        // Real human utterance (400 ms @ ~-21 dBFS) arms onset and auto-stops after 800 ms quiet.
+        for _ in 0..10 {
+            assert_eq!(vad.feed_pcm16(&loud, 24_000), VadDecision::Continue);
+        }
+        assert!(vad.snapshot().heard_speech);
+        let mut stopped = VadDecision::Continue;
+        for _ in 0..25 {
+            stopped = vad.feed_pcm16(&quiet, 24_000);
+            if stopped != VadDecision::Continue {
+                break;
+            }
+        }
+        assert_eq!(stopped, VadDecision::EndOfSpeech);
     }
 }

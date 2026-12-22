@@ -358,8 +358,8 @@ impl App {
         if !self.settings.live_provider.is_empty() {
             keys.push(("__live".into(), self.settings.live_provider.clone()));
         }
-        if !self.settings.voice_language.is_empty() {
-            keys.push(("__lang".into(), self.settings.voice_language.clone()));
+        if let Some(lang) = self.settings.effective_voice_language() {
+            keys.push(("__lang".into(), lang.to_string()));
         }
         if brain::is_custom_provider(&self.settings.provider) {
             let custom_url = self.settings.effective_custom_url();
@@ -431,7 +431,7 @@ impl App {
                 port,
                 &spec,
                 stt_spec.as_deref(),
-                (!self.settings.voice_language.is_empty()).then_some(self.settings.voice_language.as_str()),
+                self.settings.effective_voice_language(),
             ))
             .arg("--owner-token-stdin")
             .envs(brain::child_environment(&keys))

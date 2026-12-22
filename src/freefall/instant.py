@@ -146,6 +146,9 @@ _ZH_TASKY = re.compile(
     r"看看|播放|登录|购买|下单|下载|安装|卸载|删除|修改|编辑|[，,；;？?！!：:])"
 )
 _ZH_OPEN = re.compile(r"^(?:打开|启动)\s*(.+)$")
+_ZH_OPEN_MODAL_TAIL = re.compile(r"(?:(?<!贴)(?<!唱)吧|[啊呀呢嘛哦噢啦])+$")
+_ZH_OPEN_INDEF_LEAD = re.compile(r"^一个(?!新的|新)")
+_ZH_OPEN_NEW_LEAD = re.compile(r"^(?:一个)?新的|^新(?:窗口|标签页|文档|文件|页面|记事本|浏览器)")
 _ZH_DRIVE = re.compile(r"^(?:打开|进入)?\s*([a-zA-Z])\s*盘$")
 _EN_DRIVE = re.compile(r"^open\s+(?:(?:the\s+)?([a-zA-Z])\s+drive|drive\s+([a-zA-Z])|([a-zA-Z]):\\?)$", re.I)
 _ZH_FIND_FILE = re.compile(
@@ -586,7 +589,13 @@ def match(
         return Intent("open", text=f"{letter} drive")
     # Chinese single-target `打开 <target>` / `启动 <target>` (strict multi-clause guard).
     if m_zh_open := _ZH_OPEN.match(zh_clean):
-        raw_target = m_zh_open.group(1).strip().removesuffix("一下").removesuffix("软件").removesuffix("应用").strip()
+        raw_target = _ZH_OPEN_MODAL_TAIL.sub("", m_zh_open.group(1).strip()).strip()
+        raw_target = raw_target.removesuffix("一下").removesuffix("软件").removesuffix("应用").strip()
+        # "打开一个新的记事本" / "打开新记事本" asks for a fresh document/window (not merely
+        # focusing an existing app): route to the planner so it can open and press Ctrl+N.
+        if _ZH_OPEN_NEW_LEAD.match(raw_target):
+            return None
+        raw_target = _ZH_OPEN_INDEF_LEAD.sub("", raw_target).strip()
         if raw_target:
             if alias := _match_open_alias(raw_target):
                 return Intent("open", text=alias)
@@ -598,7 +607,7 @@ def match(
                     and len(raw_target.split()) <= 3
                     and _OPEN_NAME.match(raw_target)
                     and raw_target not in {"它", "这个", "那个", "页面", "网页", "窗口", "标签页", "新标签页"}
-                    and not raw_target.startswith(("这", "那", "我的", "当前", "上面", "下面"))
+                    and not raw_target.startswith(("这", "那", "我的", "当前", "上面", "下面", "另"))
                 ):
                     return Intent("open", text=raw_target)
         return None

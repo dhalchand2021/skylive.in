@@ -1437,3 +1437,62 @@ def test_qwen_asr_worker_gpu_selection_kwarg_fallback_and_runtime_logging(monkey
     err_cpu = capsys.readouterr().err
     assert "WARNING qwen3-asr:1.7b running on cpu" in err_cpu
     assert "OutOfMemoryError: OOM" in err_cpu
+
+
+def test_qwen_asr_context_merges_custom_vocab_and_forwards_to_worker(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+
+    from freefall.server.session import history_hint
+
+    # Custom vocab terms are appended cleanly and capped to the context budget.
+    (tmp_path / "custom_vocab.json").write_text(
+        json.dumps({"推波箱": "标签页", "达斯": "DaaSBank"}),
+        encoding="utf-8",
+    )
+    ctx_zh = local_speech.qwen_asr_context("zh", tmp_path)
+    assert "记事本" in ctx_zh and "浏览器" in ctx_zh and "WPS" in ctx_zh and "DaaSBank" in ctx_zh
+    assert len(ctx_zh) <= local_speech._QWEN_ASR_CONTEXT_MAX_CHARS
+    ctx_en = local_speech.qwen_asr_context("en", tmp_path)
+    assert "Notepad" in ctx_en and "DaaSBank" in ctx_en
+
+    # Worker receives both language and context; stderr diagnostics log lang/ctx counts without speech text.
+    seen_file = tmp_path / "seen.json"
+    ctx_worker = tmp_path / "ctx_worker.py"
+    ctx_worker.write_text(
+        "import json, pathlib, sys\n"
+        f"seen = pathlib.Path({str(seen_file)!r})\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    if req['cmd'] == 'load':\n"
+        "        print(json.dumps({'ok': True, 'device': 'cuda:0', 'dtype': 'bfloat16', 'attn': 'sdpa'}), flush=True)\n"
+        "    elif req['cmd'] == 'transcribe':\n"
+        "        seen.write_text(json.dumps({'language': req.get('language'), 'context': req.get('context')}), encoding='utf-8')\n"
+        "        print(json.dumps({'ok': True, 'text': '打开浏览器', 'device': 'cuda:0', 'transcribe_ms': 120.0}), flush=True)\n"
+        "    elif req['cmd'] == 'quit':\n"
+        "        print(json.dumps({'ok': True}), flush=True)\n"
+        "        break\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(local_speech, "find_qwen_asr_python", lambda: sys.executable)
+    monkeypatch.setattr(local_speech.Qwen3ASRModelRunner, "_worker_script", lambda self: ctx_worker)
+    capsys.readouterr()
+    runner = local_speech.Qwen3ASRModelRunner("qwen3-asr:1.7b")
+    try:
+        monkeypatch.setattr(local_speech, "_model", runner)
+        stt = local_speech.LocalTranscription("qwen3-asr:1.7b", "zh", data_dir=tmp_path)
+        out = asyncio.run(stt.transcribe(b"\x01\x00" * 3200, 16000))
+        assert out == "打开浏览器"
+    finally:
+        monkeypatch.setattr(local_speech, "_model", None)
+        runner.close()
+
+    got = json.loads(seen_file.read_text(encoding="utf-8"))
+    assert got["language"] == "Chinese"
+    assert "DaaSBank" in (got["context"] or "") and "记事本" in (got["context"] or "")
+    err = capsys.readouterr().err
+    assert "lang=Chinese" in err and "ctx=" in err and "打开浏览器" not in err
+
+    # History hint explicitly forbids reopening closed earlier apps on unclear/misheard commands.
+    hint = history_hint([("打开记事本", "done", True)])
+    assert "NEVER reopen that earlier app" in hint

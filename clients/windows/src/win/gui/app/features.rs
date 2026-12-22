@@ -509,7 +509,13 @@ impl App {
         let streamed_speech = self.mic_streamed_speech.clone();
         let vad_snap = self.mic_vad_snapshot.clone();
         let hwnd = self.popover.0 as isize;
-        let mut vad = (!hold_key).then(crate::ui::aec::ClickToTalkVad::new);
+        let mut vad = (!hold_key).then(|| {
+            if local_live_turn {
+                crate::ui::aec::ClickToTalkVad::new_continuous()
+            } else {
+                crate::ui::aec::ClickToTalkVad::new()
+            }
+        });
         let mut pre_roll = local_live_turn.then(crate::ui::aec::LocalLivePreRoll::new);
         match MicCapture::start_with_aec(
             pref,
@@ -898,7 +904,7 @@ impl App {
         let voice_stays_local = self.settings.voice_stays_local();
         let has_custom_cloud_stt = self.settings.has_custom_cloud_stt(has_voice_key);
         let allow_http = self.settings.voice_stt_allow_http;
-        let voice_lang = self.settings.voice_language.clone();
+        let voice_lang = self.settings.effective_voice_language().unwrap_or("").to_string();
         // Least-privilege credentials: local speech passes ZERO cloud API keys;
         // cloud speech passes only the single STT-relevant key account.
         let stt_key_account: Option<&'static str> = if voice_stays_local {

@@ -124,3 +124,23 @@ def test_preprocess_supports_common_sample_rates(src_rate):
     pcm = _sine_pcm16(600.0, 0.4, src_rate, amp=0.16)
     out, rep = preprocess.preprocess_for_asr(pcm, src_rate, 16000)
     assert out and rep.out_s >= 0.35
+
+
+def test_sparse_faint_click_noise_is_not_boosted_by_agc():
+    """A brief -42 dBFS bump inside 1.2 s of silence (< 20% voiced) must not get +15 dB AGC."""
+    rate = 24000
+    silence = b"\x00\x00" * (rate // 2)  # 0.5 s silence on each side
+    faint_bump = _sine_pcm16(350.0, 0.14, rate, amp=0.011)  # ~-42 dBFS, ~12% voiced
+    out_noise, rep_noise = preprocess.preprocess_for_asr(silence + faint_bump + silence, rate, 16000)
+    assert out_noise
+    assert rep_noise.voiced_ratio < 0.20
+    assert rep_noise.speech_rms_db < -38.0
+    assert rep_noise.gain_db == 0.0
+
+    # Sustained quiet speech (-41 dBFS, >= 20% voiced) with normal lead/trail quiet still receives AGC gain.
+    pad = b"\x00\x00" * (rate // 4)
+    quiet_talk = _sine_pcm16(440.0, 0.8, rate, amp=0.0125)
+    out_talk, rep_talk = preprocess.preprocess_for_asr(pad + quiet_talk + pad, rate, 16000)
+    assert out_talk
+    assert rep_talk.voiced_ratio >= 0.20
+    assert rep_talk.gain_db > 5.0

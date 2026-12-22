@@ -1061,7 +1061,11 @@ def make_stt(spec: str, config: Config) -> STT:
     if vendor == "deepseek":
         return DeepSeekTranscription(config.stt_api_key("deepseek"), config.stt_base_url_for("deepseek"))
     if is_local(spec):
-        return LocalTranscription(canonical_spec(spec), normalize_language(language))
+        return LocalTranscription(
+            canonical_spec(spec),
+            normalize_language(language),
+            data_dir=getattr(config, "data_dir", None),
+        )
     if vendor == "gemini":
         return GeminiTranscription(model, config.stt_api_key("gemini"), config.stt_base_url_for("gemini"), language)
     raise ValueError(f"unknown STT {spec!r}")

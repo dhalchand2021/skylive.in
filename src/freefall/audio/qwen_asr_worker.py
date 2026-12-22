@@ -17,6 +17,7 @@ Protocol (UTF-8 JSON lines on stdin -> stdout; diagnostics go to stderr):
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -390,6 +391,7 @@ def main() -> int:
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     proto_out = os.fdopen(proto_fd, "w", encoding="utf-8", buffering=1)
     model = None
+    supports_context = False
     torch_mod = None
     runtime_info: dict[str, object] = {}
     loaded_dir = ""
@@ -420,6 +422,13 @@ def main() -> int:
                     if model is None or loaded_dir != target:
                         model, runtime_info, torch_mod = _load_model(target)
                         loaded_dir = target
+                        try:
+                            sig = inspect.signature(model.transcribe)
+                            supports_context = "context" in sig.parameters or any(
+                                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                            )
+                        except (TypeError, ValueError):
+                            supports_context = False
                     _emit(proto_out, {"ok": True, **runtime_info})
                 except Exception as exc:
                     _emit(proto_out, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
@@ -430,6 +439,7 @@ def main() -> int:
                     continue
                 wav_path = str(req.get("wav_path") or "").strip()
                 language = str(req.get("language") or "").strip() or None
+                context = str(req.get("context") or "").strip()
                 if not wav_path or not Path(wav_path).is_file():
                     _emit(proto_out, {"ok": False, "error": "audio clip not found"})
                     continue
@@ -441,8 +451,11 @@ def main() -> int:
                         if torch_mod is not None and hasattr(torch_mod, "inference_mode")
                         else contextlib.nullcontext()
                     )
+                    call_kwargs: dict[str, object] = {"audio": wav_path, "language": language}
+                    if context and supports_context:
+                        call_kwargs["context"] = context
                     with infer_ctx:
-                        result = model.transcribe(audio=wav_path, language=language)
+                        result = model.transcribe(**call_kwargs)
                     if (
                         torch_mod is not None
                         and str(runtime_info.get("device", "")).startswith("cuda")

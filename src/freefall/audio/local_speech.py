@@ -93,6 +93,48 @@ _QWEN_ASR_LANGUAGE = {
     "th": "Thai",
     "id": "Indonesian",
 }
+_QWEN_ASR_CONTEXT_ZH = (
+    "记事本, 浏览器, 谷歌浏览器, Edge, Chrome, WPS, 微信, 钉钉, 标签页, 新建标签页, "
+    "新窗口, 地址栏, 百度, 搜索, 打开, 关闭, 输入, 换行, 回车, 保存, 不保存, 确认, 取消, 停止, 设置, 任务管理器, 文件资源管理器"
+)
+_QWEN_ASR_CONTEXT_EN = (
+    "Notepad, Browser, Chrome, Edge, WPS, Tab, New tab, New window, Address bar, Search, "
+    "Open, Close, Type, Enter, Save, Cancel, Stop, Settings, Task Manager, File Explorer"
+)
+_QWEN_ASR_CONTEXT_MAX_CHARS = 400
+
+
+def qwen_asr_context(language_hint: str = "", data_dir: str | Path | None = None) -> str:
+    """Build a compact desktop-control hotword context for Qwen3-ASR biasing.
+
+    Combines curated desktop command terms with any user-defined targets from
+    ``custom_vocab.json`` in ``data_dir``, capped to keep decoder overhead negligible.
+    """
+    lang = language_hint.strip().lower()
+    base = _QWEN_ASR_CONTEXT_EN if lang == "en" else _QWEN_ASR_CONTEXT_ZH if lang in ("", "zh") else ""
+    parts: list[str] = [p.strip() for p in base.split(",") if p.strip()]
+    seen: set[str] = {p.casefold() for p in parts}
+    if data_dir is not None:
+        try:
+            from .vocab import load_vocab
+
+            for _spoken, target in load_vocab(data_dir).items():
+                clean = " ".join(ch for ch in str(target).strip().split() if ch)
+                clean = "".join(c for c in clean if c >= " " and c not in "\r\n\t")
+                if clean and clean.casefold() not in seen:
+                    seen.add(clean.casefold())
+                    parts.append(clean)
+        except Exception:
+            pass
+    out = ""
+    for term in parts:
+        candidate = f"{out}, {term}" if out else term
+        if len(candidate) > _QWEN_ASR_CONTEXT_MAX_CHARS:
+            break
+        out = candidate
+    return out
+
+
 NO_QWEN_ASR_RUNTIME = (
     "Qwen3-ASR requires an optional Python environment with torch and qwen-asr. "
     "Click Auto setup in Settings > Voice, run scripts/setup-qwen-asr.ps1, or set FREEFALL_QWEN_ASR_PYTHON."
@@ -1903,13 +1945,14 @@ class Qwen3ASRModelRunner:
             raise LocalSpeechError(f"Invalid response from Qwen3-ASR worker: {exc}") from exc
         return data if isinstance(data, dict) else {"ok": False, "error": "unexpected worker reply"}
 
-    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
+    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "", context: str = "") -> str:
         even = pcm[: len(pcm) // 2 * 2]
         if rate <= 0 or len(even) < max(2, rate * 2 // 10):
             return ""
         if self._proc is None or self._proc.poll() is not None:
             self._start_and_load()
         lang_name = _QWEN_ASR_LANGUAGE.get(language_hint.strip().lower(), "")
+        ctx = context.strip()[:_QWEN_ASR_CONTEXT_MAX_CHARS]
         audio_s = len(even) / (rate * 2)
         fd, temp_path = tempfile.mkstemp(prefix="freefall-qwen3-asr-", suffix=".wav")
         os.close(fd)
@@ -1917,10 +1960,10 @@ class Qwen3ASRModelRunner:
         t0 = time.perf_counter()
         try:
             report = _write_pcm_wav(wav_path, even, rate)
-            resp = self._request(
-                {"cmd": "transcribe", "wav_path": str(wav_path), "language": lang_name},
-                timeout_s=self.TRANSCRIBE_TIMEOUT_S,
-            )
+            req: dict[str, object] = {"cmd": "transcribe", "wav_path": str(wav_path), "language": lang_name}
+            if ctx:
+                req["context"] = ctx
+            resp = self._request(req, timeout_s=self.TRANSCRIBE_TIMEOUT_S)
         finally:
             wav_path.unlink(missing_ok=True)
         if not resp.get("ok"):
@@ -1932,7 +1975,8 @@ class Qwen3ASRModelRunner:
         rtf = (worker_ms / 1000.0 / audio_s) if audio_s > 0 else 0.0
         print(
             f"local_speech: {self.spec} transcribed {audio_s:.2f}s audio in {worker_ms:.0f} ms "
-            f"(wall={wall_ms:.0f} ms, device={dev}, rtf={rtf:.2f}, chars={len(text)}; {report.format_diag()})",
+            f"(wall={wall_ms:.0f} ms, device={dev}, lang={lang_name or 'auto'}, ctx={len(ctx)}, "
+            f"rtf={rtf:.2f}, chars={len(text)}; {report.format_diag()})",
             file=sys.stderr,
             flush=True,
         )
@@ -2013,7 +2057,8 @@ class Model:
             flush=True,
         )
 
-    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
+    def transcribe(self, pcm: bytes, rate: int, language_hint: str = "", context: str = "") -> str:
+        _ = context
         np = self.np
         even = pcm[: len(pcm) // 2 * 2]
         if rate <= 0 or len(even) < max(2, rate * 2 // 10):
@@ -2085,7 +2130,7 @@ def unload() -> None:
 atexit.register(unload)
 
 
-def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "") -> str:
+def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = "", context: str = "") -> str:
     global _model
     key = canonical_spec(spec)
     with _lock:
@@ -2096,7 +2141,11 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
                 _model.close()
             _model = None  # free the other one first
             _model = Qwen3ASRModelRunner(key) if is_qwen_asr(key) else Model(key)
-        return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
+        if pcm is None:
+            return ""
+        if is_qwen_asr(key):
+            return _model.transcribe(pcm, rate, language_hint, context=context)
+        return _model.transcribe(pcm, rate, language_hint)
 
 
 def preload(spec: str, *, on_problem: Callable[[str], None] | None = None) -> None:
@@ -2126,9 +2175,10 @@ def preload(spec: str, *, on_problem: Callable[[str], None] | None = None) -> No
 
 
 class LocalTranscription:
-    def __init__(self, spec: str, language_hint: str = ""):
+    def __init__(self, spec: str, language_hint: str = "", data_dir: str | Path | None = None):
         self.name = canonical_spec(spec)
         self.language_hint = language_hint
+        self.data_dir = data_dir
         self.last_ms = 0.0
 
     async def warm(self) -> None:
@@ -2137,6 +2187,7 @@ class LocalTranscription:
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint)
+        ctx = qwen_asr_context(self.language_hint, self.data_dir) if is_qwen_asr(self.name) else ""
+        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint, ctx)
         self.last_ms = (time.perf_counter() - t0) * 1000
         return text
