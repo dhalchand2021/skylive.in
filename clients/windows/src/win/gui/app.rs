@@ -224,6 +224,7 @@ struct App {
     mic_auto_stop_gen: Arc<AtomicU64>,
     mic_listen_gen: u64,
     mic_chunks_sent: Arc<AtomicU32>,
+    mic_streamed_speech: Arc<AtomicBool>,
     mic_vad_snapshot: Arc<std::sync::Mutex<Option<crate::ui::aec::VadSnapshot>>>,
     draw_board: DrawBoard,
     draw_overlay: Option<DrawOverlay>,
@@ -252,6 +253,7 @@ struct App {
     update_status: Option<String>,
     update_url: Option<String>,
     esc_was_down: bool,
+    last_esc_at: Option<f64>,
     enter_was_down: bool,
     last_tick: f64,
     field_brushes: HashMap<u32, HBRUSH>,
@@ -438,6 +440,7 @@ unsafe fn setup() -> Result<(), String> {
         let barge_in_flag = Arc::new(AtomicBool::new(false));
         let mic_auto_stop_gen = Arc::new(AtomicU64::new(0));
         let mic_chunks_sent = Arc::new(AtomicU32::new(0));
+        let mic_streamed_speech = Arc::new(AtomicBool::new(false));
         let mic_vad_snapshot = Arc::new(std::sync::Mutex::new(None));
         let vocab_entries = vocab::load_entries(&vocab::brain_data_dir());
 
@@ -507,6 +510,7 @@ unsafe fn setup() -> Result<(), String> {
             mic_auto_stop_gen,
             mic_listen_gen: 0,
             mic_chunks_sent,
+            mic_streamed_speech,
             mic_vad_snapshot,
             draw_paused,
             draw_board,
@@ -536,6 +540,7 @@ unsafe fn setup() -> Result<(), String> {
             update_status: None,
             update_url: None,
             esc_was_down: false,
+            last_esc_at: None,
             enter_was_down: false,
             last_tick: 0.0,
             field_brushes: HashMap::new(),
@@ -986,7 +991,10 @@ impl App {
                 }
             }
             Hit::Mic => {
-                if self.model.listening {
+                if self.model.local_live {
+                    // Clicking Mic while local Live continuous listening is active exits immediately.
+                    self.set_live(false);
+                } else if self.model.listening {
                     self.stop_listening();
                 } else {
                     self.start_listening(false);
@@ -1163,6 +1171,7 @@ impl App {
         let now = self.now();
         let unix = unix_now();
         while let Ok(e) = self.events.try_recv() {
+            let was_local_live = self.model.local_live;
             let unreachable = matches!(e, SessionEvent::Unreachable { .. });
             let end = match &e {
                 SessionEvent::Ended { error, stopped } => Some((error.clone(), *stopped)),
@@ -1217,6 +1226,14 @@ impl App {
             }
             ended |= end.is_some();
             self.model.apply(e, now, unix);
+            if was_local_live && !self.model.local_live {
+                self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
+                self.mic_auto_stop_gen.store(0, Ordering::Release);
+                self.mic_streamed_speech.store(false, Ordering::Release);
+                self.mic = None;
+                self.mic_level_bits.store(0, Ordering::Relaxed);
+                self.refresh_disclosure();
+            }
             if let Some((error, stopped)) = end {
                 if stopped {
                     self.worker_tx = None;
@@ -1287,6 +1304,9 @@ impl App {
         self.last_tick = now;
         let before = self.model.buddy;
         let before_transcribing = self.model.transcribing;
+        let before_live = self.model.live;
+        let before_listening = self.model.listening;
+        let before_live_detail = self.model.live_detail.clone();
         self.model.tick(now);
         if let Some(expired_id) = self.model.tick_confirm(dt) {
             let _ = self.send_worker(WorkerCmd::ConfirmReply {
@@ -1312,7 +1332,18 @@ impl App {
         let enter_edge = enter_down && !self.enter_was_down;
         self.esc_was_down = esc_down;
         self.enter_was_down = enter_down;
-        if let Some(conf) = self.model.confirm.as_ref() {
+        let double_esc = if esc_edge {
+            let hit = self.last_esc_at.is_some_and(|prev| now - prev <= 0.65);
+            self.last_esc_at = if hit { None } else { Some(now) };
+            hit
+        } else {
+            false
+        };
+        if (double_esc && (self.model.live || self.model.listening || self.model.busy() || self.model.transcribing))
+            || (self.stop.load(Ordering::SeqCst) && (self.model.local_live || self.model.listening))
+        {
+            self.stop_everything();
+        } else if let Some(conf) = self.model.confirm.as_ref() {
             // SAFETY: plain window queries.
             let (front, empty) = unsafe {
                 (
@@ -1344,7 +1375,10 @@ impl App {
             && (self.model.busy()
                 || self.model.confirm.is_some()
                 || before != self.model.buddy
-                || before_transcribing != self.model.transcribing)
+                || before_transcribing != self.model.transcribing
+                || before_live != self.model.live
+                || before_listening != self.model.listening
+                || before_live_detail != self.model.live_detail)
         {
             self.relayout();
         }
@@ -2523,9 +2557,9 @@ unsafe extern "system" fn edit_proc(
                             .with(|a| {
                                 a.try_borrow().ok().and_then(|g| {
                                     g.as_ref().map(|a| {
-                                        let c = if a.model.listening || a.model.live {
+                                        let c = if a.model.listening || a.model.cloud_live() {
                                             a.palette.canopy
-                                        } else if a.model.transcribing {
+                                        } else if a.model.transcribing || a.model.local_live {
                                             a.palette.ink2
                                         } else {
                                             a.palette.ink3

@@ -67,6 +67,28 @@ pub const CONFIRM_ARM_S: f64 = 0.4;
 /// Safety timeout for clearing the "Transcribing…" ask-field placeholder if
 /// the brain never replies after `input.audio.end` (e.g. a dropped message).
 const TRANSCRIBING_TIMEOUT_S: f64 = 20.0;
+/// Cooldown after a task finishes before local Live re-arms the microphone.
+pub const LOCAL_LIVE_POST_TASK_COOLDOWN_S: f64 = 0.45;
+/// Cooldown after spoken TTS playback ends so speaker tail/reverb dies out.
+pub const LOCAL_LIVE_POST_TTS_COOLDOWN_S: f64 = 0.45;
+/// Brief pause after an idle no-speech timeout before opening the next local Live listen cycle.
+pub const LOCAL_LIVE_QUIET_REARM_S: f64 = 0.25;
+/// Cooldown after a filtered noise or transient audio error in local Live.
+pub const LOCAL_LIVE_ERROR_COOLDOWN_S: f64 = 0.80;
+/// Exit local Live after this many consecutive errors with no accepted command.
+pub const LOCAL_LIVE_MAX_CONSECUTIVE_ERRORS: u32 = 3;
+
+/// Action returned by [`Model::step_local_live`] on each UI tick while local
+/// continuous Live voice is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalLiveStep {
+    None,
+    /// Open microphone capture for the next hands-free utterance.
+    StartMic,
+    /// Temporarily pause microphone capture while spoken TTS playback is active
+    /// to prevent acoustic self-triggering; resumes automatically once silent.
+    PauseMicForSpeech,
+}
 
 /// May a fresh Enter key-down (pressed after the confirmation appeared)
 /// approve it? Only once it has been on screen for `CONFIRM_ARM_S`, only
@@ -335,7 +357,16 @@ pub struct Model {
     pub target_app: Option<String>,
     pub provider_scripted: bool,
     pub live: bool,
+    /// True when `live` is running hands-free via the on-device speech model
+    /// (never opens a cloud Live provider stream).
+    pub local_live: bool,
     pub live_detail: Option<String>,
+    /// Label of the active on-device speech model used for `local_live`.
+    local_live_label: Option<String>,
+    /// App clock when local Live should next open the microphone.
+    local_live_rearm_at: Option<f64>,
+    /// Consecutive error count in local Live (prevents runaway retry loops).
+    local_live_errors: u32,
     pub listening: bool,
     /// True between `input.audio.end` and the brain's transcribed task/error reply.
     pub transcribing: bool,
@@ -394,12 +425,109 @@ impl Model {
         self.current.is_some()
     }
 
+    /// True when Live mode is connected to a cloud bidirectional Live provider
+    /// (as opposed to continuous local on-device Live voice).
+    pub fn cloud_live(&self) -> bool {
+        self.live && !self.local_live
+    }
+
+    fn local_live_ready_detail(&self) -> String {
+        match self
+            .local_live_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(name) => format!("Local Live ({name})"),
+            None => "Listening hands-free (on this PC)".into(),
+        }
+    }
+
+    /// Enter continuous hands-free local Live mode (all audio stays on this PC).
+    pub fn start_local_live(&mut self, model_label: Option<String>, now: f64) {
+        self.live = true;
+        self.local_live = true;
+        self.local_live_label = model_label.filter(|s| !s.trim().is_empty());
+        self.local_live_rearm_at = Some(now);
+        self.local_live_errors = 0;
+        self.live_detail = Some(self.local_live_ready_detail());
+    }
+
+    /// Exit continuous hands-free local Live mode completely.
+    pub fn stop_local_live(&mut self, now: f64) {
+        if !self.local_live {
+            return;
+        }
+        self.local_live = false;
+        self.live = false;
+        self.live_detail = None;
+        self.local_live_label = None;
+        self.local_live_rearm_at = None;
+        self.local_live_errors = 0;
+        self.clear_voice_activity();
+        if !self.busy() && !matches!(self.buddy, BuddyState::Done | BuddyState::Error) {
+            self.set_buddy(BuddyState::Idle, "", now);
+        }
+    }
+
+    /// Schedule the next hands-free mic open after a quiet timeout or speech pause.
+    pub fn schedule_local_live_rearm(&mut self, now: f64, delay_s: f64) {
+        if self.local_live {
+            let at = now + delay_s.max(0.0);
+            self.local_live_rearm_at = Some(self.local_live_rearm_at.map_or(at, |prev| prev.max(at)));
+        }
+    }
+
+    /// Advance the continuous local Live voice controller on each UI tick.
+    pub fn step_local_live(&mut self, now: f64, speaking: bool) -> LocalLiveStep {
+        if !self.local_live {
+            return LocalLiveStep::None;
+        }
+        if speaking {
+            self.local_live_rearm_at = Some(now + LOCAL_LIVE_POST_TTS_COOLDOWN_S);
+            self.live_detail = Some("Speaking reply \u{2014} mic paused".into());
+            return if self.listening {
+                LocalLiveStep::PauseMicForSpeech
+            } else {
+                LocalLiveStep::None
+            };
+        }
+        if self.listening {
+            let want = self.local_live_ready_detail();
+            if self.live_detail.as_deref() != Some(want.as_str()) {
+                self.live_detail = Some(want);
+            }
+            return LocalLiveStep::None;
+        }
+        if self.transcribing || self.busy() || self.confirm.is_some() {
+            self.local_live_rearm_at = None;
+            self.live_detail = Some("Waiting for reply\u{2026}".into());
+            return LocalLiveStep::None;
+        }
+        match self.local_live_rearm_at {
+            None => {
+                self.local_live_rearm_at = Some(now + LOCAL_LIVE_POST_TASK_COOLDOWN_S);
+                LocalLiveStep::None
+            }
+            Some(at) if now >= at => {
+                self.local_live_rearm_at = None;
+                self.live_detail = Some(self.local_live_ready_detail());
+                LocalLiveStep::StartMic
+            }
+            Some(_) => LocalLiveStep::None,
+        }
+    }
+
     /// Mark voice recording as active and clear any stale transcription state.
     pub fn begin_listening(&mut self) {
         self.listening = true;
         self.transcribing = false;
         self.transcribing_since = None;
         self.pending_ask_text = None;
+        if self.local_live {
+            self.local_live_rearm_at = None;
+            self.live_detail = Some(self.local_live_ready_detail());
+        }
     }
 
     /// Mark voice recording as ended; when `awaiting_transcript` is true
@@ -430,10 +558,12 @@ impl Model {
 
     /// Dynamic placeholder text shown in the popover ask field when empty.
     pub fn ask_placeholder(&self) -> &'static str {
-        if self.listening || self.live {
+        if self.listening || self.cloud_live() {
             "Listening\u{2026}"
         } else if self.transcribing {
             "Transcribing\u{2026}"
+        } else if self.local_live {
+            "Waiting for reply\u{2026}"
         } else {
             "Ask Freefall to do something"
         }
@@ -557,7 +687,11 @@ impl Model {
                 self.status = Status::Unreachable;
                 self.brain_note = Some(note);
                 self.live = false;
+                self.local_live = false;
                 self.live_detail = None;
+                self.local_live_label = None;
+                self.local_live_rearm_at = None;
+                self.local_live_errors = 0;
                 self.clear_voice_activity();
                 self.confirm = None;
                 self.flight_target = None;
@@ -570,6 +704,7 @@ impl Model {
                 self.transcribing = false;
                 self.transcribing_since = None;
                 self.pending_ask_text = None;
+                self.local_live_errors = 0;
                 self.answer = None;
                 self.answer_note = None;
                 self.confirm = None;
@@ -595,6 +730,7 @@ impl Model {
                 {
                     self.transcribing = false;
                     self.transcribing_since = None;
+                    self.local_live_errors = 0;
                     self.pending_ask_text = Some(trimmed.to_string());
                 } else if matches!(state.as_str(), "done" | "stopped") {
                     self.transcribing = false;
@@ -623,16 +759,20 @@ impl Model {
                     self.transcribing = false;
                     self.transcribing_since = None;
                 }
+                // Spoken stop word ("stop" / "停止") while in local Live exits continuous listening.
+                if s == BuddyState::Paused && self.local_live {
+                    self.stop_local_live(now);
+                }
                 // Protocol label "Listening" means the brain is idle and ready for
                 // the next request, NOT that the user's microphone is open. Only show
-                // BuddyState::Listening ("正在聆听") while mic capture or Live is active.
-                if s == BuddyState::Listening && !self.listening && !self.live {
+                // BuddyState::Listening ("正在聆听") while mic capture or cloud Live is active.
+                if s == BuddyState::Listening && !self.listening && !self.cloud_live() {
                     if !matches!(self.buddy, BuddyState::Done | BuddyState::Error) && !self.transcribing {
                         self.set_buddy(BuddyState::Idle, "", now);
                     }
                     return;
                 }
-                if self.current.is_some() || self.live || s != BuddyState::Idle {
+                if self.current.is_some() || self.cloud_live() || s != BuddyState::Idle {
                     let text = detail
                         .filter(|d| !d.trim().is_empty())
                         .unwrap_or_else(|| s.word().to_string());
@@ -756,6 +896,18 @@ impl Model {
             SessionEvent::BrainError { code, message } => {
                 self.transcribing = false;
                 self.transcribing_since = None;
+                if self.local_live && code != "insert" {
+                    if code == "missing_key" {
+                        self.stop_local_live(now);
+                    } else {
+                        self.local_live_errors = self.local_live_errors.saturating_add(1);
+                        if self.local_live_errors >= LOCAL_LIVE_MAX_CONSECUTIVE_ERRORS {
+                            self.stop_local_live(now);
+                        } else {
+                            self.schedule_local_live_rearm(now, LOCAL_LIVE_ERROR_COOLDOWN_S);
+                        }
+                    }
+                }
                 if code == "insert" {
                     self.answer_note = Some(message);
                 } else {
@@ -765,7 +917,15 @@ impl Model {
                 }
             }
             SessionEvent::LiveState { on, provider, error } => {
+                // Ignore stale cloud Live-off notifications while local Live is active.
+                if !on && self.local_live && error.as_deref().is_none_or(|e| e.trim().is_empty()) {
+                    return;
+                }
                 self.live = on;
+                if on {
+                    self.local_live = false;
+                    self.local_live_rearm_at = None;
+                }
                 if let Some(err) = error.filter(|e| !e.trim().is_empty()) {
                     self.live_detail = Some(err.clone());
                     self.notice = Some(err);
@@ -820,6 +980,13 @@ impl Model {
                 self.transcribing = false;
                 self.transcribing_since = None;
                 self.confirm = None;
+                if self.local_live {
+                    if stopped {
+                        self.stop_local_live(now);
+                    } else {
+                        self.schedule_local_live_rearm(now, LOCAL_LIVE_POST_TASK_COOLDOWN_S);
+                    }
+                }
                 if stopped || error.is_some() {
                     self.flight_target = None;
                     self.click_ripple_at = None;
@@ -1516,6 +1683,170 @@ mod tests {
             1002,
         );
         assert_eq!(m.take_pending_ask_text(), None);
+    }
+
+    #[test]
+    fn local_live_auto_rearms_after_task_and_pauses_during_tts_speech() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+        m.start_local_live(Some("Qwen3-ASR 1.7B".into()), 10.0);
+        assert!(m.live && m.local_live && !m.cloud_live());
+        assert_eq!(m.live_detail.as_deref(), Some("Local Live (Qwen3-ASR 1.7B)"));
+
+        // Immediate start on first tick.
+        assert_eq!(m.step_local_live(10.0, false), LocalLiveStep::StartMic);
+        m.begin_listening();
+        assert_eq!(m.ask_placeholder(), "Listening\u{2026}");
+
+        // While actively listening with no TTS, tick is a no-op.
+        assert_eq!(m.step_local_live(10.5, false), LocalLiveStep::None);
+
+        // 800 ms pause ends turn -> enters transcribing -> waits while task runs.
+        m.end_listening(true, 12.0);
+        assert_eq!(m.ask_placeholder(), "Transcribing\u{2026}");
+        assert_eq!(m.step_local_live(12.2, false), LocalLiveStep::None);
+        assert_eq!(m.live_detail.as_deref(), Some("Waiting for reply\u{2026}"));
+
+        // Brain starts user task -> syncs recognized text, still does not re-arm while busy.
+        m.apply(
+            SessionEvent::TaskUpdated {
+                title: "打开记事本".into(),
+                state: "active".into(),
+                origin: Some("user".into()),
+            },
+            12.3,
+            1000,
+        );
+        assert_eq!(m.take_pending_ask_text().as_deref(), Some("打开记事本"));
+        assert_eq!(m.ask_placeholder(), "Waiting for reply\u{2026}");
+        assert_eq!(m.step_local_live(13.0, false), LocalLiveStep::None);
+
+        // Task finishes -> schedules post-task cooldown.
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: false,
+            },
+            14.0,
+            1002,
+        );
+        // If TTS is speaking after the task ends, hold off re-arming until cooldown after TTS finishes.
+        assert_eq!(m.step_local_live(14.5, true), LocalLiveStep::None);
+        assert_eq!(m.live_detail.as_deref(), Some("Speaking reply \u{2014} mic paused"));
+        assert_eq!(m.step_local_live(15.0, true), LocalLiveStep::None);
+        // TTS stops at t=15.0 -> cooldown until 15.45.
+        assert_eq!(m.step_local_live(15.3, false), LocalLiveStep::None);
+        assert_eq!(m.step_local_live(15.46, false), LocalLiveStep::StartMic);
+
+        // If TTS unexpectedly begins while mic is open, pause mic immediately to prevent echo loop.
+        m.begin_listening();
+        assert_eq!(m.step_local_live(16.0, true), LocalLiveStep::PauseMicForSpeech);
+        m.end_listening(false, 16.0);
+        assert_eq!(m.step_local_live(16.2, false), LocalLiveStep::None);
+        assert_eq!(m.step_local_live(16.46, false), LocalLiveStep::StartMic);
+    }
+
+    #[test]
+    fn local_live_exits_cleanly_on_stop_word_ended_stopped_and_error_cap() {
+        let mut m = Model::new("Ctrl+Space", true, Vec::new());
+
+        // 1) Spoken stop word emits Paused label -> exits local Live completely.
+        m.start_local_live(Some("Qwen3-ASR 1.7B".into()), 1.0);
+        m.apply(
+            SessionEvent::Label {
+                label: "Paused".into(),
+                detail: None,
+            },
+            2.0,
+            1000,
+        );
+        assert!(!m.live && !m.local_live);
+        assert_eq!(m.step_local_live(5.0, false), LocalLiveStep::None);
+
+        // 2) Ended with stopped=true exits local Live.
+        m.start_local_live(Some("Qwen3-ASR 1.7B".into()), 6.0);
+        m.apply(SessionEvent::Submitted { text: "hi".into() }, 6.1, 1001);
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: true,
+            },
+            6.5,
+            1001,
+        );
+        assert!(!m.live && !m.local_live);
+
+        // 3) Missing key exits local Live immediately.
+        m.start_local_live(Some("Qwen3-ASR 1.7B".into()), 7.0);
+        m.apply(
+            SessionEvent::BrainError {
+                code: "missing_key".into(),
+                message: "No API key".into(),
+            },
+            7.2,
+            1002,
+        );
+        assert!(!m.live && !m.local_live);
+
+        // 4) Transient audio errors retry up to cap, reset on accepted task, and exit on cap.
+        m.start_local_live(Some("Qwen3-ASR 1.7B".into()), 10.0);
+        for k in 0..(LOCAL_LIVE_MAX_CONSECUTIVE_ERRORS - 1) {
+            m.apply(
+                SessionEvent::BrainError {
+                    code: "audio".into(),
+                    message: "Ignored background speech noise".into(),
+                },
+                10.5 + k as f64,
+                1005,
+            );
+            assert!(m.local_live, "transient error {} should keep local Live alive", k + 1);
+        }
+        // Accepted task resets consecutive error counter.
+        m.begin_listening();
+        m.end_listening(true, 15.0);
+        m.apply(
+            SessionEvent::TaskUpdated {
+                title: "打开计算器".into(),
+                state: "active".into(),
+                origin: Some("user".into()),
+            },
+            15.2,
+            1006,
+        );
+        m.apply(
+            SessionEvent::Ended {
+                error: None,
+                stopped: false,
+            },
+            16.0,
+            1007,
+        );
+        for _ in 0..LOCAL_LIVE_MAX_CONSECUTIVE_ERRORS {
+            m.apply(
+                SessionEvent::BrainError {
+                    code: "audio".into(),
+                    message: "speech backend failed".into(),
+                },
+                17.0,
+                1008,
+            );
+        }
+        assert!(
+            !m.live && !m.local_live,
+            "consecutive error cap must stop runaway retries"
+        );
+
+        // 5) Stale cloud LiveState(on=false) never kills active local Live.
+        m.start_local_live(Some("Qwen3-ASR 1.7B".into()), 20.0);
+        m.apply(
+            SessionEvent::LiveState {
+                on: false,
+                provider: None,
+                error: None,
+            },
+            20.1,
+            1009,
+        );
+        assert!(m.live && m.local_live);
     }
 
     #[test]

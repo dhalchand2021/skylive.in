@@ -153,7 +153,9 @@ impl App {
         let config = system::brain_config_text();
         let env = |k: &str| std::env::var(k).ok();
         let ollama = disclosure::base_url("ollama", &env, config.as_deref());
-        let live_spec = (self.model.live || self.wants_live).then_some(self.settings.live_provider.as_str());
+        let cloud_live =
+            (self.model.live || self.wants_live) && !self.model.local_live && !self.settings.local_live_ready();
+        let live_spec = cloud_live.then_some(self.settings.live_provider.as_str());
         let voice_local = self.settings.voice_stays_local();
         let cloud_stt = disclosure::cloud_stt_recipient(
             self.settings.voice_stt_provider,
@@ -1224,7 +1226,7 @@ impl App {
             Hit::PickPrivateApp => self.pick_private_app(i, hit),
             Hit::VoiceLocal(local) => {
                 self.settings.voice_local = local;
-                if local && self.model.live {
+                if (local && self.model.cloud_live()) || (!local && self.model.local_live) {
                     self.set_live(false);
                 }
                 self.store.save_settings(&self.settings);
@@ -2036,13 +2038,23 @@ impl App {
                     // and Live mode can resume cleanly.
                     self.settings.voice_local = false;
                     self.settings.speech_model.clear();
+                    if self.model.local_live {
+                        self.set_live(false);
+                    }
                 } else {
                     self.settings.voice_local = true;
-                    if self.model.live {
+                    if self.model.cloud_live() {
                         self.set_live(false);
                     }
                 }
                 self.brain_settings_changed();
+            }
+            Setting::LocalLiveVoice => {
+                self.settings.local_live_voice = !self.settings.local_live_voice;
+                if !self.settings.local_live_voice && self.model.local_live {
+                    self.set_live(false);
+                }
+                self.refresh_disclosure();
             }
             Setting::VoiceOn => {
                 self.settings.voice_on = !self.settings.voice_on;

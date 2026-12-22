@@ -541,6 +541,7 @@ enum PlayerMsg {
 #[derive(Clone)]
 pub struct VoicePlayer {
     tx: Sender<PlayerMsg>,
+    playing: Arc<AtomicBool>,
 }
 
 struct ActiveBuffer {
@@ -551,6 +552,8 @@ struct ActiveBuffer {
 impl VoicePlayer {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel::<PlayerMsg>();
+        let playing = Arc::new(AtomicBool::new(false));
+        let playing_bg = playing.clone();
         thread::spawn(move || {
             let mut hwo: Option<HWAVEOUT> = None;
             let mut active: VecDeque<ActiveBuffer> = VecDeque::new();
@@ -610,6 +613,7 @@ impl VoicePlayer {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if let Some(handle) = hwo {
                             reclaim(handle, &mut active);
+                            playing_bg.store(!active.is_empty(), Ordering::Relaxed);
                             if active.is_empty() {
                                 idle_ticks = idle_ticks.saturating_add(1);
                                 // Release the output device after ~5 seconds of silence.
@@ -675,12 +679,15 @@ impl VoicePlayer {
                                 }
                             }
                         }
+                        playing_bg.store(!active.is_empty(), Ordering::Relaxed);
                     }
                     PlayerMsg::Flush => {
                         flush_all(&mut hwo, &mut active);
+                        playing_bg.store(false, Ordering::Relaxed);
                     }
                     PlayerMsg::Shutdown => {
                         flush_all(&mut hwo, &mut active);
+                        playing_bg.store(false, Ordering::Relaxed);
                         if let Some(handle) = hwo.take() {
                             unsafe {
                                 let _ = waveOutClose(handle);
@@ -691,24 +698,35 @@ impl VoicePlayer {
                 }
             }
             flush_all(&mut hwo, &mut active);
+            playing_bg.store(false, Ordering::Relaxed);
             if let Some(handle) = hwo.take() {
                 unsafe {
                     let _ = waveOutClose(handle);
                 }
             }
         });
-        Self { tx }
+        Self { tx, playing }
+    }
+
+    /// True while audio buffers are actively queued/playing on the output device.
+    pub fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::Relaxed)
     }
 
     pub fn play(&self, pcm: Vec<u8>) {
-        let _ = self.tx.send(PlayerMsg::Play(pcm));
+        if pcm.len() >= 2 {
+            self.playing.store(true, Ordering::Relaxed);
+            let _ = self.tx.send(PlayerMsg::Play(pcm));
+        }
     }
 
     pub fn flush(&self) {
+        self.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(PlayerMsg::Flush);
     }
 
     pub fn shutdown(&self) {
+        self.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(PlayerMsg::Shutdown);
     }
 }

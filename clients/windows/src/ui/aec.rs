@@ -482,6 +482,61 @@ pub fn format_voice_diag_line(
     }
 }
 
+/// Bounded pre-roll ring buffer for continuous local Live listening.
+///
+/// While waiting for speech onset, keeps only the most recent `PRE_ROLL_CHUNKS`
+/// (~400 ms at 40 ms/chunk) in memory and forwards zero silence bytes to the
+/// brain. Once `ClickToTalkVad` hears speech onset, flushes the buffered
+/// pre-roll in chronological order and passes subsequent chunks straight
+/// through so `EarlyTranscriber` keeps full speed without accumulating silence.
+pub struct LocalLivePreRoll {
+    ring: VecDeque<Vec<u8>>,
+    streaming: bool,
+}
+
+impl Default for LocalLivePreRoll {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LocalLivePreRoll {
+    pub const PRE_ROLL_CHUNKS: usize = 10;
+
+    pub fn new() -> Self {
+        Self {
+            ring: VecDeque::with_capacity(Self::PRE_ROLL_CHUNKS + 1),
+            streaming: false,
+        }
+    }
+
+    pub fn is_streaming(&self) -> bool {
+        self.streaming
+    }
+
+    /// Feed one PCM16 chunk alongside whether `ClickToTalkVad` has heard speech.
+    /// Returns zero, one, or flushed pre-roll chunks to forward to the brain.
+    pub fn push(&mut self, chunk: Vec<u8>, heard_speech: bool) -> Vec<Vec<u8>> {
+        if self.streaming {
+            return vec![chunk];
+        }
+        if heard_speech {
+            self.streaming = true;
+            let mut out = Vec::with_capacity(self.ring.len() + 1);
+            while let Some(c) = self.ring.pop_front() {
+                out.push(c);
+            }
+            out.push(chunk);
+            return out;
+        }
+        if self.ring.len() >= Self::PRE_ROLL_CHUNKS {
+            self.ring.pop_front();
+        }
+        self.ring.push_back(chunk);
+        Vec::new()
+    }
+}
+
 /// Adaptive speech-band endpoint detector for click-to-talk (toggle Mic button) recordings.
 ///
 /// Applies a continuous 1-pole ~100 Hz high-pass filter before measuring chunk
@@ -1068,5 +1123,26 @@ mod tests {
             Some(vad_escape.snapshot()),
         );
         assert!(line.contains("mode=click") && line.contains("stop=steady_noise_escape") && line.contains("chunks=41"));
+    }
+
+    #[test]
+    fn local_live_pre_roll_withholds_silence_and_flushes_chronologically_on_onset() {
+        let mut gate = LocalLivePreRoll::new();
+        assert!(!gate.is_streaming());
+        // 15 quiet chunks: zero bytes forwarded, only the latest PRE_ROLL_CHUNKS kept.
+        for i in 0u8..15 {
+            let out = gate.push(vec![i; 4], false);
+            assert!(out.is_empty());
+            assert!(!gate.is_streaming());
+        }
+        // Speech onset on chunk 15: flushes chunks 5..15 (10 pre-roll) + chunk 15 = 11 chunks in order.
+        let flushed = gate.push(vec![15; 4], true);
+        assert!(gate.is_streaming());
+        assert_eq!(flushed.len(), LocalLivePreRoll::PRE_ROLL_CHUNKS + 1);
+        let ids: Vec<u8> = flushed.iter().map(|c| c[0]).collect();
+        assert_eq!(ids, (5u8..=15).collect::<Vec<_>>());
+        // Subsequent chunks stream straight through (even after speech stops during hangover).
+        let tail = gate.push(vec![16; 4], false);
+        assert_eq!(tail, vec![vec![16; 4]]);
     }
 }

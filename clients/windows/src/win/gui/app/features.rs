@@ -403,11 +403,14 @@ impl App {
     }
 
     pub(super) fn speak_if_enabled(&mut self, text: &str) {
-        if !self.settings.voice_on || self.model.live {
+        if !self.settings.voice_on || self.model.cloud_live() {
             return;
         }
         let cfg = self.speak_config();
         self.speaker.speak(text, &cfg);
+        if self.model.local_live && self.model.listening {
+            self.pause_local_live_mic_for_speech();
+        }
     }
 
     pub(super) fn stop_speech(&mut self) {
@@ -440,6 +443,40 @@ impl App {
         if self.model.listening || self.model.live {
             return;
         }
+        self.start_listening_inner(hold_key, false);
+    }
+
+    pub(super) fn start_local_live_turn(&mut self) -> bool {
+        if !self.model.local_live || self.model.listening {
+            return false;
+        }
+        self.start_listening_inner(false, true)
+    }
+
+    pub(super) fn pause_local_live_mic_for_speech(&mut self) {
+        if !self.model.local_live || !self.model.listening {
+            return;
+        }
+        let streamed = self.mic_streamed_speech.load(Ordering::Acquire);
+        if streamed {
+            self.stop_listening_with_reason("tts_pause");
+            return;
+        }
+        // No speech onset yet: drop mic cleanly without sending `AudioEnd` or erroring.
+        self.talk_held = false;
+        self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
+        self.mic_auto_stop_gen.store(0, Ordering::Release);
+        self.mic_streamed_speech.store(false, Ordering::Release);
+        self.mic = None;
+        self.mic_level_bits.store(0, Ordering::Relaxed);
+        let now = self.now();
+        self.model.end_listening(false, now);
+        self.model
+            .schedule_local_live_rearm(now, crate::ui::model::LOCAL_LIVE_POST_TTS_COOLDOWN_S);
+        self.relayout();
+    }
+
+    fn start_listening_inner(&mut self, hold_key: bool, local_live_turn: bool) -> bool {
         if self.mic_test.is_recording() {
             self.stop_mic_test_if_recording();
         }
@@ -447,11 +484,15 @@ impl App {
             self.model.notice = Some("Read what is sent and to whom, then press I understand.".into());
             self.show_popover();
             self.relayout();
-            return;
+            return false;
         }
-        self.stop_speech();
+        if !local_live_turn {
+            self.stop_speech();
+        }
         self.ensure_session(None);
-        let Some(tx) = self.worker_tx.clone() else { return };
+        let Some(tx) = self.worker_tx.clone() else {
+            return false;
+        };
         let level_ref = self.mic_level_bits.clone();
         let pref = self.settings.microphone.as_deref().unwrap_or("");
         let barge_cb = self.make_barge_in_callback();
@@ -459,14 +500,17 @@ impl App {
         let listen_gen = self.mic_listen_gen;
         self.mic_auto_stop_gen.store(0, Ordering::Release);
         self.mic_chunks_sent.store(0, Ordering::Release);
+        self.mic_streamed_speech.store(!local_live_turn, Ordering::Release);
         if let Ok(mut snap) = self.mic_vad_snapshot.lock() {
             *snap = None;
         }
         let auto_stop_gen = self.mic_auto_stop_gen.clone();
         let chunks_sent = self.mic_chunks_sent.clone();
+        let streamed_speech = self.mic_streamed_speech.clone();
         let vad_snap = self.mic_vad_snapshot.clone();
         let hwnd = self.popover.0 as isize;
         let mut vad = (!hold_key).then(crate::ui::aec::ClickToTalkVad::new);
+        let mut pre_roll = local_live_turn.then(crate::ui::aec::LocalLivePreRoll::new);
         match MicCapture::start_with_aec(
             pref,
             self.settings.echo_cancel,
@@ -474,16 +518,30 @@ impl App {
             Some(barge_cb),
             Box::new(move |pcm, lv| {
                 level_ref.store(lv.to_bits(), Ordering::Relaxed);
-                chunks_sent.fetch_add(1, Ordering::Relaxed);
                 let mut should_stop = false;
+                let mut heard_speech = false;
                 if let Some(ref mut v) = vad {
                     let dec = v.feed_pcm16(&pcm, audio::SAMPLE_RATE);
+                    let snap = v.snapshot();
+                    heard_speech = snap.heard_speech;
                     if let Ok(mut g) = vad_snap.lock() {
-                        *g = Some(v.snapshot());
+                        *g = Some(snap);
                     }
                     should_stop = dec != crate::ui::aec::VadDecision::Continue;
                 }
-                let _ = tx.send(WorkerCmd::AudioChunk(pcm));
+                if let Some(ref mut gate) = pre_roll {
+                    let ready = gate.push(pcm, heard_speech);
+                    if !ready.is_empty() {
+                        streamed_speech.store(true, Ordering::Release);
+                        chunks_sent.fetch_add(ready.len() as u32, Ordering::Relaxed);
+                        for chunk in ready {
+                            let _ = tx.send(WorkerCmd::AudioChunk(chunk));
+                        }
+                    }
+                } else {
+                    chunks_sent.fetch_add(1, Ordering::Relaxed);
+                    let _ = tx.send(WorkerCmd::AudioChunk(pcm));
+                }
                 if should_stop {
                     auto_stop_gen.store(listen_gen, Ordering::Release);
                     // SAFETY: wakes UI thread on our own window to end click-to-talk cleanly.
@@ -497,15 +555,22 @@ impl App {
                 self.mic = Some(cap);
                 self.talk_held = hold_key;
                 self.model.begin_listening();
-                self.clear_ask_edit();
+                if !local_live_turn || self.edit_voice_synced {
+                    self.clear_ask_edit();
+                }
                 self.model
                     .set_buddy(crate::ui::theme::BuddyState::Listening, "Listening", self.now());
                 self.relayout();
+                true
             }
             Err(e) => {
                 self.talk_held = false;
                 self.model.notice = Some(e);
+                if local_live_turn {
+                    self.model.stop_local_live(self.now());
+                }
                 self.relayout();
+                false
             }
         }
     }
@@ -518,18 +583,22 @@ impl App {
         if !self.model.listening {
             return;
         }
-        let mode = if self.talk_held { "hold" } else { "click" };
+        let mode = if self.model.local_live {
+            "local_live"
+        } else if self.talk_held {
+            "hold"
+        } else {
+            "click"
+        };
         self.talk_held = false;
         self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
         self.mic_auto_stop_gen.store(0, Ordering::Release);
         self.mic_level_bits.store(0, Ordering::Relaxed);
-        if !self.model.live {
+        if !self.model.cloud_live() {
             // Dropping `self.mic` flushes the final partial WinMM buffer into `worker_tx`
             // strictly before `WorkerCmd::AudioEnd` is queued.
             self.mic = None;
-            let sent = self.send_worker(WorkerCmd::AudioEnd);
-            let now = self.now();
-            self.model.end_listening(sent, now);
+            let streamed = !self.model.local_live || self.mic_streamed_speech.swap(false, Ordering::AcqRel);
             let chunks = self.mic_chunks_sent.load(Ordering::Acquire);
             let vad_snap = self.mic_vad_snapshot.lock().ok().and_then(|g| *g);
             let effective_reason = vad_snap
@@ -545,9 +614,22 @@ impl App {
                 vad_snap,
             );
             append_voice_diag_log(&line);
-            if sent {
-                self.model
-                    .set_buddy(crate::ui::theme::BuddyState::Thinking, "Thinking", now);
+            let now = self.now();
+            if self.model.local_live && !streamed {
+                // Silent local Live cycle (no speech onset): never send `AudioEnd`,
+                // never trigger a spurious "No speech heard" error; re-arm cleanly.
+                self.model.end_listening(false, now);
+                if reason == "vad" {
+                    self.model
+                        .schedule_local_live_rearm(now, crate::ui::model::LOCAL_LIVE_QUIET_REARM_S);
+                }
+            } else {
+                let sent = self.send_worker(WorkerCmd::AudioEnd);
+                self.model.end_listening(sent, now);
+                if sent {
+                    self.model
+                        .set_buddy(crate::ui::theme::BuddyState::Thinking, "Thinking", now);
+                }
             }
         } else {
             self.model.end_listening(false, self.now());
@@ -561,7 +643,41 @@ impl App {
         }
         if on {
             if self.settings.voice_stays_local() {
-                self.model.notice = Some("Live mode is unavailable while Voice stays on this PC is turned on.".into());
+                if !self.settings.local_live_voice {
+                    self.model.notice =
+                        Some("Live mode is unavailable while Voice stays on this PC is turned on.".into());
+                    self.relayout();
+                    return;
+                }
+                if !self.model.consent {
+                    self.model.notice = Some("Read what is sent and to whom, then press I understand.".into());
+                    self.relayout();
+                    return;
+                }
+                self.wants_live = false;
+                if self.mic_test.is_recording() {
+                    self.stop_mic_test_if_recording();
+                }
+                self.stop_speech();
+                if self.model.listening {
+                    self.stop_listening_with_reason("switch_local_live");
+                }
+                let model_label = LOCAL_SPEECH_MODELS
+                    .iter()
+                    .find(|m| m.id == self.settings.speech_model)
+                    .map(|m| m.name.to_string())
+                    .or_else(|| {
+                        let s = self.settings.speech_model.trim();
+                        (!s.is_empty()).then(|| s.to_string())
+                    });
+                self.model.start_local_live(model_label, self.now());
+                if !self.model.transcribing {
+                    self.clear_ask_edit();
+                    if !self.start_local_live_turn() {
+                        self.model.stop_local_live(self.now());
+                    }
+                }
+                self.refresh_disclosure();
                 self.relayout();
                 return;
             }
@@ -608,17 +724,35 @@ impl App {
                 }
             }
         } else {
+            let was_local = self.model.local_live;
             self.wants_live = false;
-            self.model.live = false;
-            self.model.live_detail = None;
-            if !self.model.listening {
+            if was_local {
+                self.talk_held = false;
+                self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
+                self.mic_auto_stop_gen.store(0, Ordering::Release);
+                let had_partial_audio = self.mic_streamed_speech.swap(false, Ordering::AcqRel);
                 self.mic = None;
                 self.mic_level_bits.store(0, Ordering::Relaxed);
-            }
-            let _ = self.send_worker(WorkerCmd::LiveStop);
-            self.voice_player.flush();
-            if !self.model.busy() {
-                self.model.set_buddy(crate::ui::theme::BuddyState::Idle, "", self.now());
+                self.model.stop_local_live(self.now());
+                self.stop_speech();
+                self.voice_player.flush();
+                // If user cancelled mid-sentence after audio chunks were already sent,
+                // reset the idle session so partial PCM never prepends to the next utterance.
+                if had_partial_audio && !self.model.busy() {
+                    self.reset_session();
+                }
+            } else {
+                self.model.live = false;
+                self.model.live_detail = None;
+                if !self.model.listening {
+                    self.mic = None;
+                    self.mic_level_bits.store(0, Ordering::Relaxed);
+                }
+                let _ = self.send_worker(WorkerCmd::LiveStop);
+                self.voice_player.flush();
+                if !self.model.busy() {
+                    self.model.set_buddy(crate::ui::theme::BuddyState::Idle, "", self.now());
+                }
             }
         }
         self.refresh_disclosure();
@@ -630,7 +764,7 @@ impl App {
             && self.mic_auto_stop_gen.load(Ordering::Acquire) == self.mic_listen_gen
             && self.model.listening
             && !self.talk_held
-            && !self.model.live
+            && !self.model.cloud_live()
         {
             self.mic_auto_stop_gen.store(0, Ordering::Release);
             self.stop_listening_with_reason("vad");
@@ -643,6 +777,22 @@ impl App {
             self.voice_player.flush();
         }
         self.check_mic_auto_stop();
+        if self.model.local_live {
+            let speaking = self.speaker.is_speaking();
+            match self.model.step_local_live(self.now(), speaking) {
+                crate::ui::model::LocalLiveStep::StartMic => {
+                    if !self.start_local_live_turn() {
+                        self.model.stop_local_live(self.now());
+                        self.refresh_disclosure();
+                        self.relayout();
+                    }
+                }
+                crate::ui::model::LocalLiveStep::PauseMicForSpeech => {
+                    self.pause_local_live_mic_for_speech();
+                }
+                crate::ui::model::LocalLiveStep::None => {}
+            }
+        }
         let bits = self.mic_level_bits.load(Ordering::Relaxed);
         self.model.mic_level = f32::from_bits(bits);
         if self.mic_test.is_recording()
@@ -1567,7 +1717,18 @@ impl App {
                                 .into(),
                         );
                     }
-                    if self.model.live
+                    if self.model.local_live && self.model.listening {
+                        self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
+                        self.mic_auto_stop_gen.store(0, Ordering::Release);
+                        self.mic_streamed_speech.store(false, Ordering::Release);
+                        self.mic = None;
+                        self.model.end_listening(false, self.now());
+                        if !self.start_local_live_turn() {
+                            self.model.stop_local_live(self.now());
+                            self.refresh_disclosure();
+                            self.relayout();
+                        }
+                    } else if self.model.cloud_live()
                         && let Some(tx) = self.worker_tx.clone()
                     {
                         self.mic = None;

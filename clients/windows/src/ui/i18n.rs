@@ -406,6 +406,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("Marked step {n}", "标记了第 {0} 步"),
     ("Declined confirmation for \u{201C}{q}\u{201D}.", "已拒绝确认“{0}”。"),
     ("Listening and watching ({q})", "正在聆听并观察（{0}）"),
+    ("Local Live ({q})", "本机实时语音（{0}）"),
     ("New since you last agreed: {0}.", "自你上次同意后新增：{0}。"),
     ("Data goes to {0}", "数据发送给{0}"),
     // model and popover
@@ -1811,6 +1812,19 @@ const ZH: &[(&str, &str)] = &[
         "Runs fast on routine steps and thinks harder only on risky or confirmed turns.",
         "常规步骤默认极速执行，仅在涉及高风险或需确认的轮次自动提升思考深度。",
     ),
+    ("Allow local Live voice", "允许本机实时语音"),
+    (
+        "Keep listening hands-free across turns using your on-device speech model (auto-stops after 800 ms pause and resumes after each reply). Audio stays on this PC.",
+        "开启后可基于本机语音模型持续免提对话（停顿 800 ms 自动切句，任务完成后自动续听），音频全程留在本机。",
+    ),
+    (
+        "Your speech is turned into text on this PC, never sent to a cloud service. Local Live voice is enabled.",
+        "你的语音在本机转为文字，不会发送到云端。已允许本机实时语音。",
+    ),
+    ("Local Live", "本机实时语音"),
+    ("Listening hands-free (on this PC)", "本机免提连续收音中"),
+    ("Speaking reply \u{2014} mic paused", "正在播报语音 \u{2014} 已暂停收音"),
+    ("Waiting for reply\u{2026}", "正在等待执行完成\u{2026}"),
     ("empty", "未检测到语音"),
     ("hallucination", "静音幻觉"),
     ("repetition", "重复复读"),
@@ -2030,6 +2044,13 @@ mod tests {
         assert_eq!(z("Filter speaker echo (AEC)"), "过滤电脑播放声音（回声消除）");
         assert_eq!(z("Listening\u{2026}"), "正在聆听\u{2026}");
         assert_eq!(z("Transcribing\u{2026}"), "正在识别\u{2026}");
+        assert_eq!(z("Allow local Live voice"), "允许本机实时语音");
+        assert_eq!(z("Local Live (Qwen3-ASR 1.7B)"), "本机实时语音（Qwen3-ASR 1.7B）");
+        assert_eq!(
+            z("Speaking reply \u{2014} mic paused"),
+            "正在播报语音 \u{2014} 已暂停收音"
+        );
+        assert_eq!(z("Waiting for reply\u{2026}"), "正在等待执行完成\u{2026}");
         assert_eq!(z("Test mic"), "试音");
         assert_eq!(z("Stop test"), "停止试音");
         assert_eq!(z("Custom vocabulary"), "自定义词汇与口音纠偏");

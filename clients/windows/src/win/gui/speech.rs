@@ -49,6 +49,20 @@ pub struct Speaker {
     player: VoicePlayer,
     epoch: Arc<AtomicU64>,
     openai_active: Arc<AtomicBool>,
+    openai_streaming: Arc<AtomicU64>,
+}
+
+struct StreamEpochGuard {
+    slot: Arc<AtomicU64>,
+    epoch: u64,
+}
+
+impl Drop for StreamEpochGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .slot
+            .compare_exchange(self.epoch, 0, Ordering::SeqCst, Ordering::Relaxed);
+    }
 }
 
 impl Speaker {
@@ -60,7 +74,13 @@ impl Speaker {
             player,
             epoch,
             openai_active: Arc::new(AtomicBool::new(false)),
+            openai_streaming: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// True while either SAPI5 or streaming OpenAI TTS is actively speaking/playing.
+    pub fn is_speaking(&self) -> bool {
+        self.sapi.speaking() || self.player.is_playing() || self.openai_streaming.load(Ordering::Relaxed) != 0
     }
 
     pub fn speak(&self, text: &str, cfg: &SpeakConfig) {
@@ -79,9 +99,11 @@ impl Speaker {
             // Cancel any in-flight stream or SAPI reply so audio never overlaps.
             self.openai_active.store(true, Ordering::SeqCst);
             let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            self.openai_streaming.store(epoch, Ordering::SeqCst);
             self.player.flush();
             self.sapi.wake();
             let epoch_ref = self.epoch.clone();
+            let streaming_ref = self.openai_streaming.clone();
             let player = self.player.clone();
             let sapi = self.sapi.clone();
             let key = key.to_string();
@@ -94,6 +116,10 @@ impl Speaker {
             let speed = openai_speed(cfg.rate);
             let fallback_rate = sapi_rate(cfg.rate);
             thread::spawn(move || {
+                let _guard = StreamEpochGuard {
+                    slot: streaming_ref,
+                    epoch,
+                };
                 if !stream_openai_tts(&key, &voice, speed, &limited, &player, &epoch_ref, epoch)
                     && epoch_ref.load(Ordering::SeqCst) == epoch
                 {
@@ -114,6 +140,7 @@ impl Speaker {
         // so consecutive SAPI5 `say` lines in one turn play in order.
         let epoch = if self.openai_active.swap(false, Ordering::SeqCst) {
             let next = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            self.openai_streaming.store(0, Ordering::SeqCst);
             self.player.flush();
             self.sapi.wake();
             next
@@ -132,6 +159,7 @@ impl Speaker {
 
     pub fn stop(&self) {
         self.openai_active.store(false, Ordering::SeqCst);
+        self.openai_streaming.store(0, Ordering::SeqCst);
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.player.flush();
         self.sapi.wake();
@@ -139,6 +167,7 @@ impl Speaker {
 
     pub fn shutdown(&self) {
         self.openai_active.store(false, Ordering::SeqCst);
+        self.openai_streaming.store(0, Ordering::SeqCst);
         self.player.flush();
         self.sapi.shutdown();
     }

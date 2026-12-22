@@ -707,9 +707,14 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 .map(|(_, name)| *name)
                 .unwrap_or("Automatic");
             section!("Speech to text", {
+                let voice_local_note = if settings.local_live_voice {
+                    "Your speech is turned into text on this PC, never sent to a cloud service. Local Live voice is enabled."
+                } else {
+                    "Your speech is turned into text on this PC, never sent to a cloud service. Live mode stays off while this is on."
+                };
                 f.row(
                     "Voice stays on this PC",
-                    Some("Your speech is turned into text on this PC, never sent to a cloud service. Live mode stays off while this is on."),
+                    Some(voice_local_note),
                     Trailing::Switch(settings.voice_stays_local(), Some(Setting::VoiceLocal)),
                 );
                 f.row(
@@ -866,6 +871,11 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 }
             });
             section!("On-device speech models", {
+                f.row(
+                    "Allow local Live voice",
+                    Some("Keep listening hands-free across turns using your on-device speech model (auto-stops after 800 ms pause and resumes after each reply). Audio stays on this PC."),
+                    Trailing::Switch(settings.local_live_voice, Some(Setting::LocalLiveVoice)),
+                );
                 for (idx, sm) in LOCAL_SPEECH_MODELS.iter().enumerate() {
                     let st = facts.speech.state(sm.id);
                     let partial_pct = facts.speech.partial_progress(sm.id);
@@ -1880,7 +1890,7 @@ mod tests {
         let m = Model::new("Ctrl+Space", true, Vec::new());
         let v = View {
             tab: 1,
-            scroll: 620.0,
+            scroll: 700.0,
             ..View::default()
         };
         let mut speech = SpeechInstall::new();
@@ -2380,5 +2390,31 @@ mod tests {
                 .iter()
                 .any(|(_, h)| *h == Hit::Toggle(Setting::AdaptiveReasoning))
         );
+
+        // Tab 1 (Voice -> On-device speech models): Allow local Live voice switch (default off).
+        let mut found_local_live = false;
+        let mut y = 0.0f32;
+        while y <= sv_top.content_height {
+            let s = layout(
+                &st,
+                &m,
+                &f,
+                &View {
+                    tab: 1,
+                    scroll: y,
+                    ..View::default()
+                },
+                &Palette::light(),
+                &Estimate,
+            );
+            if s.hits.iter().any(|(_, h)| *h == Hit::Toggle(Setting::LocalLiveVoice))
+                && s.texts().contains(&"Allow local Live voice")
+            {
+                found_local_live = true;
+                break;
+            }
+            y += HEIGHT * 0.5;
+        }
+        assert!(found_local_live, "expected Allow local Live voice toggle in Voice tab");
     }
 }

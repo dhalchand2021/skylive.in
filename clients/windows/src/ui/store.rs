@@ -426,6 +426,10 @@ pub struct Settings {
     pub memory_enabled: bool,
     /// Speech-to-text stays on this PC (local Whisper server or on-device model).
     pub voice_local: bool,
+    /// Allow continuous hands-free Live voice using an on-device speech model
+    /// (opt-in, off by default; keeps all voice audio on this PC).
+    #[serde(default)]
+    pub local_live_voice: bool,
     /// Spoken language ISO 639-1 code (empty = auto-detect).
     pub voice_language: String,
     /// On-device speech model id (`parakeet:v3`, etc.), empty = cloud.
@@ -506,6 +510,7 @@ impl Default for Settings {
             private_app: String::new(),
             memory_enabled: true,
             voice_local: false,
+            local_live_voice: false,
             voice_language: String::new(),
             speech_model: String::new(),
             voice_stt_provider: VoiceSttProvider::Default,
@@ -619,6 +624,12 @@ impl Settings {
     /// True if any on-device speech mode is enabled (local Whisper server or installed model).
     pub fn voice_stays_local(&self) -> bool {
         self.voice_local || !self.speech_model.trim().is_empty()
+    }
+
+    /// True when continuous hands-free Live voice is enabled on top of local speech
+    /// (all voice audio stays on this PC; never contacts a cloud Live provider).
+    pub fn local_live_ready(&self) -> bool {
+        self.local_live_voice && self.voice_stays_local()
     }
 
     /// The `--stt` value for the brain, if local STT is selected.
@@ -1260,5 +1271,34 @@ mod tests {
         assert_eq!(nulls.provider, "Anthropic");
         assert_eq!(nulls.file_search, FileSearchEngine::Auto);
         assert_eq!(nulls.reasoning_effort, ReasoningEffort::Auto);
+    }
+
+    #[test]
+    fn local_live_voice_defaults_off_and_requires_local_speech() {
+        let def = Settings::default();
+        assert!(!def.local_live_voice);
+        assert!(!def.local_live_ready());
+
+        // Enabling local_live_voice without local speech stays not-ready (cloud Live path).
+        let cloud_only = Settings {
+            local_live_voice: true,
+            ..Settings::default()
+        };
+        assert!(!cloud_only.local_live_ready());
+
+        // With an on-device speech model (e.g. qwen3-asr:1.7b), local_live_ready() turns true.
+        let local_model = Settings {
+            speech_model: "qwen3-asr:1.7b".into(),
+            local_live_voice: true,
+            ..Settings::default()
+        };
+        assert!(local_model.voice_stays_local());
+        assert!(local_model.local_live_ready());
+
+        // Round-trips cleanly and defaults false when omitted from older settings.json.
+        let old: Settings = serde_json::from_str(r#"{"speech_model":"qwen3-asr:1.7b"}"#).unwrap();
+        assert!(!old.local_live_voice);
+        let rt: Settings = serde_json::from_str(&serde_json::to_string(&local_model).unwrap()).unwrap();
+        assert!(rt.local_live_voice && rt.local_live_ready());
     }
 }

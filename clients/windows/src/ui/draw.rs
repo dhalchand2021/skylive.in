@@ -339,6 +339,7 @@ pub enum Setting {
     Memory,
     PrivateMode,
     VoiceLocal,
+    LocalLiveVoice,
     VoiceOn,
     UpdateDaily,
     CustomAllowHttp,
