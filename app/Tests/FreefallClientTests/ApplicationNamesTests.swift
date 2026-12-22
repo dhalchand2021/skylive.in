@@ -58,6 +58,64 @@ import Testing
         #expect(path(resolve(id)) == real(first))
     }
 
+    /// Two apps publishing a name is an answer, not a miss: the search stops
+    /// there and never goes on to guess a third app that ends in that word.
+    @Test func aTieOnAPublishedNameNeverReachesTheGuesses() throws {
+        let home = tempDir()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let apps = home.appendingPathComponent("Applications")
+        func resolve(_ query: String) -> OpenTarget? {
+            Executor.resolveName(query, home: home.path, isFolder: { _ in false },
+                                 list: { $0 == apps.path ? ((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []) : [] },
+                                 directories: [apps.path], running: { _ in .none })
+        }
+        let acme = try writeApp(in: apps, file: "Acme Writer")
+        #expect(path(resolve("Writer")) == real(acme))  // nothing publishes it: the last-words guess
+        let alpha = try writeApp(in: apps, file: "Alpha", localized: "Writer")
+        #expect(path(resolve("Writer")) == real(alpha))
+        try writeApp(in: apps, file: "Beta", localized: "Writer")
+        #expect(ApplicationNames.lookup("Writer", directories: [apps.path]) == .ambiguous)
+        #expect(resolve("Writer") == nil)
+        // The same for two Info.plist names.
+        try writeApp(in: apps, file: "Gamma", name: "Notebook")
+        try writeApp(in: apps, file: "Delta", name: "Notebook")
+        try writeApp(in: apps, file: "Acme Notebook")
+        #expect(resolve("Notebook") == nil)
+        // Nor to a web address: two apps called example.org open nothing.
+        #expect(resolve("example.org") == .link(url: URL(string: "https://example.org")!, browser: nil))
+        try writeApp(in: apps, file: "Epsilon", localized: "example.org")
+        #expect(path(resolve("example.org")) != nil)
+        try writeApp(in: apps, file: "Zeta", localized: "example.org")
+        #expect(resolve("example.org") == nil)
+    }
+
+    /// Running apps: a process without an app bundle never decides, so the
+    /// order of the list never matters; two different running apps with the
+    /// name open nothing, and never fall through to a web address.
+    @Test func runningAppsTieOrMissTheSameWayInAnyOrder() {
+        let home = NSTemporaryDirectory()
+        func resolve(_ query: String, _ apps: [Executor.RunningName]) -> OpenTarget? {
+            Executor.resolveName(query, home: home, isFolder: { _ in false }, list: { _ in [] },
+                                 directories: [], running: { Executor.runningLookup($0, apps: apps) })
+        }
+        let site = OpenTarget.link(url: URL(string: "https://example.org")!, browser: nil)
+        let bare = Executor.RunningName(id: nil, name: "example.org", executable: "example.org", bundle: nil)
+        let one = Executor.RunningName(id: "example.one", name: "example.org", executable: "One",
+                                       bundle: URL(fileURLWithPath: "/Applications/One.app"))
+        let other = Executor.RunningName(id: "example.other", name: "Example.org", executable: "Other",
+                                         bundle: URL(fileURLWithPath: "/Applications/Other.app"))
+        let app = OpenTarget.app(path: "/Applications/One.app")
+        #expect(resolve("example.org", []) == site)
+        #expect(resolve("example.org", [bare]) == site)
+        #expect(resolve("example.org", [bare, one]) == app)
+        #expect(resolve("example.org", [one, bare]) == app)
+        #expect(resolve("example.org", [one, one]) == app)
+        #expect(resolve("example.org", [one, other]) == nil)
+        #expect(resolve("example.org", [other, bare, one]) == nil)
+        // A bundle id is decided before names: one app with it wins over a tie on the name.
+        #expect(resolve("example.other", [one, other]) == .app(path: "/Applications/Other.app"))
+    }
+
     /// An app's translated name never takes another app's filename, bundle
     /// identifier or Info.plist name: the bundle that really has it wins.
     @Test func localizedNameNeverMatchesAnotherAppsBundle() throws {

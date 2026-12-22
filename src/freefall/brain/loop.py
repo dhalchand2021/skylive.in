@@ -210,6 +210,9 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    # The client opens a site said without https:// in the browser the last
+    # `open` brought up (capability `open.recent_browser`): the prompt says so.
+    open_web: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
     # (Spotlight, Start, the app switcher) never reach the system. They are
     # refused here with feedback, and the rest of that turn is skipped: its
@@ -1502,8 +1505,9 @@ class Brain:
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
-            # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            # A URL names a resource, not the browser or mail app that handles
+            # it; so does a site said without a scheme (the client says url).
+            if SCHEME.match(cmd.args["text"].strip()) or res.opened_kind in ("url", "draft"):
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
@@ -1793,6 +1797,7 @@ class Brain:
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,
+            open_web=self.cfg.open_web,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )

@@ -690,19 +690,73 @@ public final class Executor {
     // MARK: - open "name"
 
     /// Name -> app or folder on this Mac (OpenTarget), else a running app by
-    /// name or bundle id. Replaceable in tests.
+    /// name or bundle id, else (a guess, so last) an app whose name ends with
+    /// the words. Replaceable in tests.
     public var resolveOpen: (String) -> OpenTarget? = { name in
         let fm = FileManager.default
-        let isFolder: (String) -> Bool = { p in
-            var dir: ObjCBool = false
-            return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
+        let home = fm.homeDirectoryForCurrentUser.path
+        return Executor.resolveName(
+            name, home: home,
+            isFolder: { p in
+                var dir: ObjCBool = false
+                return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
+            },
+            list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] },
+            directories: OpenTarget.appDirectories(home: home),
+            running: { name in
+                Executor.runningLookup(name, apps: NSWorkspace.shared.runningApplications.map {
+                    RunningName(id: $0.bundleIdentifier, name: $0.localizedName,
+                                executable: $0.executableURL?.lastPathComponent, bundle: $0.bundleURL)
+                })
+            })
+    }
+
+    /// What a running app answers to, and where its bundle is (nil for a
+    /// process that is not an app bundle).
+    struct RunningName {
+        var id: String?, name: String?, executable: String?, bundle: URL?
+    }
+
+    /// A running app by bundle id, then name, then executable name, like
+    /// Apps.find, but only apps that can be opened by path count, and two
+    /// different apps at the deciding level are a tie (nothing opens), not a
+    /// miss. Copies of one app are one app. Order never matters.
+    static func runningLookup(_ name: String, apps: [RunningName]) -> ApplicationNames.Lookup {
+        let q = name.lowercased()
+        let levels: [(RunningName) -> String?] = [{ $0.id }, { $0.name }, { $0.executable }]
+        for key in levels {
+            let paths = Set(apps.compactMap { app -> String? in
+                guard key(app)?.lowercased() == q, let url = app.bundle else { return nil }
+                return url.standardizedFileURL.resolvingSymlinksInPath().path
+            })
+            if paths.count > 1 { return .ambiguous }
+            if let path = paths.first { return .found(.app(path: path)) }
         }
-        if let t = OpenTarget.resolve(name, home: fm.homeDirectoryForCurrentUser.path, isFolder: isFolder,
-                                      list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
-            return t
+        return .none
+    }
+
+    /// Exact matches first: a path, folder or app file name, a running app's
+    /// name or bundle id, then the names apps publish. Only when none of
+    /// those knows the name do the guesses run; two apps publishing it is an
+    /// answer (nothing opens), not a miss.
+    static func resolveName(_ name: String, home: String, isFolder: (String) -> Bool, list: (String) -> [String],
+                            directories: [String], running: (String) -> ApplicationNames.Lookup) -> OpenTarget? {
+        if let t = OpenTarget.resolve(name, home: home, isFolder: isFolder, list: list) { return t }
+        if !name.hasPrefix("/"), !name.hasPrefix("~") {
+            switch running(name) {
+            case .found(let target): return target
+            case .ambiguous: return nil
+            case .none: break
+            }
         }
-        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return ApplicationNames.installed(name)
+        switch ApplicationNames.lookup(name, directories: directories) {
+        case .found(let target): return target
+        case .ambiguous: return nil
+        case .none: break
+        }
+        // A site said without https:// ("gmail.com"), after every exact app name.
+        if let url = OpenTarget.webAddress(name) { return .link(url: url, browser: nil) }
+        return OpenTarget.guess(name, home: home, list: list)
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
@@ -746,6 +800,17 @@ public final class Executor {
 
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
+
+    /// The browser the last `open` of an app brought up ("open Safari",
+    /// then "open gmail.com"): web pages open there when the session is not
+    /// bound to an app. Only a successful open of an app that shows web
+    /// pages changes it; a name that matched nothing, or two apps, does not.
+    public private(set) var recentBrowser: URL?
+    /// Whether an app can show web pages. Replaceable in tests.
+    public var showsWebPages: (URL) -> Bool = { app in
+        guard let page = URL(string: "https://example.com") else { return false }
+        return NSWorkspace.shared.urlsForApplications(toOpen: page).contains { $0.standardizedFileURL == app.standardizedFileURL }
+    }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
     /// With a target app, `open` may only bring that app forward.
@@ -765,17 +830,10 @@ public final class Executor {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
-        let target: OpenTarget
+        var target: OpenTarget
         do {
             if let url = try OpenTarget.linkURL(name) {
-                var browser: URL?
-                if targetApp != nil {
-                    guard url.scheme?.lowercased() != "mailto", let app = targetBrowser() else {
-                        return fail("off_target_app")
-                    }
-                    browser = app
-                }
-                target = .link(url: url, browser: browser)
+                target = .link(url: url, browser: nil)
             } else {
                 guard let resolved = resolveOpen(name) else { return fail("open_not_found") }
                 target = resolved
@@ -784,6 +842,19 @@ public final class Executor {
             return fail(error.rawValue)
         } catch {
             return fail("open_invalid_url")
+        }
+        // Which browser shows a link is decided here, apart from name
+        // matching. A session bound to an app uses that app's browser and
+        // opens no mail; otherwise a page goes to the browser opened last,
+        // and mail always to the default mail app.
+        if case .link(let url, _) = target {
+            let mail = url.scheme?.lowercased() == "mailto"
+            if targetApp != nil {
+                guard !mail, let app = targetBrowser() else { return fail("off_target_app") }
+                target = .link(url: url, browser: app)
+            } else if !mail, let browser = recentBrowser {
+                target = .link(url: url, browser: browser)
+            }
         }
         let kind: String
         switch target {
@@ -801,6 +872,10 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
+        if case .app(let path) = target {
+            let app = URL(fileURLWithPath: path)
+            if showsWebPages(app) { recentBrowser = app }
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
