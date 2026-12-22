@@ -216,7 +216,7 @@ public enum Disclosure {
         switch names.count {
         case 0: return ""
         case 1: return names[0]
-        default: return names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        default: return names.dropLast().joined(separator: "、") + " 和 " + names[names.count - 1]
         }
     }
 
@@ -225,16 +225,16 @@ public enum Disclosure {
     /// With memory on (the default) it also says what memory sends.
     public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
         guard !recipients.isEmpty else {
-            let base = "Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
-            return memoryOn ? base + " " + memoryLocal : base
+            let base = l10n("Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running.")
+            return memoryOn ? base + " " + l10n(memoryLocal) : base
         }
         let base = voiceLocal
-            ? "Freefall sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
-            : "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
-        return memoryOn ? base + " " + memorySent : base
+            ? "Freefall 会把你的屏幕和正在使用的 App 的文字发送给 \(list(recipients))，并持续运行。你的语音留在这台 Mac 上。"
+            : "Freefall 会把你的屏幕、语音和正在使用的 App 的文字发送给 \(list(recipients))，并持续运行。"
+        return memoryOn ? base + " " + l10n(memorySent) : base
     }
 
-    static let voiceStays = "; your voice stays on this Mac"
+    static let voiceStays = "；你的语音留在这台 Mac 上"
 
     /// Push to talk's last speech path (FreefallClient/OnDeviceSpeech.swift),
     /// shown under the first-run text: it sends nothing, so it adds no company.
@@ -328,10 +328,10 @@ public enum Disclosure {
     /// OpenAI when you ask".
     public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true) -> String {
         let app = targetApp.flatMap { $0.isEmpty ? nil : $0 }
-        if capture == .app && app == nil { return "Private: no app picked" }
-        if recipients.isEmpty { return "Stays on this Mac" }
-        guard active else { return "Shared with \(list(recipients)) when you ask" }
-        return "\(capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
+        if capture == .app && app == nil { return "隐私模式：未选择 App" }
+        if recipients.isEmpty { return "留在这台 Mac 上" }
+        guard active else { return "你提问时共享给 \(list(recipients))" }
+        return "\(capture == .screen ? "屏幕" : app ?? "") → \(recipients.joined(separator: ", "))"
     }
 
     /// The indicator sentence (tooltip, popover, Settings): what is sent, and
@@ -341,18 +341,18 @@ public enum Disclosure {
         let stays = voiceLocal ? voiceStays : ""
         switch capture {
         case .screen:
-            if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }
+            if recipients.isEmpty { return "你的屏幕、语音和 App 文字留在这台 Mac 上" }
             if voiceLocal {
-                return active ? "Sending your screen and app text to \(list(recipients))\(stays)"
-                    : "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)"
+                return active ? "正在把你的屏幕和 App 文字发送给 \(list(recipients))\(stays)"
+                    : "你提问时与 \(list(recipients)) 共享：你的屏幕和 App 文字\(stays)"
             }
-            return active ? "Sending your screen, voice and app text to \(list(recipients))"
-                : "Shared with \(list(recipients)) when you ask: your screen, voice and app text"
+            return active ? "正在把你的屏幕、语音和 App 文字发送给 \(list(recipients))"
+                : "你提问时与 \(list(recipients)) 共享：你的屏幕、语音和 App 文字"
         case .app:
-            guard let app = targetApp, !app.isEmpty else { return "Private mode: pick an app to share in Settings" }
-            if recipients.isEmpty { return "Private: only \(app), and it stays on this Mac" }
-            return active ? "Private: sending only \(app) to \(list(recipients))\(stays)"
-                : "Private: \(app) only, shared with \(list(recipients)) when you ask\(stays)"
+            guard let app = targetApp, !app.isEmpty else { return "隐私模式：请在设置中选择要共享的 App" }
+            if recipients.isEmpty { return "隐私模式：仅 \(app)，且留在这台 Mac 上" }
+            return active ? "隐私模式：只把 \(app) 发送给 \(list(recipients))\(stays)"
+                : "隐私模式：仅 \(app)，你提问时与 \(list(recipients)) 共享\(stays)"
         }
     }
 }

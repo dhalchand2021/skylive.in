@@ -1,4 +1,5 @@
 import FreefallClient
+import FreefallCore
 import SwiftUI
 
 /// History: tasks by day, each action with its six clocks
@@ -27,7 +28,7 @@ struct HistoryView: View {
         for t in filtered {
             if cal.isDateInToday(t.started) { today.append(t) } else if cal.isDateInYesterday(t.started) { yesterday.append(t) } else { earlier.append(t) }
         }
-        return [("Today", today), ("Yesterday", yesterday), ("Earlier", earlier)].filter { !$0.1.isEmpty }
+        return [(loc("Today"), today), (loc("Yesterday"), yesterday), (loc("Earlier"), earlier)].filter { !$0.1.isEmpty }
     }
 
     static func detailTask(from tasks: [TaskRecord], matching query: String, selection: String?) -> TaskRecord? {
@@ -115,10 +116,10 @@ struct HistoryView: View {
 
     func meta(_ t: TaskRecord, waited: Double) -> String {
         let cal = Calendar.current
-        let day = cal.isDateInToday(t.started) ? "Today" : cal.isDateInYesterday(t.started) ? "Yesterday"
+        let day = cal.isDateInToday(t.started) ? loc("Today") : cal.isDateInYesterday(t.started) ? loc("Yesterday")
             : t.started.formatted(.dateTime.day().month(.abbreviated))
-        var s = "\(day) \(t.started.formatted(date: .omitted, time: .shortened)) · \(t.mode.capitalized) · \(t.steps.count) actions · \(String(format: "%.1f s", t.duration))"
-        if waited > 0 { s += String(format: ", %.1f s of it waiting for you", waited / 1000) }
+        var s = "\(day) \(t.started.formatted(date: .omitted, time: .shortened)) · \(loc(InputMode(rawValue: t.mode)?.title ?? t.mode)) · \(t.steps.count) 个操作 · \(String(format: "%.1f 秒", t.duration))"
+        if waited > 0 { s += String(format: "，其中 %.1f 秒在等你", waited / 1000) }
         return s
     }
 
@@ -171,17 +172,17 @@ struct HistoryView: View {
                 }
                 .frame(width: width, height: 10, alignment: .leading)
                 if let waited = s.waitedMs, waited > 0 {
-                    Text(String(format: "waited %.1f s for you", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.hold)
+                    Text(String(format: "等了你 %.1f 秒", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.hold)
                 }
             }
             .help(zip(Self.clockNames, values).map { "\($0) \(Int($1)) ms" }.joined(separator: "  "))
             Spacer()
-            Text(String(format: "%.2f s", s.totalMs / 1000)).font(T.monoStrong.monospacedDigit()).foregroundStyle(P.ink)
+            Text(String(format: "%.2f 秒", s.totalMs / 1000)).font(T.monoStrong.monospacedDigit()).foregroundStyle(P.ink)
                 .fixedSize().frame(width: 58, alignment: .trailing)
         }
         .padding(.vertical, 9)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Action \(n), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
+        .accessibilityLabel("动作 \(n)，\(s.text)，\(String(format: "%.1f", s.totalMs / 1000)) 秒：思考 \(Int(s.think ?? 0)) 毫秒，执行 \(Int(s.act ?? 0))")
     }
 }
 

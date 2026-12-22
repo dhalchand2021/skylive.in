@@ -92,12 +92,12 @@ final class UpdateController: NSObject {
 
     var menuTitle: String {
         switch phase {
-        case .idle: return "Check for Updates…"
-        case .checking: return "Checking for Updates…"
-        case .available(let o): return "Download Freefall \(o.version)…"
-        case .downloading(let o, let pct): return "Downloading Freefall \(o.version)… \(pct)%"
-        case .ready(let o, _): return "Restart to Install Freefall \(o.version)…"
-        case .installing: return "Installing…"
+        case .idle: return loc("Check for Updates…")
+        case .checking: return loc("Checking for Updates…")
+        case .available(let o): return "下载 Freefall \(o.version)…"
+        case .downloading(let o, let pct): return "正在下载 Freefall \(o.version)… \(pct)%"
+        case .ready(let o, _): return "重启以安装 Freefall \(o.version)…"
+        case .installing: return loc("Installing…")
         }
     }
 
@@ -309,9 +309,9 @@ final class UpdateController: NSObject {
     func alert(_ title: String, _ info: String, buttons: [String], safeDefault: Int? = nil) -> NSApplication.ModalResponse {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
-        a.messageText = title
-        a.informativeText = info
-        for b in buttons { a.addButton(withTitle: b) }
+        a.messageText = loc(title)
+        a.informativeText = loc(info)
+        for b in buttons { a.addButton(withTitle: loc(b)) }
         if let i = safeDefault, a.buttons.indices.contains(i) {
             for b in a.buttons { b.keyEquivalent = "" }
             a.buttons[i].keyEquivalent = "\r"

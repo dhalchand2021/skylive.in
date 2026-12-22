@@ -71,6 +71,16 @@ enum Shots {
                 try? String(w.windowNumber).write(toFile: argv[i + 1], atomically: true, encoding: .utf8)
             }
             print("window \(w.windowNumber) \(s)")
+            if let out = ProcessInfo.processInfo.environment["FREEFALL_SHOT_PNG"], !out.isEmpty,
+               let view = w.contentView {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                        view.cacheDisplay(in: view.bounds, to: rep)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                    }
+                    exit(0)
+                }
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { exit(0) }
         app.run()

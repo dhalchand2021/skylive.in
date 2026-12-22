@@ -21,7 +21,7 @@ struct SettingsView: View {
     }
 
     @ObservedObject var state: AppState
-    @ViewState var pane: Pane? = .general
+    @ViewState var pane: Pane? = ProcessInfo.processInfo.environment["FREEFALL_SHOT_PANE"].flatMap(Pane.init(rawValue:)) ?? .general
     @StateObject var mic = MicrophonePermission()
     @StateObject var appNotes = AppNotesModel()
     @ViewState var reportNote: String?
@@ -64,7 +64,7 @@ struct SettingsView: View {
             }
         }
         .tint(P.canopy)
-        .frame(width: 700, height: 520)
+        .frame(width: 700, height: CGFloat(Double(ProcessInfo.processInfo.environment["FREEFALL_SHOT_HEIGHT"] ?? "") ?? 520))
     }
 
     var general: some View {
@@ -131,7 +131,7 @@ struct SettingsView: View {
             }
             Stepper(value: $state.countdown, in: 1...10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
+                    HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) 秒").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
                     Text("How long a confirmation waits. If you don't choose Now, Freefall does not do it.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
@@ -147,7 +147,7 @@ struct SettingsView: View {
                     ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
+                Text(loc(state.pointerTolerance.note) + loc(" Used in Drive and Dry-run.")).font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -253,7 +253,7 @@ struct SettingsView: View {
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                 }
-                Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
+                Text(loc(state.sendingText) + "。").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
                      ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
@@ -371,11 +371,11 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
+                        Text("你的语音由这台 Mac 上的 Whisper 服务器转成文字（\(BrainLaunch.Voice.localURL)），绝不会发送到云端服务。你的请求文字仍会发送给你选择的模型。开启此项时实时模式保持关闭，因为它会把你的语音发送给模型。服务器需要先设置一次：请参阅 README 的 “Voice that stays on your Mac” 一节。")
                             .font(T.callout).foregroundStyle(P.ink2)
                         if let m = LocalSpeechModel.named(state.speechModel) {
                             // The model wins over this switch, so off here does not mean Live can start.
-                            Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                            Text("已选用下面的 \(m.name)（语音识别）。它被选用时，即使此开关关闭，实时模式也会保持关闭。")
                                 .font(T.callout).foregroundStyle(P.ink2)
                         }
                     }
@@ -556,7 +556,7 @@ struct SettingsView: View {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
                         Text("Freefall").font(T.title)
-                        Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
+                        Text("版本 \(Freefall.version)。开源，不限定模型。").font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }

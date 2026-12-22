@@ -38,7 +38,7 @@ extension OnboardingView {
         let r = Disclosure.recipients(provider: provider, model: model, liveProvider: nil,
                                       openAIKey: state.keyIsSaved("OPENAI_API_KEY"),
                                       localBaseURL: state.localBaseURL, voiceLocal: state.voiceStaysLocal)
-        return r.isEmpty ? "Data stays on this Mac" : "Data goes to \(Disclosure.list(r))"
+        return r.isEmpty ? loc("Data stays on this Mac") : "数据会发送给 \(Disclosure.list(r))"
     }
 
     func pick(_ name: String) {
@@ -54,8 +54,7 @@ extension OnboardingView {
     /// speech to text and the safety check still go to that company.
     static let demoLine = "Demo runs on this Mac and never acts. It shows a plan and where it would act. Pick a real model to get work done."
 
-    static let firstLookHint = "A dry run with no model, no key and no permission: Freefall turns the words into a "
-        + "scroll and shows it. Nothing moves, nothing is captured and nothing leaves this Mac."
+    static let firstLookHint = "不需要模型、密钥或权限的试运行：Freefall 会把文字变成一次滚动并展示出来。不会移动任何东西，不会截取任何内容，也不会有任何数据离开这台 Mac。"
 
     /// What the first look did, in one line; nil before it ran.
     var firstLookLine: String? {
@@ -63,8 +62,8 @@ extension OnboardingView {
         case .idle: return nil
         case .running: return state.brainNote ?? "Starting Freefall on this Mac"
         case .done:
-            let time = state.firstLookMS.map { " in \($0) ms" } ?? ""
-            return "Done\(time): \u{201C}\(AppState.instantDemoText)\u{201D} became a scroll, with no model. Dry run, nothing moved."
+            let time = state.firstLookMS.map { "，用时 \($0) ms" } ?? ""
+            return "完成\(time)：“\(AppState.instantDemoText)” 变成了一次滚动，无需模型。试运行，没有移动任何东西。"
         case .failed(let why): return why
         }
     }
@@ -73,13 +72,13 @@ extension OnboardingView {
     @ViewBuilder var firstLookSection: some View {
         if state.firstLookAvailable || state.firstLookState != .idle {
             HStack(spacing: 10) {
-                Button(state.firstLookState == .idle ? "See it work first: try \u{201C}\(AppState.instantDemoText)\u{201D}"
-                                                     : "Try \u{201C}\(AppState.instantDemoText)\u{201D} again") {
+                Button(state.firstLookState == .idle ? "先看它试一次：试试 “\(AppState.instantDemoText)”"
+                                                     : "再试一次 “\(AppState.instantDemoText)”") {
                     state.runFirstLook()
                 }
                 .buttonStyle(OBTextButton(accent: true))
                 .disabled(state.firstLook || !state.firstLookAvailable)
-                .obControl("See it work first: try \(AppState.instantDemoText)", hint: Self.firstLookHint)
+                .obControl("先看它试一次：试试 \(AppState.instantDemoText)", hint: Self.firstLookHint)
                 if let line = firstLookLine {
                     Text(line).font(.callout).foregroundStyle(OB.ink2).lineLimit(2)
                         .obLabel(line)

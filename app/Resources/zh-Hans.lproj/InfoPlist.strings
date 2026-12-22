@@ -1,0 +1,7 @@
+"CFBundleDisplayName" = "Freefall";
+"NSScreenCaptureUsageDescription" = "Freefall 查看你的屏幕，以便理解你的请求并检查它自己的操作。";
+"NSMicrophoneUsageDescription" = "按住说话键时，Freefall 会聆听你的语音，以便用语音下达指令。";
+"NSSpeechRecognitionUsageDescription" = "当你的语音设置无法转写按键说话时，Freefall 会在这台 Mac 上使用 Apple 的语音识别。此过程不发送任何内容。";
+"NSAppleEventsUsageDescription" = "当你要 Freefall 操作 Mac 上的 App 时，它会使用 Apple 事件控制这些 App。";
+"NSAccessibilityUsageDescription" = "Freefall 使用辅助功能替你按下按钮、在 App 中输入，并在你触碰鼠标或键盘时立即停止。";
+"NSHumanReadableCopyright" = "MIT License";

@@ -40,17 +40,17 @@ public enum ModelChoice {
                              keySaved: (String) -> Bool) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
-        let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
+        let why = p.scripted ? l10n(demoNotice) : "\(p.name) 需要密钥才能工作。"
         if chatgpt.usable {
-            return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
-                         note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")
+            return Offer(provider: ChatGPTPlan.providerName, title: l10n("Use my ChatGPT plan"),
+                         note: why + " " + l10n(" You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key."))
         }
         if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
-            return Offer(provider: ready.name, title: "Use \(ready.name)",
-                         note: why + " Your \(ready.name) key is already saved.")
+            return Offer(provider: ready.name, title: "使用 \(ready.name)",
+                         note: why + " 你的 \(ready.name) 密钥已保存。")
         }
-        return Offer(provider: nil, title: "Pick a real model",
-                     note: why + (p.scripted ? "" : " Paste it in Settings > Models, or pick another model."))
+        return Offer(provider: nil, title: l10n("Pick a real model"),
+                     note: why + (p.scripted ? "" : l10n(" Paste it in Settings > Models, or pick another model.")))
     }
 
     /// Saving a key while the Demo model is selected selects that key's
