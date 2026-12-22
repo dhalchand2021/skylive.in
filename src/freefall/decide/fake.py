@@ -43,7 +43,21 @@ def create(spec_rest: str, config) -> FakeDecider:
     name -> answer) and FREEFALL_FAKE_DECIDE_MS (simulated latency)."""
     import json
     import os
+    import sys
 
-    answers = json.loads(os.environ.get("FREEFALL_FAKE_ANSWERS") or "{}")
-    delay = float(os.environ.get("FREEFALL_FAKE_DECIDE_MS") or 0) / 1000
+    answers_str = os.environ.get("FREEFALL_FAKE_ANSWERS") or "{}"
+    try:
+        answers = json.loads(answers_str)
+    except json.JSONDecodeError:
+        # Invalid JSON: use empty dict and warn
+        import sys
+        print(f"warning: FREEFALL_FAKE_ANSWERS is invalid JSON, using default", file=sys.stderr)
+        answers = {}
+    delay_str = os.environ.get("FREEFALL_FAKE_DECIDE_MS") or "0"
+    try:
+        delay = float(delay_str) / 1000
+    except ValueError:
+        # Invalid env value: use default 0 and warn
+        print("warning: FREEFALL_FAKE_DECIDE_MS=" + delay_str + " is invalid, using default", file=sys.stderr)
+        delay = 0.0
     return FakeDecider(answers, delay_s=delay)

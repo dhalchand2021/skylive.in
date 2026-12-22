@@ -1,9 +1,19 @@
 """Scripted provider for tests and offline demos: streams canned text in
-small chunks with optional delays, like a real model."""
+small chunks with optional delays, like a real model.
+
+Offline benchmarks can script replies without code:
+FREEFALL_FAKE_SCRIPT_FILE names a text file with one reply per turn,
+separated by a line `---` (the last reply repeats; read when the provider
+is created, so once per task), FREEFALL_FAKE_TTFT_MS simulates the
+model's time to first token and FREEFALL_FAKE_CHUNK_MS the gap between
+streamed chunks. FREEFALL_FAKE_UNRELIABLE=<seed> delivers each reply
+with repeated, reordered and late chunks (`unreliable()`).
+"""
 
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import AsyncIterator, Sequence
 
 from .base import Delta, Frame, Message, StreamTiming, ToolSpec
@@ -133,15 +143,37 @@ def create(model: str, config) -> FakeProvider:
         try:
             raw = Path(path).read_text(encoding="utf-8")
         except OSError as exc:
-            raise ValueError(f"FREEFALL_FAKE_SCRIPT_FILE: cannot read {path} ({exc.strerror or exc})") from exc
+            # Invalid path: warn and use empty script (no canned replies)
+            print(f"warning: FREEFALL_FAKE_SCRIPT_FILE='{path}' is invalid, using default", file=sys.stderr)
+            raw = ""
         except UnicodeDecodeError as exc:
-            raise ValueError(f"FREEFALL_FAKE_SCRIPT_FILE: {path} is not UTF-8 text") from exc
+            # Not UTF-8 text: warn and use empty script
+            print(f"warning: FREEFALL_FAKE_SCRIPT_FILE='{path}' is not UTF-8 text, using default", file=sys.stderr)
+            raw = ""
     script = [part.strip("\n") + "\n" for part in raw.split("\n---\n")] if raw.strip() else None
     seed = os.environ.get("FREEFALL_FAKE_UNRELIABLE")  # a seed: repeat and reorder chunks
+    if seed and not seed.strip().isdigit():
+        # Invalid seed: warn and default to None (no unreliable mode)
+        print(f"warning: FREEFALL_FAKE_UNRELIABLE='{seed}' is invalid, using default", file=sys.stderr)
+        seed = None
+    chunk_str = os.environ.get("FREEFALL_FAKE_CHUNK_MS") or "0"
+    try:
+        delay_s = float(chunk_str) / 1000
+    except ValueError:
+        # Invalid chunk ms: warn and default to 0
+        print(f"warning: FREEFALL_FAKE_CHUNK_MS='{chunk_str}' is invalid, using default", file=sys.stderr)
+        delay_s = 0.0
+    ttft_str = os.environ.get("FREEFALL_FAKE_TTFT_MS") or "0"
+    try:
+        first_token_s = float(ttft_str) / 1000
+    except ValueError:
+        # Invalid ttft ms: warn and default to 0
+        print(f"warning: FREEFALL_FAKE_TTFT_MS='{ttft_str}' is invalid, using default", file=sys.stderr)
+        first_token_s = 0.0
     return FakeProvider(
         model,
         SCRIPTS.get(model) or script,
-        delay_s=float(os.environ.get("FREEFALL_FAKE_CHUNK_MS") or 0) / 1000,
-        first_token_s=float(os.environ.get("FREEFALL_FAKE_TTFT_MS") or 0) / 1000,
+        delay_s=delay_s,
+        first_token_s=first_token_s,
         unreliable_seed=int(seed) if seed and seed.strip().isdigit() else None,
     )

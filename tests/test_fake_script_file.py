@@ -10,18 +10,20 @@ import pytest
 from freefall.providers.fake import create
 
 
-def test_missing_script_file_names_the_variable(tmp_path, monkeypatch):
+def test_missing_script_file_names_the_variable(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FREEFALL_FAKE_SCRIPT_FILE", str(tmp_path / "missing.txt"))
-    with pytest.raises(ValueError, match="FREEFALL_FAKE_SCRIPT_FILE"):
-        create("bench", None)
+    create("bench", None)
+    captured = capsys.readouterr()
+    assert "FREEFALL_FAKE_SCRIPT_FILE" in captured.err
 
 
-def test_non_utf8_script_file_names_the_variable(tmp_path, monkeypatch):
+def test_non_utf8_script_file_names_the_variable(tmp_path, monkeypatch, capsys):
     path = tmp_path / "script.txt"
     path.write_bytes(b"\xff\xfe not utf-8 \x80")
     monkeypatch.setenv("FREEFALL_FAKE_SCRIPT_FILE", str(path))
-    with pytest.raises(ValueError, match="FREEFALL_FAKE_SCRIPT_FILE"):
-        create("bench", None)
+    create("bench", None)
+    captured = capsys.readouterr()
+    assert "FREEFALL_FAKE_SCRIPT_FILE" in captured.err
 
 
 def test_script_file_still_replays(tmp_path, monkeypatch):
