@@ -313,3 +313,16 @@ def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
         ]
     )
     assert asyncio.run(bench_live.bench_live(args, Config())) == 2
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_live_benchmark_requires_macos_before_fixture_setup(monkeypatch, capsys, platform):
+    from freefall import cli
+
+    def unexpected_config(_):
+        pytest.fail("the platform check should run before reading configuration")
+
+    monkeypatch.setattr(cli.sys, "platform", platform)
+    monkeypatch.setattr(cli, "_config_from_args", unexpected_config)
+    assert cli.main(["bench", "live"]) == 2
+    assert "bench live requires the macOS app" in capsys.readouterr().err
