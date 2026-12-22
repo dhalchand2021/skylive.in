@@ -219,8 +219,21 @@ def test_the_launcher_starts_the_brain_once_and_runs_tasks_in_dry_run():
     assert 'start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted' in body
     # A typed task stays text: delayed expansion, quotes dropped, one argument.
     assert "setlocal EnableDelayedExpansion" in body and 'set "TASK=!TASK:"=!"' in body
-    assert '"!CLIENT!" --text "!TASK!"' in body
+    assert '"!CLIENT!" --seconds 180 --text "!TASK!"' in body
     assert "--mode" not in body, "the Start menu entry runs in the client's default mode, dry-run"
+
+
+def test_the_launcher_waits_longer_than_the_brain_lets_a_task_run():
+    # The client gives up on a task after 30 s unless told otherwise, while the
+    # brain lets a task run for max_seconds. A Start menu task must end on the
+    # brain's limit, with its message, not on the client's shorter default.
+    from freefall.config import Config
+
+    tasks = re.findall(r'"!CLIENT!"([^\n]*)--text "!TASK!"', START)
+    assert len(tasks) == 1, tasks
+    seconds = re.fullmatch(r" --seconds (\d+) ", tasks[0])
+    assert seconds, tasks[0]
+    assert int(seconds.group(1)) > Config().max_seconds
 
 
 _FAKE_CLIENT = r"""@echo off
