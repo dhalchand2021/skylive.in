@@ -123,6 +123,8 @@ pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
     b: Backends,
+    /// Successful button holds when the backend does not identify the button.
+    unreported_buttons: plan::Held,
     started: Instant,
     ids: u64,
     pub session: Option<String>,
@@ -160,6 +162,7 @@ impl<T: Transport> Client<T> {
             cfg,
             t,
             b,
+            unreported_buttons: plan::Held::default(),
             started: Instant::now(),
             ids: 0,
             session: None,
@@ -552,6 +555,23 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        // Resolve standalone releases only. A complete click or drag owns its paired up event.
+        let events = if let [plan::PlannedEvent::MouseUp { button }] = events.as_slice() {
+            let bare = lines::bare_mouse_release(&c.line);
+            match self.cfg.mode {
+                Mode::Drive => {
+                    let Some(button) = self.held_button((!bare).then_some(*button))? else {
+                        return Ok(json!({ "via": "noop" }));
+                    };
+                    vec![plan::PlannedEvent::MouseUp { button }]
+                }
+                Mode::DryRun if bare => return Ok(json!({ "via": "dry-run", "planned": ["release mouse"] })),
+                _ if bare => return Err("bad_command: release mouse needs a held button".into()),
+                _ => events,
+            }
+        } else {
+            events
+        };
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -578,6 +598,51 @@ impl<T: Transport> Client<T> {
                 Err(e)
             }
         }
+        .inspect(|_| self.note_posted_buttons(&events))
+    }
+
+    /// Some backends report nothing or only "mouse". Only use local evidence
+    /// for those. A specific report supersedes any earlier fallback.
+    fn button_report(&mut self) -> Option<Vec<String>> {
+        let names = self.b.input.held();
+        if names.is_empty()
+            || (names.iter().any(|key| key == "mouse") && !names.iter().any(|key| plan::mouse_button(key).is_some()))
+        {
+            return None;
+        }
+        self.unreported_buttons.clear();
+        Some(names)
+    }
+
+    fn held_button(&mut self, requested: Option<lines::Button>) -> Result<Option<lines::Button>, String> {
+        let held = self.button_report().unwrap_or_else(|| self.unreported_buttons.names());
+        let mut buttons = held
+            .iter()
+            .filter_map(|key| plan::mouse_button(key))
+            .filter(|b| requested.is_none_or(|r| *b == r));
+        let first = buttons.next();
+        if buttons.next().is_some() {
+            return Err("bad_command: multiple mouse buttons held, specify which to release".into());
+        }
+        Ok(first)
+    }
+
+    fn note_posted_buttons(&mut self, events: &[plan::PlannedEvent]) {
+        if self.cfg.mode != Mode::Drive {
+            return;
+        }
+        if let [down @ plan::PlannedEvent::MouseDown { .. }] = events
+            && self.button_report().is_none()
+        {
+            self.unreported_buttons.apply(down);
+        }
+        if !self.unreported_buttons.is_empty() {
+            for event in events {
+                if matches!(event, plan::PlannedEvent::MouseUp { .. }) {
+                    self.unreported_buttons.apply(event);
+                }
+            }
+        }
     }
 
     /// Let go of every key and button the agent holds (drive mode), as a stop
@@ -588,6 +653,7 @@ impl<T: Transport> Client<T> {
     }
 
     fn release(&mut self, back: bool) -> Vec<String> {
+        self.unreported_buttons.clear();
         if self.cfg.mode.posts_nothing() {
             return Vec::new();
         }
@@ -725,7 +791,8 @@ impl<T: Transport> Client<T> {
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        let busy = interrupts
+            && (!self.queue.is_empty() || !self.b.input.held().is_empty() || !self.unreported_buttons.is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),

@@ -619,6 +619,123 @@ fn esc(t: f64) -> UserEvent {
 }
 
 #[test]
+fn bare_mouse_release_uses_the_held_button_across_batches() {
+    for button in ["left", "right", "middle"] {
+        let (mut c, mut brain, h) = drive_session();
+        let down = cmd("down", &format!("hold mouse {button}"));
+        let start = json!([cmd("key", "hold shift"), cmd("start", "move 10 70"), down]);
+        assert!(command(&mut brain, &mut c, start).iter().all(|r| r["ok"] == true));
+        let end = json!([cmd("end", "move 20 80"), cmd("up", "release mouse")]);
+        let r = command(&mut brain, &mut c, end);
+        assert_eq!(r[1]["cmd_id"], "up");
+        assert_eq!(r[1]["observed"]["via"], "hid-events");
+        let up = h.posted.borrow().last().unwrap().1.to_string();
+        assert_eq!(up, format!("mouse_up {button}"));
+        assert_eq!(h.held.borrow().names(), ["shift"]);
+        assert_eq!(c.release_input(), ["shift"]);
+    }
+}
+
+#[test]
+fn bare_mouse_release_does_not_post_an_unheld_button() {
+    let (mut c, mut brain, h) = drive_session();
+    let batch = json!([cmd("key", "hold shift"), cmd("none", "release mouse")]);
+    let r = command(&mut brain, &mut c, batch);
+    assert_eq!(r[1]["ok"], true);
+    assert_eq!(r[1]["observed"]["via"], "noop");
+    assert_eq!(h.posted.borrow().len(), 1);
+    assert_eq!(h.held.borrow().names(), ["shift"]);
+}
+
+#[test]
+fn bare_mouse_release_never_guesses_between_buttons() {
+    let (mut c, mut brain, h) = drive_session();
+    let batch = json!([
+        cmd("a", "hold mouse middle"),
+        cmd("b", "hold mouse right"),
+        cmd("unknown", "release mouse"),
+        cmd("right", "release mouse right"),
+        cmd("middle", "release mouse")
+    ]);
+    let r = command(&mut brain, &mut c, batch);
+    assert_eq!(r[2]["ok"], false);
+    assert!(r[2]["error"].as_str().unwrap().starts_with("bad_command:"));
+    let posts: Vec<_> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(
+        posts,
+        [
+            "mouse_down middle",
+            "mouse_down right",
+            "mouse_up right",
+            "mouse_up middle"
+        ]
+    );
+    assert!(h.held.borrow().is_empty());
+}
+
+/// A backend with either no report or only the generic "mouse" name.
+struct NoNamedButtons(Box<dyn Input>, bool);
+
+impl Input for NoNamedButtons {
+    fn name(&self) -> &'static str {
+        "unreported"
+    }
+
+    fn held(&self) -> Vec<String> {
+        if self.1 && self.0.held().iter().any(|s| s.starts_with("mouse_")) {
+            vec!["mouse".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        self.0.post(events, mode, target)
+    }
+}
+
+#[test]
+fn bare_mouse_release_without_a_report_needs_a_successful_hold_in_this_session() {
+    for generic in [false, true] {
+        let (client_end, brain_end) = mem_pair();
+        let (mut backends, h) = fakes::backends(None);
+        backends.input = Box::new(NoNamedButtons(backends.input, generic));
+        let mut cfg = ClientConfig::new("freefall-test/0.1");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.start(T).unwrap();
+        brain.expect("session.create");
+        assert!(c.capture_once().unwrap());
+        while !brain.idle() {}
+        for button in ["left", "middle", "right"] {
+            let down = cmd("down", &format!("hold mouse {button}"));
+            command(&mut brain, &mut c, json!([down]));
+            let up = json!([cmd("up", "release mouse"), cmd("again", "release mouse")]);
+            let r = command(&mut brain, &mut c, up);
+            assert_eq!(r[0]["observed"]["via"], "hid-events");
+            assert_eq!(r[1]["observed"]["via"], "noop");
+            let last = h.posted.borrow().last().unwrap().1.to_string();
+            assert_eq!(last, format!("mouse_up {button}"));
+            assert!(h.held.borrow().is_empty());
+        }
+        *h.fail_after.borrow_mut() = Some(0);
+        let failed = json!([cmd("failed", "hold mouse right"), cmd("none", "release mouse")]);
+        let r = command(&mut brain, &mut c, failed);
+        assert_eq!(r[0]["ok"], false);
+        assert_eq!(r[1]["observed"]["via"], "noop");
+        assert_eq!(h.posted.borrow().len(), 6);
+    }
+}
+
+#[test]
 fn escape_twice_releases_what_the_agent_holds() {
     let (mut c, mut brain, h) = drive_session();
     let r = command(
