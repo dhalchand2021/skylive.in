@@ -29,8 +29,17 @@ def test_cli_then_brain_works_on_a_fresh_home(home):
     # Check Windows home resolution even on POSIX runners.
     assert ntpath.expanduser("~") == str(home)
     TaskStore(home / ".freefall" / "tasks.sqlite").close()
-    endpoint = "control-8765.json" if sys.platform == "win32" else "control-8765.sock"
-    assert socket_path(8765) == home / ".freefall" / endpoint
+    if sys.platform == "win32":
+        assert socket_path(8765) == home / ".freefall" / "control-8765.json"
+    else:
+        # AF_UNIX paths cap at ~104 bytes: a deep HOME (sandbox/tmp_path)
+        # falls back to a short hashed name, or a short /tmp dir — either
+        # way the path must fit and sit in a 0700 directory.
+        path = socket_path(8765)
+        assert path.parent.name == ".freefall" or path.parent.name.startswith("ff-")
+        assert path.suffix == ".sock"
+        assert len(str(path).encode()) <= 104
+        assert mode(path.parent) == 0o700
 
 
 def test_brain_tightens_a_dir_others_could_only_read(home):

@@ -11,6 +11,7 @@ import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
+from datetime import datetime
 from io import BytesIO
 
 from PIL import Image
@@ -40,6 +41,7 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
+from ..tasks.schedules import due_routines, missed_routines
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
@@ -383,6 +385,19 @@ class Session:
         self.memory = ""
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
+        # Routine schedules (#140) from the same routines.set: validated
+        # against the catalog, held in this session only. The app owns the
+        # files and the notifications; the brain owns the due check (a fake
+        # clock in tests) and starts due runs. `scheduled_last` maps a
+        # routine key to the scheduled moment last started or reported, so
+        # polling cannot start (or report) the same moment twice.
+        self.schedules = ()
+        self.scheduled_last = {}
+        self.scheduled_tasks = set()  # task ids of scheduled runs (origin "scheduled")
+        self.unattended = False  # True while a scheduled run owns the turn
+        # Wall clock for schedules; tests replace it with a fixed datetime.
+        self.wall_now = lambda: datetime.now().astimezone()
+        self._ticker = None  # schedules ticker task (#140), started on first schedules.set
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
@@ -850,7 +865,32 @@ class Session:
             case "routines.set":
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")
-                self.routines = routines.catalog(d)
+                catalog = routines.catalog(d)
+                self.schedules = routines.schedules(d, catalog)
+                self.routines = catalog
+                # A schedule for a routine that vanished is dropped with it.
+                keep = set(catalog)
+                self.scheduled_last = {k: v for k, v in self.scheduled_last.items() if k in keep}
+                # Seed consumed moments: the app's persisted last_run wins;
+                # a schedule first seen by this session seeds to now, so
+                # moments before this session existed neither re-fire on
+                # reconnect nor report false "missed" at startup.
+                seeded_now = self.wall_now()
+                for schedule in self.schedules:
+                    current = self.scheduled_last.get(schedule.routine)
+                    seeded = schedule.last_run
+                    if seeded is not None and (current is None or seeded > current):
+                        self.scheduled_last[schedule.routine] = seeded
+                    elif current is None:
+                        self.scheduled_last[schedule.routine] = seeded_now
+                self._ensure_schedule_ticker()
+            case "schedules.check":
+                # The app's timer nudging the brain (#140): run the same due
+                # check the ticker runs. Empty data; never starts anything
+                # beyond what schedules already allow.
+                if "routines" not in self.capabilities:
+                    raise ValueError("routines unavailable")
+                await self.check_schedules()
             case "memory.set":
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
@@ -925,7 +965,8 @@ class Session:
             notes=self.tasks.notes(t.id),
             # "user": typed, spoken or re-activated in the app. The app's
             # memory keeps only these, never a task the model added.
-            origin="user" if t.id in self.user_tasks else "model",
+            # "scheduled": a routine the scheduler found due (#140).
+            origin="scheduled" if t.id in self.scheduled_tasks else "user" if t.id in self.user_tasks else "model",
         )
 
     def describe_mcp(self, t):
@@ -1094,16 +1135,36 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(
+        self, text, mode=None, provider=None, decider=None, key=None, user=False, scheduled=False, routine_name=None
+    ):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
-        remember them. Live delegation, MCP clients and model-added tasks are not."""
+        remember them. Live delegation, MCP clients and model-added tasks are not.
+
+        scheduled=True: the scheduler found this routine due (#140). The run
+        is unattended: confirmations wait and then default to no, Guide is
+        refused, and a first run is forced to Dry-run by the caller."""
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
         routine = None
-        if user and key is None and provider is None:
+        # Unattended is per-run, set here unconditionally: a scheduled run
+        # owns the turn; any interactive start clears it (plan() also
+        # clears it in finally, so a cancelled turn cannot leak it).
+        self.unattended = bool(scheduled)
+        if scheduled:
+            # The session's own mode decides: a forced dry-run for a first
+            # run must not bypass the Guide block when the session is Guide.
+            if mode == "guide" or self.mode == "guide":
+                raise ValueError("a scheduled routine cannot run in Guide mode")
+            routine = self.routines.get(routine_name) if routine_name else routines.match(self.routines, text)
+            if routine is None:
+                raise ValueError("unknown routine")
+            if not self.private_capture or routine.target != self.target_app:
+                raise ValueError("share the routine's target app to run it on a schedule")
+        elif user and key is None and provider is None:
             routine = routines.match(self.routines, text)
             if routine and (
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
@@ -1144,6 +1205,8 @@ class Session:
         self.current = t.id
         if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
             b.recording = Recording(t.title, self.target_app)
+        if scheduled:
+            self.scheduled_tasks.add(t.id)
         self.job = asyncio.create_task(self.plan(b, t, routine))
         return self.describe(t)
 
@@ -1181,6 +1244,95 @@ class Session:
         if self.frames_held is not None:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
         return "held: waiting for a fresh frame after the app resumed sending the screen"
+
+    def _awake_unlocked(self) -> bool:
+        """True only on a fresh client.state saying the Mac is awake and
+        unlocked (#140). Absent/stale/false all mean: do not start an
+        unattended run. Local sessions (no client) count as awake: the
+        user is at the terminal that started the brain."""
+        if self.local:
+            return True
+        if self.state.get("awake") is not True:
+            return False
+        return time.monotonic() - self.state_t <= 60.0
+
+    async def _schedule_ticker(self):
+        """Brain-side ticker (#140): check due schedules every 30 s so a
+        client that never sends schedules.check still gets its runs.
+        Started lazily on the first routines.set that carries schedules;
+        cancelled on close."""
+        try:
+            while True:
+                await asyncio.sleep(30.0)
+                if self.schedules and not self.stopping:
+                    with suppress(Exception):
+                        await self.check_schedules()
+        except asyncio.CancelledError:
+            raise
+
+    def _ensure_schedule_ticker(self):
+        if self.schedules and (getattr(self, "_ticker", None) is None or self._ticker.done()):
+            try:
+                self._ticker = asyncio.get_running_loop().create_task(self._schedule_ticker())
+            except RuntimeError:
+                self._ticker = None  # no loop (unit construction): wire checks still work
+
+    async def check_schedules(self, now=None):
+        """Start due scheduled routines; report missed ones once (#140).
+
+        Called by the app's timer (and by tests with a fake wall clock).
+        Returns the routine keys started. Rules from the issue:
+
+        - a new schedule's first run is Dry-run (and shows its plan, like
+          any Dry-run task, for approval);
+        - a run is unattended: confirmations wait briefly, then default
+          to no (WireGate.ask while `self.unattended`);
+        - a moment missed while the Mac was asleep is reported, never
+          run late on its own;
+        - Guide never runs a schedule, and a busy turn defers the run to
+          the next check inside the grace window (then it is missed).
+        """
+        if self.mode == "guide":
+            return []  # Guide never runs a schedule; consume nothing, report nothing
+        now = now or self.wall_now()
+        started = []
+        for schedule in missed_routines(self.schedules, now, self.scheduled_last):
+            moment = schedule.due_moment(now)
+            if moment is None:
+                continue
+            self.scheduled_last[schedule.routine] = moment
+            await self.emit(
+                "error",
+                code="schedule_missed",
+                message=f"Scheduled routine “{schedule.routine}” did not run: "
+                f"its {schedule.time_hhmm} run was missed (the Mac may have been asleep). "
+                "Run it from History when ready.",
+            )
+        for schedule in due_routines(self.schedules, now, self.scheduled_last):
+            if self.turn_busy() or not self._awake_unlocked():
+                continue  # inside grace: a later check starts it, or reports it missed
+            moment = schedule.due_moment(now)
+            if moment is None:
+                continue
+            self.scheduled_last[schedule.routine] = moment
+            mode = "dry-run" if schedule.first_run_dry_run else None
+            try:
+                await self.start(
+                    f"run {schedule.routine}",
+                    mode=mode,
+                    user=False,
+                    scheduled=True,
+                    routine_name=schedule.routine,
+                )
+            except Exception as exc:
+                await self.emit(
+                    "error",
+                    code="schedule_failed",
+                    message=f"Scheduled routine “{schedule.routine}” did not start: {exc}"[:300],
+                )
+                continue
+            started.append(schedule.routine)
+        return started
 
     async def fresh(self, *, allow_held=False):
         while True:
@@ -1295,6 +1447,11 @@ class Session:
             await self.emit("error", code=acting_code(exc), message=str(exc))
         except Exception as exc:
             await self.task_crashed(t, exc)
+        finally:
+            # Even when CancelledError re-raises above: a cancelled
+            # scheduled turn must not leave unattended timeouts armed for
+            # the next interactive task.
+            self.unattended = False
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks(t.id, candidate)
@@ -1692,8 +1849,10 @@ class Session:
                 self.current = None
         finally:
             # Never leave the session busy for good, even when the caller is
-            # cancelled while waiting.
+            # cancelled while waiting. unattended too: a job cancelled before
+            # plan() ever ran never reaches plan's finally.
             self.stopping = False
+            self.unattended = False
         if notify:
             await self.label("Paused")
             await self.publish_tasks()
@@ -1706,6 +1865,10 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            if getattr(self, "_ticker", None) is not None and not self._ticker.done():
+                self._ticker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self._ticker
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
                 with suppress(asyncio.CancelledError):
