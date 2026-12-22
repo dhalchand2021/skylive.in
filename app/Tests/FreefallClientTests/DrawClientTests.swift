@@ -39,6 +39,64 @@ import Testing
         await waitUntil { done.value.count == before + lines.count }
     }
 
+    @Test func aVisibleWrittenReplyKeepsItsCardAndClickTarget() throws {
+        let store = DrawingStore()
+        let place = DrawPlacement(rect: CGRect(x: 120, y: 80, width: 0, height: 0))
+        let rect = CGRect(x: 200, y: 120, width: 320, height: 110)
+        let spec = DrawSpec(shape: .answer, text: "Green · 绿色")
+        let first = DrawItem(spec: spec, place: place, start: 1)
+        try store.add(first)
+        store.cardFrames[first.id] = rect
+        let repeatItem = DrawItem(spec: spec, place: place, start: 2)
+        let id = try store.showAnswer(repeatItem, previous: first.id) { $0 == rect }
+        #expect(id == first.id)
+        #expect(store.items == [first])
+        #expect(store.cardFrames[first.id] == rect)
+        store.dismiss(id: first.id)
+        #expect(store.items.isEmpty)
+        let next = try store.showAnswer(repeatItem, previous: first.id) { _ in true }
+        #expect(next == repeatItem.id)
+    }
+
+    @Test func explicitKeepDoesNotReuseASingleReservation() throws {
+        let store = DrawingStore()
+        let place = DrawPlacement(rect: CGRect(x: 120, y: 80, width: 0, height: 0))
+        let spec = DrawSpec(shape: .answer, text: "Green", keep: true)
+        let first = DrawItem(spec: spec, place: place, start: 1)
+        let next = DrawItem(spec: spec, place: place, start: 2)
+        var events: [DrawEvent] = []
+        store.onEvent = { events.append($0) }
+        try store.add(first)
+        store.cardFrames[first.id] = CGRect(x: 10, y: 10, width: 200, height: 80)
+        let id = try store.showAnswer(next, previous: first.id) { _ in true }
+        #expect(id == next.id)
+        #expect(store.items == [first, next])
+        #expect(store.board.kept == 2 && events.isEmpty)
+    }
+
+    @Test func aNewOrUnseenReplyStillGetsItsOwnCard() throws {
+        let place = DrawPlacement(rect: CGRect(x: 120, y: 80, width: 0, height: 0))
+        let spec = DrawSpec(shape: .answer, text: "Green")
+        for change in ["task", "layout", "hidden", "text", "location", "color", "named", "point"] {
+            let store = DrawingStore()
+            let old = DrawItem(spec: spec, place: place, start: 1)
+            try store.add(old)
+            if change != "layout" { store.cardFrames[old.id] = CGRect(x: 10, y: 10, width: 200, height: 80) }
+            var next = DrawItem(spec: spec, place: place, start: 2)
+            switch change {
+            case "text": next.spec.text = "Blue"
+            case "location": next.place = place.offsetBy(dx: 100, dy: 0)
+            case "color": next.spec.color = "blue"
+            case "named": next.spec.id = "other"
+            case "point": next.spec.nums = [10, 10]
+            default: break
+            }
+            let id = try store.showAnswer(next, previous: change == "task" ? nil : old.id) { _ in change != "hidden" }
+            #expect(id == next.id)
+            #expect(store.items.last == next)
+        }
+    }
+
     @Test func drawLinesAreShownAndAcknowledged() async throws {
         let (s, done, _) = session()
         let store = try #require(s.overlay?.drawing.store)

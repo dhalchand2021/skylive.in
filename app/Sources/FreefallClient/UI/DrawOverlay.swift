@@ -30,6 +30,23 @@ public final class DrawingStore: ObservableObject {
         now = BuddyModel.now
     }
 
+    /// A verifier can ask the planner for another turn. Keep the same readable
+    /// card and click target only while the previous reply is still on screen.
+    func showAnswer(_ item: DrawItem, previous: String?, visible: (CGRect) -> Bool) throws -> String {
+        // Each explicit keep reserves its own slot in the planner. Reuse only ordinary answers.
+        if !paused, !item.spec.keep, let previous, let old = items.last, old.id == previous,
+           item.spec.shape == .answer, item.name == nil, item.spec.nums.isEmpty, item.spec.element == nil,
+           item.window == nil, !item.onElement, old.window == nil, !old.onElement,
+           old.spec == item.spec, old.place == item.place, let text = item.spec.text,
+           old.spec.text?.utf8.elementsEqual(text.utf8) == true,
+           let frame = cardFrames[previous], !frame.isEmpty, !frame.isInfinite,
+           items.count < board.maxOnScreen, board.kept < board.maxKept, visible(frame) {
+            return previous
+        }
+        try add(item)
+        return item.id
+    }
+
     func forget(_ id: String) {
         elements[id] = nil
         cardFrames[id] = nil
