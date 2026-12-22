@@ -111,6 +111,22 @@ pub fn with_cause(why: String, cause: Option<String>) -> String {
     }
 }
 
+/// How to start a brain when the client could not reach one.
+pub const START_HINT: &str = "Start the brain first: run `freefall serve` in another terminal and leave it open. \
+     The Freefall AppImage starts a brain only for the default endpoint, if none is running. If you pass --brain with another URL, \
+     start the brain on the same host and port yourself (Freefall.AppImage brain --host HOST --port N, or \
+     freefall serve --host HOST --port N; use ::1 for an IPv6 loopback URL).";
+
+/// "cannot reach the brain" alone does not say what to do: add how to start
+/// one. Other errors stay unchanged.
+pub fn explain(error: String) -> String {
+    if error.starts_with("cannot reach the brain:") {
+        format!("{error}\n{START_HINT}")
+    } else {
+        error
+    }
+}
+
 /// The Linux client's own flag, after the shared ones in `--help`.
 pub const MAX_WIDTH_USAGE: &str = "       [--max-width N]  scale screenshots down to at most N px wide (default 1920; \
      1280 helps a slow model on this computer, public #1225)";
@@ -201,7 +217,7 @@ pub fn main() -> i32 {
     } else {
         run_real(&a, print)
     };
-    runner::exit_code(result)
+    runner::exit_code(result.map_err(explain))
 }
 
 /// The Linux backends for this session.
@@ -452,6 +468,20 @@ mod tests {
         assert!(poll().is_empty());
         #[cfg(not(target_os = "linux"))]
         assert!(real_backends(Mode::DryRun, None).err().unwrap().contains("Linux only"));
+    }
+
+    #[test]
+    fn a_refused_brain_says_how_to_start_one() {
+        let refused = "cannot reach the brain: Connection refused (os error 111)".to_string();
+        let explained = explain(refused.clone());
+        assert!(explained.starts_with(&refused));
+        assert!(explained.contains("freefall serve"), "{explained}");
+        assert!(explained.contains("Freefall AppImage"), "{explained}");
+        assert!(explained.contains("Freefall.AppImage brain --host HOST --port N"), "{explained}");
+        assert!(explained.contains("freefall serve --host HOST --port N"), "{explained}");
+        assert!(explained.contains("::1"), "{explained}");
+        let other = "handshake failed: bad response".to_string();
+        assert_eq!(explain(other.clone()), other);
     }
 
     #[test]
