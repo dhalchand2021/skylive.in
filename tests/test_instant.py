@@ -1,5 +1,5 @@
 """Instant commands: matched before any model call, run through the safety
-gate and the session's mode. No TCP, no model, no key, no real input."""
+gate and the session's mode. No external network, model, key or real input."""
 
 import asyncio
 import json
@@ -14,8 +14,10 @@ import pytest
 from PIL import Image
 
 from freefall import instant
+from freefall.act import keys as keymap
 from freefall.commands import Command, Rejected, parse_line
 from freefall.config import Config
+from freefall.safety import gate as safety_gate
 from freefall.safety.gate import SafetyGate
 from freefall.server import Hub
 from freefall.server.session import HEADER
@@ -269,6 +271,8 @@ class NoNetwork:
         real_connect = socket.socket.connect
         real_connect_ex = socket.socket.connect_ex
         real_listen = socket.socket.listen
+        real_socketpair = socket.socketpair
+        real_getaddrinfo = socket.getaddrinfo
         listening = set()
         me = self
 
@@ -293,9 +297,22 @@ class NoNetwork:
                 raise AssertionError(f"network call to {address}")
             return real_connect_ex(sock, address)
 
-        def getaddrinfo(*args, **kwargs):
-            me.calls.append(("getaddrinfo", args[:2]))
+        def getaddrinfo(host, port, *args, **kwargs):
+            if is_fixture_endpoint(host, port):
+                return real_getaddrinfo(host, port, *args, **kwargs)
+            me.calls.append(("getaddrinfo", (host, port)))
             raise AssertionError("DNS lookup")
+
+        def is_fixture_endpoint(host, port):
+            if str(host).casefold() not in {"localhost", "127.0.0.1", "::1"}:
+                return False
+            try:
+                return any(int(port) == int(address[1]) for address in listening)
+            except (TypeError, ValueError, IndexError):
+                return False
+
+        def socketpair(*args, **kwargs):
+            return real_socketpair(*args, **kwargs)
 
         def no_model(*args, **kwargs):
             me.calls.append(("model", args[:1]))
@@ -306,6 +323,10 @@ class NoNetwork:
         monkeypatch.setattr(socket.socket, "connect", connect)
         monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
         monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+        if real_socketpair is not None:
+            # Windows' Proactor loop builds its private wakeup pair with a
+            # loopback connect; allow only connections made inside socketpair().
+            monkeypatch.setattr(socket, "socketpair", socketpair)
         monkeypatch.setattr("freefall.server.session.get_provider", no_model)
 
 
@@ -456,6 +477,7 @@ def test_scroll_down_is_done_only_when_the_screen_moves(monkeypatch, mode):
             await scroll(ws, s, "gray")
             err = await until(ws, "error", code="instant")
             assert "nothing on screen moved" in err["message"]
+            assert err["message"].startswith("“scroll down”:")
             await asyncio.wait_for(s.job, 2)
             assert s.stopped
             # No new frame at all: it cannot say it scrolled either.

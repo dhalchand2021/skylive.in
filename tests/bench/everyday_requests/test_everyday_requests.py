@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +45,11 @@ RECORDED = {
     "scroll-down-still-page": True,
 }
 MEASURED: dict[str, bool] = {}
+BENCHMARK_DOC = Path(__file__).resolve().parents[3] / "docs" / "bench-everyday.md"
+
+
+def test_benchmark_documentation_exists():
+    assert BENCHMARK_DOC.is_file(), f"benchmark documentation is missing: {BENCHMARK_DOC}"
 
 
 class StubModel:
@@ -119,7 +125,10 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
                     try:
                         raw = await asyncio.wait_for(ws.recv(), 0.05)
                     except TimeoutError:
-                        if s.job.done():
+                        # The job publishes its terminal task.updated before
+                        # its coroutine becomes done. Keep receiving until that
+                        # event is observed instead of racing the websocket.
+                        if s.job.done() and state in {"done", "stopped"}:
                             return
                         continue
                     if isinstance(raw, bytes):

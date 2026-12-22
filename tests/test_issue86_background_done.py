@@ -3,6 +3,7 @@
 side, open "Name" for the macOS app client, is in test_background_recovery.)"""
 
 import asyncio
+import sys
 
 from freefall.brain.loop import global_shortcut, same_app
 from freefall.commands import parse_line
@@ -91,11 +92,19 @@ def test_same_app_matching():
     assert not same_app("Google Chrome", "Safari")
 
 
-def test_done_after_open_is_refused_while_another_app_is_in_front():
-    scripts = [
-        'open "Google Chrome"\ndone "Opened Google Chrome."\n',
-        'open "Google Chrome"\ndone "Opened Google Chrome."\n',
-    ]
+def test_done_after_open_is_refused_while_another_app_is_in_front(monkeypatch):
+    if sys.platform == "win32":
+        # Exercise the brain's completion check independently of whether
+        # Chrome is installed on the host running this test.
+        from freefall.act import open_win
+
+        monkeypatch.setattr(
+            open_win,
+            "resolve_open_target",
+            lambda _name: open_win.OpenTarget("app", r"C:\Windows\System32\notepad.exe", "test"),
+        )
+    scripts = ['open "Google Chrome"\ndone "Opened Google Chrome."\n',
+               'open "Google Chrome"\ndone "Opened Google Chrome."\n']
     decider = FakeDecider({"risk": 0, "step_done": 0.95})  # the pixel judge alone would pass it
     brain, provider, backend, _ = make(
         scripts, decider=decider, max_turns=2, app_response_timeout_s=0.05, early_done_threshold=None

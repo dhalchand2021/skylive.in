@@ -1,0 +1,11 @@
+# Build/runtime extras are installed only into the checkout's .venv.
+pyinstaller==6.19.0
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+packaging==26.4
+setuptools==84.2.1
+sounddevice==0.5.6
+uiautomation==2.0.29
+comtypes==1.4.16

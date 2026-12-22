@@ -32,7 +32,6 @@ def _mac_brain(monkeypatch):
     # on every runner (tests/conftest.py).
     as_brain_host(monkeypatch, "macos")
 
-
 W, H = 128, 96  # test_server.frame() size
 
 FIELD = dict(n=1, role="AXTextField", placeholder="Search", id="search-field", x=4, y=10, w=80, h=16)

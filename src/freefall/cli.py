@@ -12,7 +12,7 @@ import socket
 import sys
 import textwrap
 import time
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from pathlib import Path
 from typing import TextIO
 
@@ -162,49 +162,188 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 
 
 # ---------------------------------------------------------------------- doctor
-def _perm_checks_windows() -> list[tuple[str, str, str]]:
-    """Windows has no TCC-style permission prompts; report what applies."""
-    rows = []
-    try:
-        import ctypes
+def _windows_desktop_probe() -> tuple[bool, str]:
+    """Check the visible window station and current input desktop without switching it."""
+    import ctypes
+    from ctypes import wintypes
 
-        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        elevated = False
-    rows.append(("Screen capture", "ok", "capture (no permission prompt on Windows)"))
-    rows.append(
-        (
-            "Input injection",
-            "ok" if elevated else "limited",
-            "--live" + ("" if elevated else " (elevated targets need running as administrator)"),
-        )
-    )
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetProcessWindowStation.restype = wintypes.HANDLE
+    user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
+    user32.GetThreadDesktop.restype = wintypes.HANDLE
+    user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    user32.GetUserObjectInformationW.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    user32.GetUserObjectInformationW.restype = wintypes.BOOL
+
+    class Flags(ctypes.Structure):
+        _fields_ = [("inherit", wintypes.BOOL), ("reserved", wintypes.BOOL), ("flags", wintypes.DWORD)]
+
+    flags, needed = Flags(), wintypes.DWORD()
+    station = user32.GetProcessWindowStation()
+    if not user32.GetUserObjectInformationW(station, 1, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(needed)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not flags.flags & 1:  # WSF_VISIBLE; service/session-0 stations are not interactive.
+        return False, "No visible window station (service or non-interactive session)"
+    desktop = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS, no switch/input rights.
+    if not desktop:
+        return False, f"Input desktop unavailable (locked/secure desktop; Windows error {ctypes.get_last_error()})"
     try:
-        import sounddevice
-    except ImportError:
-        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
-    except Exception:  # PortAudio missing or broken; doctor must still finish.
-        rows.append(("Microphone", "unavailable", "--voice could not load PortAudio"))
-    else:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        current = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
+
+        def name(handle):
+            value = ctypes.create_unicode_buffer(256)
+            if not user32.GetUserObjectInformationW(handle, 2, value, ctypes.sizeof(value), ctypes.byref(needed)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return value.value
+
+        if name(current).casefold() != name(desktop).casefold():
+            return False, "This process is not on the active input desktop"
+        return True, "Visible input desktop is accessible"
+    finally:
+        user32.CloseDesktop(desktop)
+
+
+def _windows_microphone_privacy() -> tuple[str, str]:
+    """Read consent/policy values; opening an unstarted stream verifies device access."""
+    import winreg
+
+    consent = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    checks = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsAccessMicrophone"),
+        (winreg.HKEY_LOCAL_MACHINE, consent, "Value"),
+        (winreg.HKEY_CURRENT_USER, consent, "Value"),
+        (winreg.HKEY_CURRENT_USER, consent + r"\NonPackaged", "Value"),
+    ]
+    allowed = False
+    for hive, key, field in checks:
         try:
-            # Query the same format as mic_chunks without starting a recording.
-            _call_with_timeout(
-                lambda: sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16"),
-                _MIC_QUERY_TIMEOUT_S,
-            )
-        except TimeoutError:
-            rows.append(
-                (
+            with winreg.OpenKey(hive, key) as handle:
+                value = winreg.QueryValueEx(handle, field)[0]
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            return "unknown", f"Microphone privacy policy unreadable ({type(exc).__name__})"
+        if field == "LetAppsAccessMicrophone":
+            if value == 2:  # Policy DWORD: 2 = force deny.
+                return "DENIED", "Windows Settings > Privacy & security > Microphone; allow desktop apps"
+            allowed |= value == 1  # Policy DWORD: 1 = force allow.
+        else:
+            if str(value).casefold() == "deny":
+                return "DENIED", "Windows Settings > Privacy & security > Microphone; allow desktop apps"
+            allowed |= str(value).casefold() == "allow"
+    return ("allowed", "Privacy registry allows access") if allowed else ("unknown", "No explicit microphone consent value")
+
+
+def _perm_checks_windows() -> list[tuple[str, str, str]]:
+    """Probe actual capabilities; retain no screen/audio and inject no input."""
+    rows: list[tuple[str, str, str]] = []
+    try:
+        desktop, detail = _windows_desktop_probe()
+    except Exception as exc:
+        desktop, detail = False, f"Desktop probe failed: {type(exc).__name__}: {exc}"
+    rows.append(("Interactive desktop", "ok" if desktop else "MISSING", detail))
+    if desktop:
+        displays = []
+        try:
+            from .capture.displays import list_displays
+
+            displays = [d for d in list_displays() if d.width_pt > 0 and d.height_pt > 0]
+            rows.append(("Displays", "ok" if displays else "MISSING", f"{len(displays)} active display(s)"))
+        except Exception as exc:
+            rows.append(("Displays", "MISSING", f"{type(exc).__name__}: {exc}"))
+        if displays:
+            try:
+                import mss
+
+                with mss.mss() as capture:
+                    pixel = capture.grab(dict(left=int(displays[0].x), top=int(displays[0].y), width=1, height=1))
+                    if pixel.size != (1, 1) or len(pixel.bgra) != 4:
+                        raise RuntimeError("Capture returned an invalid pixel buffer")
+                rows.append(("Screen capture", "ok", "MSS 1x1 in-memory capture succeeded; no image saved"))
+            except Exception as exc:
+                rows.append(("Screen capture", "MISSING", f"{type(exc).__name__}: {exc}"))
+        else:
+            rows.append(("Screen capture", "MISSING", "No usable display; no capture attempted"))
+        monitor = None
+        try:
+            from .act.interrupt import UserInputMonitor
+            from .safety.killswitch import KillSwitch
+
+            monitor = UserInputMonitor(KillSwitch()).start()
+            if monitor.error:
+                raise RuntimeError(monitor.error)
+            rows.append(("Input hooks", "ok", "Listen-only keyboard/mouse hooks installed and removed; no events injected"))
+        except Exception as exc:
+            rows.append(("Input hooks", "MISSING", f"{type(exc).__name__}: {exc}"))
+        finally:
+            if monitor is not None:
+                try:
+                    monitor.stop()
+                except Exception as exc:
+                    rows.append(("Input hook cleanup", "ERROR", f"{type(exc).__name__}: {exc}"))
+        try:
+            import ctypes
+            from .act.windows import WindowsBackend
+
+            WindowsBackend()  # Bind SendInput only; deliberately do not call post/_dispatch.
+            elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+            detail = "SendInput loaded; target access not tested; no events injected"
+            if not elevated:
+                detail += "; elevated targets are blocked by UIPI"
+            rows.append(("Input injection", "limited", detail))
+        except Exception as exc:
+            rows.append(("Input injection", "MISSING", f"{type(exc).__name__}: {exc}"))
+    else:
+        rows.extend((label, "MISSING", "Requires an unlocked interactive desktop")
+                    for label in ("Displays", "Screen capture", "Input hooks", "Input injection"))
+    try:
+        privacy, detail = _windows_microphone_privacy()
+        rows.append(("Microphone privacy", privacy, detail))
+        if privacy == "DENIED":
+            rows.append(("Microphone", "DENIED", detail))
+        else:
+            device_name: list[str] = []
+
+            def probe() -> None:
+                import sounddevice as sd
+
+                device = sd.query_devices(kind="input")
+                sd.check_input_settings(samplerate=24000, channels=1, dtype="int16")
+                # PortAudio opens the stream but does not start it: no samples
+                # are read or saved. Run the whole probe off-thread because a
+                # broken device driver can hang inside any of these C calls.
+                stream = sd.RawInputStream(
+                    samplerate=24000, channels=1, dtype="int16", blocksize=480
+                )
+                try:
+                    device_name.append(str(device["name"]))
+                finally:
+                    stream.close()
+
+            try:
+                _call_with_timeout(probe, _MIC_QUERY_TIMEOUT_S)
+            except TimeoutError:
+                rows.append((
                     "Microphone",
                     "unverified",
-                    f"--voice: the default input did not answer the 16 kHz mono PCM16 query"
-                    f" within {_MIC_QUERY_TIMEOUT_S:g} s (audio driver stuck?)",
-                )
-            )
-        except Exception:
-            rows.append(("Microphone", "unavailable", "--voice needs a default input supporting 16 kHz mono PCM16"))
-        else:
-            rows.append(("Microphone", "ok", "--voice (default input supports 16 kHz mono PCM16)"))
+                    f"Default input probe timed out after {_MIC_QUERY_TIMEOUT_S:g} s; "
+                    "check freefall[voice] and a device supporting 24 kHz mono PCM16",
+                ))
+            else:
+                rows.append(("Microphone", "ok", f"{device_name[0]}: 24 kHz mono PCM16 opened, not started"))
+    except ImportError:
+        rows.append(("Microphone", "MISSING", "Install freefall[voice] for sounddevice/PortAudio"))
+    except (OSError, AttributeError) as exc:
+        rows.append(("Microphone", "MISSING", f"Microphone privacy/device denied or PortAudio unavailable: {type(exc).__name__}; check freefall[voice] and the default input"))
+    except Exception as exc:
+        rows.append(("Microphone", "MISSING", f"Default input probe failed: {type(exc).__name__}; check microphone privacy and the selected device"))
     return rows
 
 
@@ -542,6 +681,16 @@ def terminal_permission_fixes(perms: list[tuple[str, str, str]], host_app: str) 
     """Fixes for the permissions of the app that runs this terminal."""
     fixes: list[str] = []
     for name, status, _why in perms:
+        if sys.platform == "win32":
+            if name == "Interactive desktop" and status != "ok":
+                fixes.append("Unlock Windows and run Freefall in the signed-in interactive desktop session.")
+            elif name == "Microphone" and status == "DENIED":
+                fixes.append("Open Windows Settings > Privacy & security > Microphone and allow desktop apps.")
+            elif name == "Microphone" and status != "ok":
+                fixes.append("Check the default recording device and microphone privacy settings; install freefall[voice].")
+            elif name == "Input hooks" and status != "ok":
+                fixes.append("Drive needs working keyboard/mouse hooks in the interactive desktop; restart Freefall there.")
+            continue
         if name == "Microphone":
             if status == "DENIED":
                 fixes.append(
@@ -781,11 +930,13 @@ def cmd_doctor(args) -> int:
         unit = "px" if sys.platform == "win32" else "pt"
         for d in list_displays():
             main = " main" if d.is_main else ""
-            print(
-                f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
-            )
-        cx, cy = cursor_position()
-        print(f"  cursor at ({cx:.0f},{cy:.0f})")
+            print(f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x")
+        position = cursor_position()
+        if position is None:
+            print("  cursor unavailable (no interactive input desktop)")
+        else:
+            cx, cy = position
+            print(f"  cursor at ({cx:.0f},{cy:.0f})")
     except Exception as exc:
         print(f"\nDisplays: error {exc}")
     print()
@@ -877,6 +1028,13 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
+async def _run_async(args, cfg: Config, *, printer=None, confirm=None) -> int:
+    # Desktop cancellation can arrive during setup as well as during a model
+    # turn. Register resources immediately so every exit releases them.
+    async with AsyncExitStack() as resources:
+        return await _run_async_owned(args, cfg, resources, printer=printer, confirm=confirm)
+
+
 def watch_user_input(brain, executor, loop):
     """Connect the CLI input monitor to the brain. Returns the monitor's
     on_user_input hook: each event goes to brain.interrupt on the loop. A
@@ -894,7 +1052,7 @@ def watch_user_input(brain, executor, loop):
     return on_user_input
 
 
-async def _run_async(args, cfg: Config) -> int:
+async def _run_async_owned(args, cfg: Config, resources, *, printer=None, confirm=None) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
     from .brain import Brain, BrainConfig, Printer, timing_table
@@ -913,10 +1071,11 @@ async def _run_async(args, cfg: Config) -> int:
 
     live = bool(args.live)
     clock = SessionClock()
-    out = Printer(clock)
+    out = printer or Printer(clock)
     tele = Telemetry(cfg.runs_dir, clock)
-    mode = "LIVE" if live else "dry-run (nothing is injected)"
-    out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
+    resources.callback(tele.close)
+    resources.push_async_callback(aclose_all)
+    out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
     provider = get_provider(cfg.provider, cfg)
     for note in cfg.kept_local:
@@ -941,11 +1100,11 @@ async def _run_async(args, cfg: Config) -> int:
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
-        tele.close()
         return 2
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
+    resources.callback(executor.release_all)
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
 
     def capture_lost() -> None:
@@ -966,6 +1125,7 @@ async def _run_async(args, cfg: Config) -> int:
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
         on_capture_lost=capture_lost,
     )
+    resources.callback(capturer.stop)
     unit = "px" if sys.platform == "win32" else "pt"
     out(
         f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
@@ -978,12 +1138,13 @@ async def _run_async(args, cfg: Config) -> int:
         threshold=cfg.risk_threshold,
         timeout_s=cfg.risk_timeout_s,
         mode=cfg.risk_check,
-        confirm=terminal_confirm,
+        confirm=confirm or terminal_confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
+    resources.callback(tasks.close)
     from .act.ax import element_chain
     from .act.focus import make_front_app
 
@@ -1027,16 +1188,12 @@ async def _run_async(args, cfg: Config) -> int:
             on_user_input=on_user_input if live else None,
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
+        resources.callback(monitor.stop)
         brain.user_idle = monitor.idle_for
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
                 out("refusing --live without the input monitor")
-                monitor.stop()
-                tasks.close()
-                tele.close()
-                await aclose_all()
-                capturer.stop()
                 return 2
         else:
             out(
@@ -1087,13 +1244,9 @@ async def _run_async(args, cfg: Config) -> int:
         if result.status == "done" and (record := tasks.get(request.id)) and record.status != "done":
             tasks.done(request.id)
     finally:
-        executor.release_all()
-        capturer.stop()
-        if monitor:
-            monitor.stop()
         if voice_task:
             voice_task.cancel()
-        await aclose_all()
+            await asyncio.gather(voice_task, return_exceptions=True)
 
     if result.status == "unverified":
         out(
@@ -1102,24 +1255,15 @@ async def _run_async(args, cfg: Config) -> int:
         )
         out(f"  why: {result.error}")
     else:
-        out(
-            f"result: {result.status} after {result.turns} turn(s), {result.commands} command(s)"
-            + (f": {result.summary}" if result.summary else "")
-            + (f" [{result.error}]" if result.error else "")
-        )
-    print(
-        "\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
-        "disp=dispatch app=app response fb=feedback"
-    )
-    print(timing_table(result.timings))
+        out(f"result: {result.status} after {result.turns} turn(s), {result.commands} command(s)"
+            + (f": {result.summary}" if result.summary else "") + (f" [{result.error}]" if result.error else ""))
+    out("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
+        "disp=dispatch app=app response fb=feedback")
+    out(timing_table(result.timings))
     cs = capturer.stats
-    print(
-        f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
-        f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else "")
-    )
-    print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
+    out(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
+          f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else ""))
+    out(f"log: {tele.path}")
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 

@@ -217,11 +217,12 @@ impl<T: Transport> Client<T> {
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
-        if self.cfg.platform.as_deref() == Some("windows")
-            && let CaptureScope::Private { display, .. } = self.cfg.scope
-            && let Some(index) = displays.iter().position(|d| d.id == display)
-        {
-            displays[..=index].rotate_right(1);
+        if self.cfg.platform.as_deref() == Some("windows") {
+            if let CaptureScope::Private { display, .. } = self.cfg.scope {
+                if let Some(index) = displays.iter().position(|d| d.id == display) {
+                    displays[..=index].rotate_right(1);
+                }
+            }
         }
         let mut create = SessionCreate {
             client: self.cfg.client_name.clone(),
@@ -354,21 +355,21 @@ impl<T: Transport> Client<T> {
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
-            && let Some((table, _)) = self.tables.back()
-        {
-            let table = table.clone();
-            return self.send(
-                ev::AX_ELEMENTS,
-                &AxElements {
-                    table,
-                    frame_seq: seq,
-                    frame: size,
-                    elements: None,
-                    truncated: None,
-                    unchanged: Some(true),
-                },
-            );
+        if self.last_table.as_ref() == Some(&(elements.clone(), size)) {
+            if let Some((table, _)) = self.tables.back() {
+                let table = table.clone();
+                return self.send(
+                    ev::AX_ELEMENTS,
+                    &AxElements {
+                        table,
+                        frame_seq: seq,
+                        frame: size,
+                        elements: None,
+                        truncated: None,
+                        unchanged: Some(true),
+                    },
+                );
+            }
         }
         self.table_serial += 1;
         let table = format!("t{}", self.table_serial);
@@ -474,14 +475,14 @@ impl<T: Transport> Client<T> {
             if self.poll_user()? != Decision::Ignore {
                 break;
             }
-            if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
-                && !self.stopped
-            {
-                let now = Instant::now();
-                if now < *self.wake.get_or_insert(now + Duration::from_millis(ms)) {
-                    break;
+            if let Ok(Line::Wait { ms }) = lines::parse(&c.line) {
+                if !self.stopped {
+                    let now = Instant::now();
+                    if now < *self.wake.get_or_insert(now + Duration::from_millis(ms)) {
+                        break;
+                    }
+                    self.wake = None;
                 }
-                self.wake = None;
             }
             let result = self.execute(&c);
             self.finished.push(result);
@@ -568,12 +569,13 @@ impl<T: Transport> Client<T> {
                 if self.cfg.platform.as_deref() == Some("windows")
                     && self.cfg.mode == Mode::Background
                     && e == "off_target_window"
-                    && let Some(hint) = refusal_hint(&events)
                 {
-                    self.refusals.push(InputRefusal {
-                        cmd_id: c.cmd_id.clone(),
-                        hint,
-                    });
+                    if let Some(hint) = refusal_hint(&events) {
+                        self.refusals.push(InputRefusal {
+                            cmd_id: c.cmd_id.clone(),
+                            hint,
+                        });
+                    }
                 }
                 Err(e)
             }
@@ -634,10 +636,10 @@ impl<T: Transport> Client<T> {
     /// have no launcher yet, so acting says so instead of acknowledging it.
     fn open(&self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
-        {
-            return Err("off_target_app".into());
+        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope {
+            if app(name) != app(target) {
+                return Err("off_target_app".into());
+            }
         }
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));

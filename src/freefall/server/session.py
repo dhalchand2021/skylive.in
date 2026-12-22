@@ -41,6 +41,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
+from ..redact import redact
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
@@ -308,6 +309,7 @@ class Session:
         self.typed_line = TypedLine()
         self.status = "Listening"
         self.fresh_after = None
+        self.fresh_after_seq = None
         self.capture = None
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
@@ -1188,16 +1190,24 @@ class Session:
                     return  # the planner waits for recovery within frames_held_max_s
                 raise ValueError(self.held_message())
             after = self.fresh_after
-            if after is None and self.frame_hold() is None:
+            after_seq = self.fresh_after_seq
+            if after is None and after_seq is None and self.frame_hold() is None:
                 return
             # A hold and its clear can both land during the wait, back to
             # back, so frames_held alone may not show it: the generation does.
             generation = self._frame_generation
             if not await self.ring.wait_for(
-                lambda f, after=after, generation=generation: (
+                lambda f, after=after, after_seq=after_seq, generation=generation: (
                     self.frames_held is not None
                     or self._frame_generation != generation
-                    or (self.frame_hold(f) is None and (after is None or f.t > after))
+                    or (
+                        self.frame_hold(f) is None
+                        and (
+                            f.seq > after_seq
+                            if after_seq is not None
+                            else after is None or f.t > after
+                        )
+                    )
                 ),
                 5,
             ):
@@ -1207,9 +1217,15 @@ class Session:
                 # already cleared by now.
                 raise ValueError(self.held_message())
             # Another hold or Stop can land while this wait is pending.
-            if self.frames_held is not None or self._frame_generation != generation or self.fresh_after != after:
+            if (
+                self.frames_held is not None
+                or self._frame_generation != generation
+                or self.fresh_after != after
+                or self.fresh_after_seq != after_seq
+            ):
                 continue
             self.fresh_after = None
+            self.fresh_after_seq = None
             return
 
     async def _cancelled_job(self, t):
@@ -1273,6 +1289,7 @@ class Session:
                 message = failure_message(result)
                 if result.status == "timeout" or timed_out(result.error or ""):
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
+                self.last_error = message
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
@@ -1393,7 +1410,7 @@ class Session:
                     )
                 )
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                await self.emit("error", code="instant", message=f"Task '{t.title[:80]}' did not run: {why}"[:300])
             else:
                 status = "done"
         except AgentActing as exc:
@@ -1671,6 +1688,7 @@ class Session:
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
+            self.fresh_after_seq = self.ring.seq
             for job in (self.transcription, self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()
@@ -1680,18 +1698,15 @@ class Session:
             # has let go of the turn before the next request is accepted.
             waits = [asyncio.gather(*cancelled, return_exceptions=True)]
             if tools:
-                # A cancelled Live tool lets go of the turn first, then sends
-                # its "stopped by the user" reply. A stalled provider socket can
-                # hold that send for tens of seconds: stop waits for it only briefly.
                 waits.append(asyncio.wait(tools, timeout=LIVE_TOOL_STOP_WAIT_S))
             await asyncio.gather(*waits)
+        finally:
+            # Never leave the session busy for good, even when the caller is
+            # cancelled while waiting for planner or Live tool cleanup.
             if self.current:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
                 self.current = None
-        finally:
-            # Never leave the session busy for good, even when the caller is
-            # cancelled while waiting.
             self.stopping = False
         if notify:
             await self.label("Paused")

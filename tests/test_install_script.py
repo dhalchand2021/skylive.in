@@ -20,6 +20,9 @@ CANDIDATES = [ROOT / "scripts" / "public" / "site" / "install.sh", ROOT / "docs"
 SCRIPT = next((p for p in CANDIDATES if p.exists()), None)
 if SCRIPT is None:
     pytest.skip("install.sh not present", allow_module_level=True)
+SH = shutil.which("sh")
+if SH is None:
+    pytest.skip("install.sh tests require a POSIX shell", allow_module_level=True)
 
 IS_MAC = sys.platform == "darwin" and shutil.which("hdiutil") is not None
 DMG = "Freefall-macOS.dmg"
@@ -46,7 +49,7 @@ def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.C
         "FREEFALL_NO_OPEN": "1",
         **extra,
     }
-    return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
+    return subprocess.run([SH, str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
 
 
 def leftovers(tmp_path: Path) -> list[Path]:

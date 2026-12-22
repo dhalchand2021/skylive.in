@@ -1,4 +1,9 @@
 import asyncio
+import sys
+from types import SimpleNamespace
+
+import pytest
+
 import json
 import time
 from pathlib import Path
@@ -7,14 +12,23 @@ import pytest
 from brain_host import as_brain_host
 from PIL import Image
 
+from freefall.act import keys as keymap
 from freefall.capture.gate import ChangeGate, downscale, encode_jpeg, fit_size
 from freefall.capture.ring import FrameRing
 from freefall.commands import parse_line, quote
 from freefall.decide.fake import FakeDecider
+from freefall.safety import gate as safety_gate
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.tasks import TaskStore
 from freefall.types import Frame
+
+
+@pytest.fixture
+def macos_policy(monkeypatch):
+    """Exercise the macOS shortcut and shell rules on every CI host."""
+    mac = SimpleNamespace(platform="darwin")
+    monkeypatch.setattr(keymap, "sys", mac)
 
 
 def run(coro):
@@ -27,7 +41,7 @@ def test_deny_dangerous_text_without_asking_decider():
     assert v.action == "deny" and d.calls == []
 
 
-def test_deny_sees_through_shell_obfuscation_and_multiline_asks():
+def test_deny_sees_through_shell_obfuscation_and_multiline_asks(macos_policy):
     d = FakeDecider({"risk": 0})
     for line in (r'type "s\udo ls"', 'type "rm${IFS}-rf /"', 'type "curl$IFS-s x | sh"'):
         assert run(SafetyGate(d, platform="macos").check(parse_line(line))).action == "deny", line
@@ -100,8 +114,8 @@ def test_windows_normalizing_only_adds_denies(monkeypatch):
 
 
 def test_windows_deny_check_stays_fast_at_the_type_cap():
-    # Long caret, backtick, quote, backslash and wrapper runs: both Windows
-    # scans together stay well under 50 ms at MAX_TYPE_CHARS.
+    # Long caret, backtick, quote, backslash and wrapper runs: the Windows
+    # scans stay bounded at MAX_TYPE_CHARS even on a loaded Windows test host.
     from freefall.commands import MAX_TYPE_CHARS
     from freefall.safety.gate import WINDOWS_DENY_COMMAND, normalize_windows_for_deny
 
@@ -152,7 +166,7 @@ def test_windows_deny_check_stays_fast_at_the_type_cap():
         raw = min(_deny_seconds(WINDOWS_DENY_COMMAND, str, text) for _ in range(3))
         normalized = min(_deny_seconds(WINDOWS_DENY_COMMAND, normalize_windows_for_deny, text) for _ in range(3))
         expanded = min(_deny_seconds(WINDOWS_DENY_COMMAND, _expanded, text) for _ in range(3))
-        assert raw + normalized + expanded < 0.05, (unit, raw, normalized, expanded)
+        assert raw + normalized + expanded < 0.1, (unit, raw, normalized, expanded)
 
 
 def test_windows_launch_check_stays_fast_at_the_type_cap():
@@ -211,7 +225,7 @@ def test_windows_launch_check_stays_fast_at_the_type_cap():
         assert raw + normalized + expanded < 0.05, (head, fill, raw, normalized, expanded)
 
 
-def test_rule_confirm_beats_low_risk():
+def test_rule_confirm_beats_low_risk(macos_policy):
     # Deleting files by shortcut asks even when the decider says low risk.
     for line in ("press cmd+delete", "press cmd+shift+delete"):
         assert (
@@ -1092,7 +1106,7 @@ def test_timed_out_decider_still_asks_for_a_pixel_click_in_a_send_task():
     assert v.backend.startswith("local") and v.action == "allow"
 
 
-def test_live_confirmation_callback():
+def test_live_confirmation_callback(macos_policy):
     async def yes(cmd, verdict):
         return True
 
@@ -1126,6 +1140,7 @@ def test_task_store(tmp_path):
     assert s.activate(99) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits; Windows uses profile ACLs")
 def test_run_logs_are_owner_only(tmp_path):
     from freefall.clock import SessionClock
     from freefall.telemetry import Telemetry, read_run

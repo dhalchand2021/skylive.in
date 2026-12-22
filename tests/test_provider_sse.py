@@ -59,3 +59,9 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+def test_malformed_only_sse_is_a_provider_error(monkeypatch):
+    body = 'data: not-json\n\ndata: [DONE]\n\n'
+    with pytest.raises(ProviderError, match="malformed SSE"):
+        collect(monkeypatch, body)

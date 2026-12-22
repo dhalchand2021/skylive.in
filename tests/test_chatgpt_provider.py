@@ -12,13 +12,10 @@ import stat
 import sys
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
 
 from freefall.cli import _key_vendor, chatgpt_plan_check
 from freefall.config import Config
@@ -27,6 +24,7 @@ from freefall.providers.base import Message, ProviderError
 from freefall.server import Hub
 from freefall.server.session import HEADER
 from freefall.types import Frame
+from ws_test_server import socket_dir, ws_connection
 
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
@@ -185,6 +183,7 @@ def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
 
 @posix_only
 @pytest.mark.parametrize("what", ["file", "folder", "link-target"])
+@posix_only
 def test_codex_others_can_replace_is_refused(tmp_path, what):
     nobody = tmp_path / "nobody"
     if what == "file":
@@ -212,6 +211,7 @@ def test_codex_others_can_replace_is_refused(tmp_path, what):
     assert chatgpt.trusted_executable(link) == str(link)  # the path found is kept, not its target
 
 
+@posix_only
 def test_doctor_with_a_hostile_path_runs_nothing(tmp_path, monkeypatch):
     work = tmp_path / "work"
     marker = tmp_path / "ran"
@@ -245,6 +245,7 @@ def test_login_status_is_a_category_never_the_output(rc, out, expected):
     assert chatgpt.login_status("/x/codex", lambda argv: None) == "unknown"
 
 
+@posix_only
 def test_login_status_runs_only_the_cli(codex):
     assert chatgpt.login_status(codex.exe) == "chatgpt"
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
@@ -289,6 +290,7 @@ def test_missing_cli_fails_with_plain_words():
 
 
 # ------------------------------------------------------------------------ lockdown
+@posix_only
 def test_launch_argv_turns_off_tools_and_mcp_servers(codex):
     argv = chatgpt.launch_argv(codex.exe)
     disabled = {argv[i + 1] for i, a in enumerate(argv) if a == "--disable"}
@@ -315,6 +317,7 @@ def test_launch_argv_turns_off_tools_and_mcp_servers(codex):
     assert not any("plugin-server" in a for a in argv)
 
 
+@posix_only
 def test_plugin_servers_seen_without_the_disable_flags_would_break_the_launch(codex):
     """The real bug this guards: listing MCP servers without --disable plugins
     names plugin servers the app-server never loads; Codex then refuses to start."""
@@ -334,10 +337,18 @@ def test_plugin_servers_seen_without_the_disable_flags_would_break_the_launch(co
     asyncio.run(go(argv))  # the real command line starts and passes the MCP check
 
 
-def test_a_codex_that_cannot_turn_off_the_shell_is_refused(codex, monkeypatch):
-    codex.mode("no-shell-feature")
+def test_a_codex_that_cannot_turn_off_the_shell_is_refused():
+    calls = []
+
+    def run(argv):
+        calls.append(list(argv))
+        if argv[1:3] == ["features", "list"]:
+            return SimpleNamespace(returncode=0, stdout="unified_exec stable true\n", stderr="")
+        pytest.fail("launch_argv must stop before querying MCP servers")
+
     with pytest.raises(ProviderError, match="cannot turn off shell_tool"):
-        chatgpt.launch_argv(codex.exe)
+        chatgpt.launch_argv("/x/codex", run)
+    assert calls == [["/x/codex", "features", "list"]]
 
 
 def test_mcp_server_names_that_cannot_be_turned_off_are_refused():
@@ -351,6 +362,7 @@ def test_mcp_server_names_that_cannot_be_turned_off_are_refused():
 
 
 @pytest.mark.parametrize("mode", ["mcp-list-fails", "mcp-list-garbage"])
+@posix_only
 def test_mcp_list_that_cannot_be_read_stops_the_launch(codex, monkeypatch, mode):
     codex.mode(mode)
     with pytest.raises(ProviderError, match="could not list Codex MCP servers"):
@@ -396,6 +408,7 @@ def test_app_server_must_prove_no_mcp_server_is_on(codex, monkeypatch, mode, mat
     assert "mcpServerStatus/list" in sent and "thread/start" not in sent  # stopped before any model turn
 
 
+@posix_only
 def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-for-codex-0000")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-0000")
@@ -458,6 +471,125 @@ class MemoryTransport(chatgpt.Transport):
 
     async def close(self):
         await self.from_codex.put(None)
+
+
+class BlockingTransport(chatgpt.Transport):
+    def __init__(self):
+        self.sent = []
+        self.closed = asyncio.Event()
+        self.close_called = False
+
+    async def send(self, msg):
+        self.sent.append(msg)
+
+    async def recv(self):
+        await self.closed.wait()
+        return None
+
+    async def close(self):
+        self.close_called = True
+        self.closed.set()
+
+
+def test_codex_request_failure_and_cancellation_clear_pending():
+    class FailingSend(BlockingTransport):
+        async def send(self, msg):
+            raise ProviderError("write failed")
+
+    async def run():
+        failed = chatgpt.CodexClient(FailingSend())
+        with pytest.raises(ProviderError, match="write failed"):
+            await failed.request("initialize", {})
+        assert failed._pending == {}
+
+        transport = BlockingTransport()
+        client = chatgpt.CodexClient(transport)
+        client._reader = asyncio.create_task(client._read_loop())
+        await asyncio.sleep(0)
+        pending = asyncio.create_task(client.request("slow", {}, timeout=10))
+        while not transport.sent:
+            await asyncio.sleep(0)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert client._pending == {}
+        await client.close()
+
+    asyncio.run(run())
+
+
+def test_codex_close_fails_pending_requests_and_awaits_reader():
+    async def run():
+        transport = BlockingTransport()
+        client = chatgpt.CodexClient(transport)
+        client._reader = asyncio.create_task(client._read_loop())
+        await asyncio.sleep(0)
+        pending = asyncio.create_task(client.request("slow", {}, timeout=10))
+        while not transport.sent:
+            await asyncio.sleep(0)
+        await client.close()
+        assert pending.done()
+        with pytest.raises(ProviderError, match="not running"):
+            await pending
+        assert client._pending == {} and client._reader is None
+        assert transport.close_called
+
+    asyncio.run(run())
+
+
+def test_process_transport_close_cancellation_still_kills_child():
+    class Stdin:
+        def __init__(self):
+            self.closed = False
+
+        def is_closing(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        pid = 424242
+        returncode = None
+
+        def __init__(self):
+            self.stdin = Stdin()
+            self.wait_started = asyncio.Event()
+            self.killed = False
+
+        async def wait(self):
+            self.wait_started.set()
+            await asyncio.sleep(60)
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+    async def run():
+        transport = chatgpt.ProcessTransport(["codex", "app-server"], env={})
+        proc = FakeProcess()
+        transport.proc = proc
+        chatgpt._LIVE_PIDS.add(proc.pid)
+        err_started = asyncio.Event()
+
+        async def drain():
+            err_started.set()
+            await asyncio.sleep(60)
+
+        err_task = asyncio.create_task(drain())
+        await err_started.wait()
+        transport._err_task = err_task
+        closing = asyncio.create_task(transport.close())
+        await asyncio.wait_for(proc.wait_started.wait(), 1)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert proc.killed
+        assert proc.pid not in chatgpt._LIVE_PIDS
+        assert err_task.done()
+        assert transport._err_task is None
+
+    asyncio.run(run())
 
 
 async def fake_codex(t: MemoryTransport, on_turn):
@@ -726,6 +858,7 @@ def test_stopping_mid_turn_interrupts_codex():
 
 
 # ---------------------------------------------------------------- the stub process
+@posix_only
 def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     p = provider_for(codex)
     out = collect(p)
@@ -745,23 +878,27 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     assert not list(Path(start["cwd"]).iterdir())
 
 
+@posix_only
 def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
     codex.mode("signed-out")
     with pytest.raises(ProviderError, match="not signed in.*codex login"):
         collect(provider_for(codex))
 
 
+@posix_only
 def test_shell_attempt_from_stub_fails_closed(codex, monkeypatch):
     codex.mode("shell")
     with pytest.raises(ProviderError, match="commandExecution"):
         collect(provider_for(codex))
 
 
+@posix_only
 def test_lines_written_as_text_still_go_to_the_parser(codex, monkeypatch):
     codex.mode("text")
     assert collect(provider_for(codex)) == 'press cmd+t\ndone "typed as text"\n'
 
 
+@posix_only
 def test_a_hung_turn_times_out_and_is_interrupted(codex, monkeypatch):
     codex.mode("hang")
     p = provider_for(codex, turn_timeout_s=0.5)
@@ -800,7 +937,6 @@ def test_codex_login_works_without_restarting_the_brain(codex):
     assert len(starts) == 3  # each signed-out app-server was closed, not reused
     assert not chatgpt._CLIENTS or all(c.account for c in chatgpt._CLIENTS.values())
 
-
 def test_one_codex_process_serves_many_turns(codex):
     p = provider_for(codex)
 
@@ -825,6 +961,7 @@ async def send(ws, kind, **data):
     await ws.send(json.dumps(dict(type=kind, data=data)))
 
 
+@posix_only
 def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
     """The done check: speech-free text task -> Freefall brain -> chatgpt: provider ->
     stub Codex app-server -> freefall_commands tool -> safety gate -> dry-run

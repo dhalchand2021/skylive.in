@@ -749,7 +749,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--work", type=Path, required=True)
     p = sub.add_parser("plan")
     p.add_argument("--field", choices=["mode", "identity", "notary", "why"])
-    sub.add_parser("lock")
+    l = sub.add_parser("lock")
+    l.add_argument("--target", choices=sorted(TARGETS), help="regenerate one platform lock only")
     c = sub.add_parser("check-lock")
     c.add_argument("--target", choices=sorted(TARGETS), required=True)
     r = sub.add_parser("check-report")
@@ -768,7 +769,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "sign":
         sign(a.app, a.identity or None, a.work)
     elif a.cmd == "lock":
-        for target in TARGETS:
+        for target in ([a.target] if a.target else TARGETS):
             write_lock(target=target)
     elif a.cmd == "check-lock":
         pins = check_target_lock(a.target)

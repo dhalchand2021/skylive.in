@@ -17,8 +17,9 @@ def test_display_number_from_device_name():
     assert _display_number("", 4) == 4
 
 
-def test_windows_displays_and_cursor_are_physical_pixels():
+def test_windows_displays_and_cursor_are_physical_pixels(monkeypatch):
     from freefall.capture.displays import list_displays, pick_display
+    from freefall.capture import displays_win
 
     displays = list_displays()
     assert displays, "expected at least one Windows display"
@@ -26,6 +27,12 @@ def test_windows_displays_and_cursor_are_physical_pixels():
     assert all(d.width_pt > 0 and d.height_pt > 0 and d.scale == 1.0 for d in displays)
     picked = pick_display(0)
     assert picked in displays
+
+    # Windows services and non-interactive sessions have no input desktop;
+    # GetCursorPos fails there and display auto-selection uses the primary.
+    monkeypatch.setattr(displays_win.user32, "GetCursorPos", lambda _point: 0)
+    assert displays_win.cursor_position() is None
+    assert pick_display(0) == displays[0]
 
 
 def test_windows_capture_backend_selection():
@@ -42,5 +49,7 @@ def test_windows_doctor_permission_rows_need_no_macos_fixes():
 
     rows = _perm_checks_windows()
     names = [name for name, _status, _why in rows]
-    assert names == ["Screen capture", "Input injection", "Microphone"]
-    assert all(status not in {"MISSING", "DENIED"} for _name, status, _why in rows)
+    assert names == ["Interactive desktop", "Displays", "Screen capture", "Input hooks",
+                     "Input injection", "Microphone privacy", "Microphone"]
+    assert "Screen Recording" not in names and "Accessibility" not in names
+    assert dict((name, status) for name, status, _why in rows)["Input injection"] in {"limited", "MISSING"}

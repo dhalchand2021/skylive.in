@@ -50,10 +50,10 @@ async def send(ws, kind, **data):
     await ws.send(json.dumps(dict(type=kind, data=data)))
 
 
-async def run(mode, observed, monkeypatch):
+async def run(mode, observed, monkeypatch, *, platform="macos"):
     """One task: the model opens Safari, then says done. The client answers
     the open with `observed`. Returns what the model was told each turn."""
-    as_brain_host(monkeypatch, "macos")
+    as_brain_host(monkeypatch, platform)
     planner = Planner(['open "Safari"\n', 'done "Safari is open"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *a, **k: planner)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")  # never used: the stub plans
@@ -117,11 +117,53 @@ def test_background_open_says_the_app_stays_behind_and_keys_go_to_it(monkeypatch
     assert "never comes to the front" in told[0] and "switch apps with open" not in told[0]
 
 
+def test_windows_background_open_does_not_claim_keyboard_access_to_new_app(monkeypatch):
+    told = asyncio.run(
+        run(
+            "background",
+            {"via": "workspace", "open": "app", "opened_app": "Settings"},
+            monkeypatch,
+            platform="windows",
+        )
+    )
+    assert len(told) >= 2
+    assert "Mode: Windows background" in told[0]
+    assert 'open "Name"' in told[0]
+    assert "currently bound target" in told[0]
+    assert "Windows Background started the app without activating it" in told[1]
+    assert "UI Automation" in told[1]
+    assert "Keys and typing now go to it" not in told[1]
+
+
+def test_windows_background_open_folder_keeps_ui_automation_on_bound_app(monkeypatch):
+    told = asyncio.run(
+        run(
+            "background",
+            {"via": "workspace", "open": "folder"},
+            monkeypatch,
+            platform="windows",
+        )
+    )
+    assert len(told) >= 2
+    assert "opened the folder without activating it" in told[1]
+    assert "UI Automation elements still belong to the currently bound app" in told[1]
+    assert "Do not reopen the folder" in told[1]
+
+
+def test_windows_background_url_explains_browser_and_uia_binding(monkeypatch):
+    told = asyncio.run(
+        run("background", {"via": "workspace", "open": "url"}, monkeypatch, platform="windows")
+    )
+    assert len(told) >= 2
+    assert "registered browser" in told[1]
+    assert "UI Automation remain bound to the selected target" in told[1]
+    assert "Do not claim to see or control the browser" in told[1]
+
+
 @pytest.mark.parametrize(
     "mode, observed",
     [
         ("drive", {"via": "workspace", "open": "app", "opened_app": "Safari"}),  # Drive brings it forward
-        ("background", {"via": "workspace", "open": "folder"}),  # a folder names no app for keys
         ("background", {"via": "workspace", "open": "url"}),
         ("background", {"via": "workspace"}),  # an older client that does not say what it opened
     ],

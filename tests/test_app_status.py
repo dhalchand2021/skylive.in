@@ -121,7 +121,10 @@ def test_doctor_fixes_leave_the_terminal_out_when_the_app_is_installed(monkeypat
     with_app = cli.doctor_fixes(perms, {"openrouter", "openai"}, set(), cfg, host_app="Ghostty", app_installed=True)
     assert with_app == []
     cli_only = cli.doctor_fixes(perms, {"openrouter", "openai"}, set(), cfg, host_app="Ghostty")
-    assert len(cli_only) == 3 and "turn on Ghostty" in "\n".join(cli_only)
+    if sys.platform == "win32":
+        assert cli_only == ["Open Windows Settings > Privacy & security > Microphone and allow desktop apps."]
+    else:
+        assert len(cli_only) == 3 and "turn on Ghostty" in "\n".join(cli_only)
 
 
 def run_doctor(monkeypatch, capsys, tmp_path, app_status_data, perms):

@@ -473,10 +473,10 @@ pub fn parse(
             if bw <= 0 || bh <= 0 {
                 return bad(format!("{verb} needs positive W H"));
             }
-            if let (Some(w), Some(h)) = (w, h)
-                && (x + bw > w || y + bh > h)
-            {
-                return bad(format!("{verb} {x},{y} {bw}x{bh} runs outside screenshot"));
+            if let (Some(w), Some(h)) = (w, h) {
+                if x + bw > w || y + bh > h {
+                    return bad(format!("{verb} {x},{y} {bw}x{bh} runs outside screenshot"));
+                }
             }
             a.extend(args! {"x" => x, "y" => y, "w" => bw, "h" => bh});
         } else if verb == "circle" {
@@ -487,10 +487,10 @@ pub fn parse(
             if rr <= 0 {
                 return bad("circle needs a positive R".into());
             }
-            if let (Some(w), Some(h)) = (w, h)
-                && rr > w.max(h)
-            {
-                return bad("circle R larger than the screenshot".into());
+            if let (Some(w), Some(h)) = (w, h) {
+                if rr > w.max(h) {
+                    return bad("circle R larger than the screenshot".into());
+                }
             }
             a.extend(args! {"x" => x, "y" => y, "r" => rr});
         } else if verb == "line" || verb == "arrow" {

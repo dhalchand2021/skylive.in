@@ -109,6 +109,23 @@ BACKGROUND_OPENED = (
     "may still show another app in front: that is expected. Keys and typing now go to it. Do not open it "
     "again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
+WINDOWS_BACKGROUND_OPENED = (
+    "{line} ran. Windows Background started the app without activating it, so it stays behind and the screenshot "
+    "may still show the previous window. This session can interact only with the currently bound target through "
+    "UI Automation; it cannot focus fields or send keyboard shortcuts. Do not reopen the app or claim you have "
+    "interacted with it. If the task needs a different target, ask the user to select that app or switch to Drive."
+)
+WINDOWS_BACKGROUND_FOLDER_OPENED = (
+    "{line} ran. Windows Background opened the folder without activating it, so it stays behind and the screenshot "
+    "and UI Automation elements still belong to the currently bound app. Do not reopen the folder or claim you "
+    "interacted with it. If the task needs another target, ask the user to select an app or switch to Drive."
+)
+WINDOWS_BACKGROUND_URL_OPENED = (
+    "{line} ran. Windows asked the registered browser to open the web address without deliberately activating it. "
+    "The browser may reuse an existing window, but this session's screenshot and UI Automation remain bound to "
+    "the selected target. Do not claim to see or control the browser. Ask the user to select the browser as the "
+    "target or switch to Drive if interaction with the page is needed."
+)
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -1503,16 +1520,27 @@ class Brain:
             self.tasks.note_for(note_task_id, cmd.args["text"])
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
-            if SCHEME.match(cmd.args["text"].strip()):
+            if res.opened_kind == "url" or SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
-            if self.cfg.background and res.opened_kind == "app":
+            windows = resolve_platform(self.cfg.platform) == "windows"
+            if self.cfg.background and (
+                res.opened_kind == "app" or (windows and res.opened_kind in {"folder", "url"})
+            ):
                 # Background never brings an app forward, so the next
                 # screenshot still shows the old app in front. Without this a
                 # model opened the app again and again ("switch to safari"
                 # repeated for 23 s, public benchmark).
-                self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
+                if windows and res.opened_kind == "url":
+                    note = WINDOWS_BACKGROUND_URL_OPENED
+                elif windows and res.opened_kind == "folder":
+                    note = WINDOWS_BACKGROUND_FOLDER_OPENED
+                elif windows:
+                    note = WINDOWS_BACKGROUND_OPENED
+                else:
+                    note = BACKGROUND_OPENED
+                self.feedback.append(note.format(line=cmd.as_written))
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -1792,6 +1820,7 @@ class Brain:
             guide=self.cfg.guide,
             platform=self.cfg.platform,
             language=self.cfg.language,
+            background=self.cfg.background,
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,

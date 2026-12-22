@@ -114,6 +114,10 @@ def test_bad_frames_are_rejected():
     assert errors({"type": "unknown.event", "data": {}})
 
 
+def test_windows_audio_end_pointer_is_protocol_valid():
+    assert not errors(envelope("input.audio.end", {"pointer": {"x": 12.5, "y": 8}}))
+
+
 def test_media_header_and_modes_match_the_brain():
     media = SPEC["x-media"]
     assert media["header_struct"] == HEADER.format
@@ -146,6 +150,11 @@ def emitted_by_brain() -> dict[str, list[tuple[str, set[str] | None]]]:
     """event -> [(where, keyword names or None when **kwargs hide them)]."""
     out: dict[str, list] = {}
     for path in sorted(PKG.rglob("*.py")):
+        # The desktop worker has its own newline-delimited IPC (`log`,
+        # `confirm`, `exit`). It is a protocol client boundary, not a brain
+        # event producer, so its Events.emit calls are not part of v1.
+        if path.name in {"windows_worker.py", "windows_session.py"}:
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):

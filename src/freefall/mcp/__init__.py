@@ -19,6 +19,7 @@ from ..config import load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
+WINDOWS_CONTROL_PROBE_TIMEOUT = 1.0
 
 
 class LocalHTTP(FastMCP):
@@ -66,16 +67,32 @@ class Bridge:
     async def _open_windows(path):
         """(reader, writer, token) for the brain's loopback control port, or
         None when no brain is running (missing, stale or malformed endpoint)."""
+        writer = None
+        keep_open = False
         try:
             endpoint = json.loads(Path(path).read_text(encoding="utf-8"))
             port, token = int(endpoint["port"]), endpoint["token"]
-            if not isinstance(token, str):
+            if not 1 <= port <= 65535 or not isinstance(token, str):
                 return None
             async with asyncio.timeout(5):
                 reader, writer = await asyncio.open_connection("127.0.0.1", port, limit=16 << 20)
+            writer.write(json.dumps({"op": "ping", "token": token}).encode() + b"\n")
+            await writer.drain()
+            async with asyncio.timeout(WINDOWS_CONTROL_PROBE_TIMEOUT):
+                response = json.loads(await reader.readline())
+            if response != {"ok": True, "service": "freefall-control", "version": 1}:
+                return None
+            keep_open = True
+            return reader, writer, token
         except (OSError, ValueError, KeyError, TypeError, TimeoutError):
             return None
-        return reader, writer, token
+        finally:
+            if writer is not None and not keep_open:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except (OSError, RuntimeError):
+                    pass
 
     async def call(self, op, **args):
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
@@ -96,9 +113,25 @@ class Bridge:
             try:
                 writer.write(json.dumps(request).encode() + b"\n")
                 await writer.drain()
-                response = json.loads(await reader.readline())
+                async with asyncio.timeout(WINDOWS_CONTROL_PROBE_TIMEOUT):
+                    raw_response = await reader.readline()
+                if not raw_response:
+                    raise ValueError("control endpoint closed before replying")
+                response = json.loads(raw_response)
+                if not isinstance(response, dict):
+                    raise ValueError("invalid control response")
+            except (OSError, TimeoutError, ValueError, TypeError):
+                # The endpoint may belong to a process that passed the ping
+                # probe and then exited, or to a stale listener that cannot
+                # serve the application request.  Fall back to the local
+                # dry-run Session instead of surfacing a JSON/EOF failure.
+                response = {}
             finally:
                 writer.close()
+                try:
+                    await writer.wait_closed()
+                except (OSError, RuntimeError):
+                    pass
             if token is not None and response.get("error") == "unauthorized":
                 response = {}  # endpoint file from an older run: use the local session
             if "error" in response:
@@ -182,10 +215,8 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         and a client capturing one target app."""
         instruction = instruction.strip()
         if not instruction:
-            # Otherwise the empty line reaches the command parser and comes back
-            # as "invalid command batch", which names neither the tool nor the argument.
-            raise ValueError("point needs an instruction, e.g. 'Click the \"Apply\" button'")
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
+            raise ValueError("point needs an instruction, e.g. 'Click the Apply button'")
+        quoted = instruction.replace("\\", "\\\\").replace('"', '\"').replace("\r", " ").replace("\n", " ")
         return await bridge.call("act", lines=[f'point "{quoted}"'])
 
     @m.tool()

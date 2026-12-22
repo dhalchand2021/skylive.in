@@ -38,9 +38,13 @@ def test_a_second_holder_is_refused_and_the_lock_is_let_go():
         pass
 
 
-def test_another_process_holds_it_until_it_dies():
+def test_another_process_holds_it_until_it_dies(tmp_path, monkeypatch):
+    # Keep this cross-process test away from a real Freefall app the developer
+    # may have running under their account.
+    lock_file = tmp_path / "acting.lock"
+    monkeypatch.setattr(acting, "lock_path", lambda: lock_file)
     holder = subprocess.Popen(
-        [sys.executable, "-c", HOLDER, str(acting.lock_path())],
+        [sys.executable, "-c", HOLDER, str(lock_file)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,

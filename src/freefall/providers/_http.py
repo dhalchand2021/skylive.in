@@ -151,6 +151,8 @@ async def sse_json(
                 retry_after=parse_retry_after(resp.headers.get("retry-after")),
             )
         pending: list[str] = []
+        saw_event = False
+        malformed = False
         async for data in _sse_data(resp):
             if data is None:
                 if not pending:
@@ -169,9 +171,14 @@ async def sse_json(
                 # Only an incomplete first line can continue after a newline.
                 if data is not None and exc.pos == len(raw):
                     pending.append(data)
+                else:
+                    malformed = True
                 continue
             if isinstance(event, dict):
+                saw_event = True
                 yield event
+        if malformed and not saw_event:
+            raise ProviderError(f"malformed SSE event from {httpx.URL(url).host}")
 
 
 async def post_json(

@@ -90,11 +90,11 @@ pub(crate) fn private_display(binding: TargetBinding, displays: &[DisplayInfo], 
         let mut area = 0.0;
         for d in displays {
             let [x, y] = d.origin;
-            if let Some([_, _, w, h]) = intersect(window.rect, [x, y, d.width_pt, d.height_pt])
-                && w * h > area
-            {
-                area = w * h;
-                best = Some(d.id);
+            if let Some([_, _, w, h]) = intersect(window.rect, [x, y, d.width_pt, d.height_pt]) {
+                if w * h > area {
+                    area = w * h;
+                    best = Some(d.id);
+                }
             }
         }
         if best.is_some() {
@@ -240,10 +240,10 @@ pub fn dialog_text(d: &AxNode, binding: TargetBinding) -> String {
         if n.secure || n.owner != Some(binding) {
             continue; // and nothing under it
         }
-        if n.role == "text"
-            && let Some(t) = n.title.as_deref().or(n.value.as_deref())
-        {
-            parts.push(t);
+        if n.role == "text" {
+            if let Some(t) = n.title.as_deref().or(n.value.as_deref()) {
+                parts.push(t);
+            }
         }
         stack.extend(n.children.iter().rev());
     }

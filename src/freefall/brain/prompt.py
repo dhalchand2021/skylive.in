@@ -155,6 +155,24 @@ point "Click the \\"Apply\\" button"   (one short mouse step: click, double clic
 """
 
 
+WINDOWS_BACKGROUND_HINT = """
+Mode: Windows background. Only non-activating UI Automation actions inside the shared app are available. The user keeps their own pointer and keyboard focus.
+- The open "Name" command starts an app or asks Windows to open an HTTP/HTTPS address without deliberately activating the result. A browser may reuse an existing window, but UI Automation stays on the currently bound target and cannot control the browser unless the user selects it. Do not repeat open to bring it forward. If a different app is needed, ask the user to select it as the target or switch to Drive.
+- Press buttons with press #N, or invoke a single clickable control with click X Y.
+- Append text directly with type #N "text"; do not first click, press or focus a text field.
+- Text is appended to the field's current value. Do not claim that type replaces existing text. Keyboard shortcuts such as ctrl+a, plain keys, drag, and foreground typing are unavailable. If the task needs an unsupported edit such as replacement, use say to ask the user to switch to Drive; do not claim completion.
+- Use only elements and actions the app exposes; never try system shortcuts or another app to work around an unsupported action.
+"""
+
+WINDOWS_BACKGROUND_ELEMENT_PROMPT = """
+Element commands (this turn lists the app's accessibility elements as #N):
+press #N                  (invoke a button, link, checkbox, tab or menu item; never press a text field)
+type #N "text"            (append text directly to field #N without changing keyboard focus)
+- Prefer these over coordinates whenever the element is in the list.
+- Do not focus text fields before typing. A field without a non-activating text setter cannot be edited in this mode.
+- Use this turn's element list. An old or changed element can fail with stale_target.
+"""
+
 ELEMENT_PROMPT = """
 Element commands (this turn lists the app's accessibility elements as #N):
 press #N                  (press a button, link, checkbox, tab or menu item; on a text field it focuses it)
@@ -257,6 +275,7 @@ def system_prompt(
     elements: bool = False,
     guide: bool = False,
     platform: str | None = None,
+    background: bool = False,
     language: str = "",
     app_client: bool = False,
     draw: bool = True,
@@ -273,6 +292,8 @@ def system_prompt(
     guide: the teaching prompt (Guide mode): say, point and ink only.
     platform: the client's OS (session.create): ctrl shortcuts on windows and
     linux. None: the brain's own OS.
+    background: Windows UIA input cannot focus fields or post keyboard
+    shortcuts; describe its non-activating actions and append-only text.
     language: the user's spoken language (ISO 639-1, "" = not set): adds a
     hint so requests in that language are read as such.
     draw: the client draws shapes, cards and ink (capability `draw`); off:
@@ -282,6 +303,18 @@ def system_prompt(
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
+    windows_background = background and platform == "windows" and not guide
+    if windows_background:
+        # These lines describe foreground input, which the Windows UIA
+        # backend deliberately refuses. Do not teach the planner to use it.
+        unsupported = (
+            "move X Y", "double X Y", "drag X1", 'type "text"',
+            "press KEY[+KEY]", "hold KEY | release KEY", "hold mouse ",
+        )
+        prompt = prompt.replace(_WINDOWS_SHORTCUTS, "").replace(DRAW_IN_APP, "")
+        prompt = "\n".join(line for line in prompt.split("\n") if not line.startswith(unsupported))
+        prompt = prompt.replace("click X Y [left|right|middle] [xN]", "click X Y                 (invoke one control; single left click only)")
+        prompt += WINDOWS_BACKGROUND_HINT
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
@@ -296,7 +329,8 @@ def system_prompt(
     if guide:
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
         return prompt + el + seen + _language_hint(language)
-    el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
+    element_prompt = WINDOWS_BACKGROUND_ELEMENT_PROMPT if windows_background else ELEMENT_PROMPT
+    el = (element_prompt + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 

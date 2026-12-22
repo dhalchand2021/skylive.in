@@ -38,6 +38,19 @@ def make(script, decider=None, delay=0.0, **cfg):
     return brain, provider, backend, decider
 
 
+def test_windows_background_mode_reaches_the_actual_planner_prompt(monkeypatch):
+    import brain_host
+
+    brain_host.as_brain_host(monkeypatch, "windows")
+    brain, provider, _, _ = make(
+        'done "ok"\n', background=True, platform="windows", verify_done=False
+    )
+    asyncio.run(brain.run("Describe the test window"))
+    prompt = provider.calls[0]["messages"][0].content
+    assert "Mode: Windows background" in prompt
+    assert "press KEY[+KEY]" not in prompt
+
+
 def test_lines_after_a_rejected_line_never_run():
     # The type is over the length limit, so it is rejected; the Return after
     # it would submit whatever the field already held (public #1503).

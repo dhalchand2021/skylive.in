@@ -23,14 +23,16 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..paths import resolve_data_dir
+from ..windows_security import ensure_private_directory, ensure_private_file
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
 
 
 def socket_path(port):
-    directory = Path.home() / ".freefall"
+    directory = resolve_data_dir()
     if sys.platform == "win32":
-        directory.mkdir(parents=True, exist_ok=True)
+        ensure_private_directory(directory)
         return directory / f"control-{port}.json"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.stat()
@@ -187,26 +189,40 @@ class Hub:
         task = asyncio.current_task()
         self._control_tasks.add(task)
         try:
-            try:
+            while True:
                 async with asyncio.timeout(5):
-                    line = await reader.readline()
-                req = json.loads(line)
-                if token is not None:  # Windows loopback port: anyone local can connect
-                    presented = req.pop("token", None) if isinstance(req, dict) else None
-                    if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
-                        raise ValueError("unauthorized")
-                if not self.sessions:
-                    result = {"offline": True}
-                elif len(self.sessions) > 1:
-                    raise ValueError("connect only one app for MCP control")
-                else:
-                    result = {"value": await next(iter(self.sessions)).call(**req)}
-            except ValueError as exc:
-                result = {"error": str(exc)}
-            except Exception:
-                result = {"error": "control request failed"}
-            writer.write(json.dumps(result).encode() + b"\n")
-            await writer.drain()
+                    raw = await reader.readline()
+                if not raw:
+                    break
+                keep_open = False
+                try:
+                    req = json.loads(raw)
+                    if not isinstance(req, dict):
+                        raise ValueError("invalid control request")
+                    if token is not None:  # Windows loopback port: authenticate every request
+                        presented = req.pop("token", None)
+                        if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
+                            raise ValueError("unauthorized")
+                    if req.get("op") == "ping":
+                        # Bridge uses this application-level handshake before treating an
+                        # endpoint file as a live Freefall session. Keep the connection
+                        # open so the caller can send its real MCP request on it.
+                        result = {"ok": True, "service": "freefall-control", "version": 1}
+                        keep_open = True
+                    elif not self.sessions:
+                        result = {"offline": True}
+                    elif len(self.sessions) > 1:
+                        raise ValueError("connect only one app for MCP control")
+                    else:
+                        result = {"value": await next(iter(self.sessions)).call(**req)}
+                except ValueError as exc:
+                    result = {"error": str(exc)}
+                except Exception:
+                    result = {"error": "control request failed"}
+                writer.write(json.dumps(result).encode() + b"\n")
+                await writer.drain()
+                if not keep_open:
+                    break
         finally:
             # Also on cancellation, which propagates: nothing is answered then.
             self._control_tasks.discard(task)
@@ -228,38 +244,113 @@ class Hub:
 class _WindowsControl:
     """Loopback control server plus its endpoint file, removed on exit."""
 
-    def __init__(self, server, path):
-        self.server = server
-        self.path = path
+    def __init__(self, server, path, lock):
+        self.server, self.path, self.lock = server, path, lock
 
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *exc):
-        self.path.unlink(missing_ok=True)
-        self.server.close()
-        await self.server.wait_closed()
+        try:
+            self.path.unlink(missing_ok=True)
+        finally:
+            try:
+                self.server.close()
+                await self.server.wait_closed()
+            finally:
+                self.lock.close()
         return False
 
 
+class _ControlEndpointLock:
+    """Cross-process singleton lock for a control endpoint.
+
+    The lock file is deliberately persistent. Unlinking a locked file can let
+    another process create and lock a second inode at the same path.
+    """
+
+    def __init__(self, endpoint):
+        self.path = endpoint.with_name(endpoint.name + ".lock")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.file = self.path.open("a+b")
+        self._locker = None
+        try:
+            if os.name == "nt":
+                ensure_private_file(self.path)
+            self.file.seek(0, os.SEEK_END)
+            if self.file.tell() == 0:
+                self.file.write(b"\0")
+                self.file.flush()
+            self.file.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                try:
+                    msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError as exc:
+                    raise RuntimeError("control endpoint is already in use") from exc
+                self._locker = msvcrt
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(self.file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    raise RuntimeError("control endpoint is already in use") from exc
+                self._locker = fcntl
+        except BaseException:
+            self.file.close()
+            raise
+
+    def close(self):
+        if self.file.closed:
+            return
+        try:
+            if self._locker is not None:
+                if os.name == "nt":
+                    self.file.seek(0)
+                    self._locker.locking(self.file.fileno(), self._locker.LK_UNLCK, 1)
+                else:
+                    self._locker.flock(self.file.fileno(), self._locker.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            self.file.close()
+
+
 async def _start_windows_control(hub, path):
-    token = secrets.token_hex(32)
-    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
+    lock = _ControlEndpointLock(path)
+    token = secrets.token_hex(32)
+    server = None
     tmp = None
     try:
+        server = await asyncio.start_server(
+            lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10
+        )
         fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
         tmp = Path(name)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
+        ensure_private_file(tmp)
         os.replace(tmp, path)
     except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-        server.close()
-        await server.wait_closed()
+        try:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if server is not None:
+                server.close()
+                try:
+                    await server.wait_closed()
+                except BaseException:
+                    pass
+        finally:
+            lock.close()
         raise
-    return _WindowsControl(server, path)
+    return _WindowsControl(server, path, lock)
 
 
 class _ProbeFilter(logging.Filter):

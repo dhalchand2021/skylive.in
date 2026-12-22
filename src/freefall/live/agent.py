@@ -326,12 +326,21 @@ class LiveAgent:
 
     async def close(self) -> None:
         self.closed = True
+        # A closing socket cannot reliably accept tool results. Mark calls as
+        # provider-cancelled before cancelling their tasks so _tool() exits
+        # without trying to write a late reply during teardown.
+        self._cancelled_calls.update(self._tool_tasks)
         self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
             t.cancel()
         await asyncio.gather(*others, return_exceptions=True)
+        self.cancel_tools()
+        tool_tasks = [t for t in self.tasks if t is not asyncio.current_task()]
+        for t in tool_tasks:
+            t.cancel()
+        await asyncio.gather(*tool_tasks, return_exceptions=True)
         await self.backend.close()
 
     def cancel_tools(self) -> list[asyncio.Task]:
@@ -435,17 +444,24 @@ class LiveAgent:
         ), note
 
     async def _events(self) -> None:
-        async for ev in self.backend.events():
-            try:
-                await self._on_event(ev)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
-            if ev.kind == "closed":
-                if self.s.live is self:
-                    await self.s.live_stop(disconnected=True)
-                return
+        try:
+            async for ev in self.backend.events():
+                try:
+                    await self._on_event(ev)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+                if ev.kind == "closed":
+                    if self.s.live is self:
+                        await self.s.live_stop(disconnected=True)
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+        if self.s.live is self:
+            await self.s.live_stop(disconnected=True)
 
     async def _on_event(self, ev: LiveEvent) -> None:
         s = self.s

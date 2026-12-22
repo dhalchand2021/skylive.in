@@ -1,6 +1,6 @@
 """Typed configuration from TOML + environment + CLI overrides.
 
-Lookup order (later wins): defaults, ~/.config/freefall/config.toml,
+Lookup order (later wins): defaults, legacy/current user config files,
 ./freefall.toml, environment (FREEFALL_*), CLI flags. The
 working-directory file may not set keys, endpoints or safety settings
 (CWD_CONFIG_UNTRUSTED).
@@ -21,6 +21,8 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from .paths import config_paths, resolve_data_dir
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -71,7 +73,7 @@ FREEFALL_ENVS = {
 MAX_CONFIG_BYTES = 1024 * 1024
 CWD_CONFIG = Path("freefall.toml")
 CONFIG_PATHS = [
-    Path.home() / ".config" / "freefall" / "config.toml",
+    *config_paths(),
     CWD_CONFIG,
 ]
 # A config file in the working directory can ride along with a cloned repo.
@@ -288,7 +290,7 @@ class Config:
     # storage
     runs_dir: str = "runs"
     log_sessions: bool = False  # serve: write one JSONL timing log per app session to runs_dir
-    data_dir: str = str(Path.home() / ".freefall")
+    data_dir: str = field(default_factory=lambda: str(resolve_data_dir()))
     # Per-app notes (data_dir/app-notes.json, `freefall notes`): sent to the
     # model only for the app they are written for. False: never sent. A
     # client can turn them off per session (session.create `app_notes: false`).
@@ -575,7 +577,13 @@ def load_config(
             continue
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
-        if raw is not None and not isinstance(getattr(cfg, f.name), dict):
+        if raw is None:
+            continue
+        if f.name == "data_dir":
+            cfg.data_dir = str(resolve_data_dir()) if raw else raw
+            named.add(f.name)
+            continue
+        if not isinstance(getattr(cfg, f.name), dict):
             setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
             named.add(f.name)
     for env, name in FREEFALL_ENVS.items():

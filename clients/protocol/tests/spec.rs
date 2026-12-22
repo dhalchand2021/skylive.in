@@ -164,6 +164,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<SessionCreate>(&s, "SessionCreate");
     check::<Display>(&s, "Display");
     check::<InputTextAppend>(&s, "InputTextAppend");
+    check::<InputAudioEnd>(&s, "InputAudioEnd");
     check::<Empty>(&s, "Empty");
     check::<CommandResults>(&s, "CommandResults");
     check::<CommandResult>(&s, "CommandResult");
@@ -182,6 +183,19 @@ fn client_payloads_round_trip_with_every_field() {
     check::<RoutineStep>(&s, "RoutineStep");
     check::<AnswerInsert>(&s, "AnswerInsert");
     check::<DrawEvent>(&s, "DrawEvent");
+}
+
+#[test]
+fn audio_end_keeps_the_pointer_and_accepts_older_empty_messages() {
+    let event = ClientEvent::decode("input.audio.end", json!({"pointer": {"x": 600, "y": 400}})).unwrap();
+    assert_eq!(event, ClientEvent::InputAudioEnd(InputAudioEnd {
+        pointer: Some(Point { x: 600.0, y: 400.0 }),
+    }));
+    assert_eq!(ClientEvent::decode("input.audio.end", json!({})).unwrap(),
+        ClientEvent::InputAudioEnd(InputAudioEnd { pointer: None }));
+    assert!(ClientEvent::decode("input.audio.end", json!({"pointer": {"x": 1}})).is_err());
+    assert!(ClientEvent::decode("input.audio.end", json!({"pointer": {"x": 1, "y": 2, "extra": 3}})).is_err());
+    assert!(ClientEvent::decode("input.audio.end", json!({"extra": 1})).is_err());
 }
 
 #[test]

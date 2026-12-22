@@ -132,19 +132,18 @@ impl ElementTable {
             if !name.is_empty() {
                 line += &format!(" {}", quote(prefix(&name, PROMPT_VALUE_CHARS)));
             }
-            if let Some(value) = el.get("value").and_then(Value::as_str)
-                && !value.is_empty()
-                && value != name
-            {
-                line += &format!(" = {}", quote(prefix(value, PROMPT_VALUE_CHARS)));
+            if let Some(value) = el.get("value").and_then(Value::as_str) {
+                if !value.is_empty() && value != name {
+                    line += &format!(" = {}", quote(prefix(value, PROMPT_VALUE_CHARS)));
+                }
             }
             if el.get("enabled") == Some(&Value::Bool(false)) {
                 line += " (disabled)";
             }
-            if let Some(layer) = el.get("layer").and_then(Value::as_str)
-                && !layer.is_empty()
-            {
-                line += &format!(" (in open {layer})");
+            if let Some(layer) = el.get("layer").and_then(Value::as_str) {
+                if !layer.is_empty() {
+                    line += &format!(" (in open {layer})");
+                }
             }
             out.push(format!("{line} @{cx},{cy}"));
         }
@@ -228,10 +227,10 @@ pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static s
         if e.get("enabled") == Some(&Value::Bool(false)) {
             el.insert("enabled".into(), Value::Bool(false));
         }
-        if let Some(Value::String(layer)) = e.get("layer")
-            && LAYERS.contains(&layer.as_str())
-        {
-            el.insert("layer".into(), Value::String(layer.clone()));
+        if let Some(Value::String(layer)) = e.get("layer") {
+            if LAYERS.contains(&layer.as_str()) {
+                el.insert("layer".into(), Value::String(layer.clone()));
+            }
         }
         out.push((n, el));
         if out.len() >= MAX_ELEMENTS {
@@ -277,14 +276,33 @@ impl ElementStore {
     /// and leaves the store as it was.
     pub fn receive(&mut self, data: &Map<String, Value>) -> Result<(), &'static str> {
         if data.get("unchanged") == Some(&Value::Bool(true)) {
-            if let Some(t) = &mut self.latest
-                && data.get("table").and_then(Value::as_str) == Some(t.table.as_str())
-                && let Some(seq) = int(data.get("frame_seq"))
-                && let Some([a, b]) = data.get("frame").and_then(Value::as_array).map(Vec::as_slice)
-                && py_number(a) == Some(t.width as f64)
-                && py_number(b) == Some(t.height as f64)
-            {
-                t.frame_seq = t.frame_seq.max(seq);
+            let valid = if let Some(t) = self.latest.as_ref() {
+                if data.get("table").and_then(Value::as_str) == Some(t.table.as_str()) {
+                    if let Some(seq) = int(data.get("frame_seq")) {
+                        if let Some([a, b]) = data.get("frame").and_then(Value::as_array).map(Vec::as_slice) {
+                            if py_number(a) == Some(t.width as f64)
+                                && py_number(b) == Some(t.height as f64)
+                            {
+                                Some(seq)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(seq) = valid {
+                if let Some(t) = self.latest.as_mut() {
+                    t.frame_seq = t.frame_seq.max(seq);
+                }
                 self.received += 1;
             }
             return Ok(());
