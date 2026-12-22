@@ -6,6 +6,8 @@ random per-run token go to ~/.freefall/control-<port>.json, protected by the
 user profile's ACLs, and every request must carry that token.
 """
 
+from __future__ import annotations
+
 import asyncio
 import functools
 import hashlib
@@ -18,6 +20,7 @@ import secrets
 import struct
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -248,22 +251,83 @@ class _WindowsControl:
         return False
 
 
-async def _start_windows_control(hub, path):
-    token = secrets.token_hex(32)
-    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
-    path = Path(path)
+_WINDOWS_PUBLISH_LOCK = threading.Lock()
+
+
+def _unlink_if_token(path: Path, token: str) -> None:
+    """Remove `path` only if it still holds the endpoint for `token`."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(data, dict) and data.get("token") == token:
+        path.unlink(missing_ok=True)
+
+
+def _write_windows_endpoint(
+    path: Path,
+    port: int,
+    token: str,
+    state: list[str] | None = None,
+    state_lock: threading.Lock | None = None,
+) -> None:
+    """Atomically write the Windows control endpoint JSON without blocking callers."""
     tmp = None
     try:
         fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
         tmp = Path(name)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
-        os.replace(tmp, path)
+            fh.write(json.dumps({"port": port, "token": token}))
+        # Serialize publish + abort cleanup across writers so a cancelled writer
+        # finishing os.replace can never overwrite or unlink a newer listener's file.
+        with _WINDOWS_PUBLISH_LOCK:
+            if state is not None and state_lock is not None:
+                with state_lock:
+                    if state[0] == "aborted":
+                        tmp.unlink(missing_ok=True)
+                        return
+            os.replace(tmp, path)
+            tmp = None
+            if state is not None and state_lock is not None:
+                with state_lock:
+                    if state[0] == "aborted":
+                        do_unlink = True
+                    else:
+                        state[0] = "published"
+                        do_unlink = False
+                if do_unlink:
+                    _unlink_if_token(path, token)
     except BaseException:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
-        server.close()
-        await server.wait_closed()
+        raise
+
+
+async def _start_windows_control(hub, path):
+    token = secrets.token_hex(32)
+    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
+    path = Path(path)
+    state = ["running"]
+    state_lock = threading.Lock()
+    try:
+        await asyncio.to_thread(
+            _write_windows_endpoint,
+            path,
+            server.sockets[0].getsockname()[1],
+            token,
+            state,
+            state_lock,
+        )
+    except BaseException:
+        with state_lock:
+            was_published = state[0] == "published"
+            state[0] = "aborted"
+        try:
+            if was_published:
+                await asyncio.to_thread(_unlink_if_token, path, token)
+        finally:
+            server.close()
+            await server.wait_closed()
         raise
     return _WindowsControl(server, path)
 
