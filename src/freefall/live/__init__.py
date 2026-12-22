@@ -59,9 +59,16 @@ FALLBACKS: dict[tuple[str, str], tuple[str, ...]] = {
     ("gemini", "gemini-live-1"): ("gemini-live:gemini-4-live",),
     ("interactions", "gemini-live-duplex-1"): ("gemini-live:gemini-live-1", "gemini-live:gemini-4-live"),
 }
+_DEFAULT_MODELS: dict[str, str] = {
+    "gemini": "gemini-live-1",
+    "interactions": "gemini-live-duplex-1",
+}
 
 
 def fallbacks(spec: str | None) -> tuple[str, ...]:
     """Specs to try, in order, after `spec` fails to connect."""
     vendor, model = split_spec(spec or DEFAULT_LIVE)
-    return FALLBACKS.get((LIVE_VENDORS.get(vendor, ""), model), ())
+    mod = LIVE_VENDORS.get(vendor, "")
+    if mod in _DEFAULT_MODELS:
+        model = (model or _DEFAULT_MODELS[mod]).removeprefix("models/")
+    return FALLBACKS.get((mod, model), ())
