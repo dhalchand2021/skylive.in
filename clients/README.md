@@ -63,6 +63,8 @@ names this flag.
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.
 Portal calls time out (10 s for a call, 120 s for a dialog answer).
+On Wayland, Freefall requests an embedded cursor only when the portal
+reports support for it. Cancelling source selection ends the request.
 After the Wayland portal opens the stream, Freefall waits up to 5 seconds
 for the first usable PipeWire frame. If the portal omits the stream size
 or reports an empty size, Freefall uses the frame dimensions.
