@@ -60,7 +60,8 @@ class OpenAICompatibleProvider:
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
         # Config reasoning_effort, only from create() below: the OpenRouter,
-        # DeepSeek and Vercel subclasses build their own and never send it.
+        # DeepSeek, Vercel and Chinese vendor subclasses build their own and
+        # never send it.
         self.reasoning_effort = reasoning_effort.strip()
         self.model = model
         self.name = f"{self.vendor}:{model}"

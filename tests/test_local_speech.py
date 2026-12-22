@@ -261,3 +261,29 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+def test_qwen3_asr_uses_the_sherpa_recognizer(monkeypatch):
+    import sys
+    from unittest.mock import MagicMock
+
+    numpy = MagicMock()
+    wave = numpy.frombuffer.return_value.astype.return_value.__truediv__.return_value
+    wave.__len__.return_value = 3200
+    sherpa = MagicMock()
+    stream = sherpa.OfflineRecognizer.from_qwen3_asr.return_value.create_stream.return_value
+    stream.result.text = " 你好 "
+    monkeypatch.setitem(sys.modules, "numpy", numpy)
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", sherpa)
+    monkeypatch.setattr(local_speech, "_model", None)
+    monkeypatch.setattr(local_speech, "problem", lambda _: None)
+
+    stt = make_stt("qwen3-asr:0.6b", Config())
+    assert asyncio.run(stt.transcribe(bytes(6400), local_speech.RATE)) == "你好"
+    kwargs = sherpa.OfflineRecognizer.from_qwen3_asr.call_args.kwargs
+    assert kwargs["conv_frontend"].endswith("conv_frontend.onnx")
+    assert kwargs["encoder"].endswith("encoder.int8.onnx")
+    assert kwargs["decoder"].endswith("decoder.int8.onnx")
+    assert kwargs["tokenizer"].endswith("qwen3-asr-0.6b-sherpa-int8")
+    stream.accept_waveform.assert_called_once()
+    sherpa.OfflineRecognizer.from_qwen3_asr.return_value.decode_stream.assert_called_once_with(stream)

@@ -16,9 +16,16 @@ public enum Disclosure {
         case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
         case "deepseek": return "DeepSeek"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
+
+        case "moonshot", "kimi": return "Moonshot AI"
+        case "zhipu", "glm", "zhipu-coding", "glm-coding": return "Zhipu AI"
+        case "doubao", "ark", "volcengine": return "ByteDance"
+        case "minimax", "minimax-plan", "minimax-token": return "MiniMax"
+
         case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text
         case "jev", "typesafe": return "TypeSafe"  // the Jev safety check
+
         default: return nil
         }
     }
@@ -38,6 +45,8 @@ public enum Disclosure {
         case "deepseek": return "DeepSeek"
         case "moonshotai": return "Moonshot AI"
         case "z-ai": return "Zhipu AI"
+        case "bytedance", "doubao": return "ByteDance"
+        case "minimax", "minimaxi": return "MiniMax"
         case "amazon": return "Amazon"
         case "microsoft": return "Microsoft"
         case "cohere": return "Cohere"

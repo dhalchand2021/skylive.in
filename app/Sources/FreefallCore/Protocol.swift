@@ -167,6 +167,8 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
               note: "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words."),
         .init(id: "whisper:turbo", name: "Whisper Turbo", size: "1.1 GB",
               note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
+        .init(id: "qwen3-asr:0.6b", name: "Qwen3-ASR 0.6B", size: "990 MB",
+              note: "Best for Chinese: Mandarin, Cantonese and Chinese dialects; 30 languages. Accurate and quick on Apple silicon."),
     ]
 
     /// The saved choice, or nil (cloud) when it names no model here.

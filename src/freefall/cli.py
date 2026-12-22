@@ -25,6 +25,13 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
+    "dashscope": "qwen:qwen3.7-flash",
+    "moonshot": "moonshot:kimi-k2.6",
+    "zhipu": "zhipu:glm-4.6v-flashx",
+    "zhipu-coding": "zhipu-coding:glm-5.3-flash",
+    "doubao": "doubao:doubao-seed-2-1-pro-260915",
+    "minimax": "minimax:MiniMax-M3.1-Flash",
+    "minimax-plan": "minimax-plan:MiniMax-M3.1-Flash",
 }
 
 
@@ -132,6 +139,7 @@ def _key_vendor(spec: str) -> str | None:
         "parakeet",
         "canary",
         "whisper",
+        "qwen3-asr",
     }:
         return None
     if vendor == "structured":
@@ -153,6 +161,19 @@ def _key_vendor(spec: str) -> str | None:
         "realtime": "openai",
         "qwen": "dashscope",
         "qwen-omni": "dashscope",
+        "dashscope": "dashscope",
+        "kimi": "moonshot",
+        "moonshot": "moonshot",
+        "glm": "zhipu",
+        "zhipu": "zhipu",
+        "glm-coding": "zhipu-coding",
+        "zhipu-coding": "zhipu-coding",
+        "ark": "doubao",
+        "volcengine": "doubao",
+        "doubao": "doubao",
+        "minimax": "minimax",
+        "minimax-token": "minimax-plan",
+        "minimax-plan": "minimax-plan",
     }.get(vendor, vendor)
 
 
@@ -383,6 +404,13 @@ KEY_ENV_FOR = {
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "dashscope": "DASHSCOPE_API_KEY",
+    "moonshot": "MOONSHOT_API_KEY",
+    "zhipu": "ZHIPUAI_API_KEY",
+    "zhipu-coding": "ZHIPU_CODING_API_KEY",
+    "doubao": "ARK_API_KEY",
+    "minimax": "MINIMAX_API_KEY",
+    "minimax-plan": "MINIMAX_PLAN_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
 }
 
@@ -396,6 +424,15 @@ APP_PROVIDERS = {
     "anthropic": "anthropic",
     "gemini": "gemini",
     "deepseek": "deepseek",
+    "qwen": "dashscope",
+    "kimi": "moonshot",
+    "zhipu glm": "zhipu",
+    "glm": "zhipu",
+    "zhipu glm coding plan": "zhipu-coding",
+    "glm coding plan": "zhipu-coding",
+    "doubao": "doubao",
+    "minimax": "minimax",
+    "minimax m plan": "minimax-plan",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
     "local": "ollama",
@@ -796,6 +833,13 @@ def cmd_doctor(args) -> int:
         "gemini",
         "openrouter",
         "deepseek",
+        "dashscope",
+        "moonshot",
+        "zhipu",
+        "zhipu-coding",
+        "doubao",
+        "minimax",
+        "minimax-plan",
         "vercel",
         "openai-compatible",
         "typesafe",
@@ -1571,7 +1615,7 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo", "qwen3-asr:0.6b"],
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")

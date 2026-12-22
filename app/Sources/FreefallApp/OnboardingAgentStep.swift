@@ -14,7 +14,10 @@ enum KeyCheckPhase: Equatable {
 extension OnboardingView {
     static let manualProviders: [(value: String, title: String)] = [
         ("OpenAI", "OpenAI"), ("Anthropic", "Anthropic"), ("Gemini", "Gemini"),
-        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Local", "Ollama"),
+        ("OpenRouter", "OpenRouter"), ("DeepSeek", "DeepSeek"), ("Qwen", "Qwen"),
+        ("Kimi", "Kimi"), ("Zhipu GLM", "Zhipu GLM"), ("GLM Coding Plan", "GLM Coding"),
+        ("Doubao", "Doubao"), ("MiniMax", "MiniMax"), ("MiniMax M Plan", "MiniMax M Plan"),
+        ("Local", "Ollama"),
     ]
 
     var chosen: BrainLaunch.Provider { BrainLaunch.provider(named: state.provider) }

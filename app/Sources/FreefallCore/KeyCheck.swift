@@ -57,6 +57,21 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        case "Qwen":
+            return Route(vendor: "qwen", base: "https://dashscope.aliyuncs.com/compatible-mode/v1", path: "/models",
+                         headers: bearer)
+        case "Kimi": return Route(vendor: "moonshot", base: "https://api.moonshot.cn/v1", path: "/models", headers: bearer)
+        case "Zhipu GLM":
+            return Route(vendor: "zhipu", base: "https://open.bigmodel.cn/api/paas/v4", path: "/models", headers: bearer)
+        case "GLM Coding Plan":
+            return Route(vendor: "zhipu-coding", base: "https://open.bigmodel.cn/api/coding/paas/v4", path: "/models",
+                         headers: bearer)
+        case "Doubao":
+            return Route(vendor: "doubao", base: "https://ark.cn-beijing.volces.com/api/v3", path: "/models",
+                         headers: bearer)
+        case "MiniMax": return Route(vendor: "minimax", base: "https://api.minimaxi.com/v1", path: "/models", headers: bearer)
+        case "MiniMax M Plan":
+            return Route(vendor: "minimax-plan", base: "https://api.minimax.cn/v1", path: "/models", headers: bearer)
         default: return nil
         }
     }

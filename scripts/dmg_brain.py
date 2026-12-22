@@ -138,7 +138,7 @@ def _norm(name: str) -> str:
 BRAIN_EXTRAS = ("local-stt",)
 # What each shipped extra must import in the staged brain (smoke): a broken
 # speech engine then fails the build instead of the first on-device request.
-EXTRA_IMPORTS = {"local-stt": ("onnxruntime", "onnx_asr", "numpy")}
+EXTRA_IMPORTS = {"local-stt": ("onnxruntime", "onnx_asr", "numpy", "sherpa_onnx")}
 
 
 _OPS = {

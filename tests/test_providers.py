@@ -158,6 +158,151 @@ def test_deepseek_stream(mock, monkeypatch):
     assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
 
 
+@pytest.mark.parametrize(
+    ("spec", "env", "url", "model", "extra"),
+    [
+        (
+            "qwen:qwen3.7-flash",
+            "DASHSCOPE_API_KEY",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            "qwen3.7-flash",
+            {"enable_thinking": False},
+        ),
+        (
+            "kimi:kimi-k2.6",
+            "MOONSHOT_API_KEY",
+            "https://api.moonshot.cn/v1/chat/completions",
+            "kimi-k2.6",
+            {"thinking": {"type": "disabled"}},
+        ),
+        (
+            "zhipu:glm-4.6v-flashx",
+            "ZHIPUAI_API_KEY",
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+            "glm-4.6v-flashx",
+            {"thinking": {"type": "disabled"}},
+        ),
+        (
+            "doubao:doubao-seed-2-1-pro-260915",
+            "ARK_API_KEY",
+            "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
+            "doubao-seed-2-1-pro-260915",
+            {"thinking": {"type": "disabled"}},
+        ),
+        (
+            "minimax:MiniMax-M3.1-Flash",
+            "MINIMAX_API_KEY",
+            "https://api.minimaxi.com/v1/chat/completions",
+            "MiniMax-M3.1-Flash",
+            {"reasoning_effort": "low", "temperature": 1, "top_p": 0.95},
+        ),
+        (
+            "zhipu-coding:glm-5.3-flash",
+            "ZHIPU_CODING_API_KEY",
+            "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
+            "glm-5.3-flash",
+            {"temperature": 1, "top_p": 0.95, "reasoning_effort": "low"},
+        ),
+        (
+            "minimax-plan:MiniMax-M3.1-Flash",
+            "MINIMAX_PLAN_API_KEY",
+            "https://api.minimax.cn/v1/chat/completions",
+            "MiniMax-M3.1-Flash",
+            {"reasoning_effort": "low", "temperature": 1, "top_p": 0.95},
+        ),
+    ],
+)
+def test_chinese_provider_stream(mock, monkeypatch, spec, env, url, model, extra):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3}},
+            ]
+        )
+    )
+    p = get_provider(spec, cfg_with(monkeypatch, **{env: "k"}))
+    assert collect(p) == ["click 1 2\n"]
+    assert str(seen[0].url) == url
+    assert seen[0].headers["authorization"] == "Bearer k"
+    body = json.loads(seen[0].content)
+    assert body["model"] == model and body["stream"] is True
+    for key, value in extra.items():
+        assert body[key] == value
+    if spec.startswith(("minimax:", "minimax-plan:")):
+        assert "thinking" not in body  # M3.1-Flash requires adaptive thinking
+        assert body["max_tokens"] >= 2048
+    if spec.startswith("zhipu-coding:"):
+        assert "thinking" not in body  # GLM-5.3-Flash only supports thinking enabled
+        assert body["max_tokens"] >= 8192
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (5, 3)
+
+
+def test_minimax_m3_can_turn_thinking_off(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "ok"}}]}]))
+    cfg = cfg_with(monkeypatch, MINIMAX_API_KEY="k")
+    collect(get_provider("minimax:MiniMax-M3", cfg), images=())
+    body = json.loads(seen[0].content)
+    assert body["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in body
+
+
+def test_chinese_provider_aliases_and_models_without_a_thinking_switch(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "ok"}}]}]))
+    cfg = cfg_with(
+        monkeypatch,
+        DASHSCOPE_API_KEY="k",
+        MOONSHOT_API_KEY="k",
+        ZHIPUAI_API_KEY="k",
+        ZHIPU_CODING_API_KEY="k",
+        MINIMAX_PLAN_API_KEY="k",
+    )
+    assert get_provider("dashscope:qwen3-vl-plus", cfg).name == "qwen:qwen3-vl-plus"
+    assert get_provider("kimi:kimi-k3.1-pro", cfg).name == "moonshot:kimi-k3.1-pro"
+    assert get_provider("glm:glm-4v-plus", cfg).name == "zhipu:glm-4v-plus"
+    assert get_provider("glm-coding:glm-5.3-flash", cfg).name == "zhipu-coding:glm-5.3-flash"
+    assert get_provider("minimax-token:MiniMax-M3.1-Flash", cfg).name == "minimax-plan:MiniMax-M3.1-Flash"
+    for spec, base in (
+        ("dashscope:qwen3-vl-plus", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        ("kimi:kimi-k3.1-pro", "https://api.moonshot.cn/v1"),
+        ("glm:glm-4v-plus", "https://open.bigmodel.cn/api/paas/v4"),
+    ):
+        collect(get_provider(spec, cfg), images=())
+        assert str(seen[-1].url) == f"{base}/chat/completions"
+    assert json.loads(seen[0].content)["enable_thinking"] is False
+    assert "thinking" not in json.loads(seen[1].content)  # Kimi K3 always thinks and rejects disabled
+    assert "thinking" not in json.loads(seen[2].content)  # GLM-4V-plus has no thinking switch
+
+
+@pytest.mark.parametrize(
+    ("spec", "env"),
+    [
+        ("qwen:qwen3.7-flash", "DASHSCOPE_API_KEY"),
+        ("kimi:kimi-k2.6", "MOONSHOT_API_KEY"),
+        ("zhipu:glm-4.6v-flashx", "ZHIPUAI_API_KEY"),
+        ("zhipu-coding:glm-5.3-flash", "ZHIPU_CODING_API_KEY"),
+        ("doubao:doubao-seed-2-1-pro-260915", "ARK_API_KEY"),
+        ("minimax:MiniMax-M3.1-Flash", "MINIMAX_API_KEY"),
+        ("minimax-plan:MiniMax-M3.1-Flash", "MINIMAX_PLAN_API_KEY"),
+    ],
+)
+def test_chinese_providers_need_their_key(mock, monkeypatch, spec, env):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv(env, raising=False)
+    for alias in (
+        "KIMI_API_KEY",
+        "ZHIPU_API_KEY",
+        "VOLCENGINE_API_KEY",
+        "ZHIPUAI_CODING_API_KEY",
+        "MINIMAX_SUBSCRIPTION_KEY",
+    ):
+        monkeypatch.delenv(alias, raising=False)
+    with pytest.raises(ProviderError, match=env):
+        collect(get_provider(spec, Config()))
+    assert seen == []
+
+
 def test_deepseek_needs_its_key(mock, monkeypatch):
     seen = mock(lambda r: sse([]))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)

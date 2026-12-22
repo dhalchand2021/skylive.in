@@ -29,6 +29,12 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
     "deepseek": ["DEEPSEEK_API_KEY"],
+    "moonshot": ["MOONSHOT_API_KEY", "KIMI_API_KEY"],
+    "zhipu": ["ZHIPUAI_API_KEY", "ZHIPU_API_KEY"],
+    "zhipu-coding": ["ZHIPU_CODING_API_KEY", "ZHIPUAI_CODING_API_KEY"],
+    "doubao": ["ARK_API_KEY", "VOLCENGINE_API_KEY"],
+    "minimax": ["MINIMAX_API_KEY"],
+    "minimax-plan": ["MINIMAX_PLAN_API_KEY", "MINIMAX_SUBSCRIPTION_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     # Optional Bearer key for authenticated Ollama-compatible gateways (stock
@@ -49,6 +55,14 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com",
+    # Alibaba Cloud Model Studio (Qwen) compatible-mode, mainland China.
+    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "moonshot": "https://api.moonshot.cn/v1",
+    "zhipu": "https://open.bigmodel.cn/api/paas/v4",
+    "zhipu-coding": "https://open.bigmodel.cn/api/coding/paas/v4",
+    "doubao": "https://ark.cn-beijing.volces.com/api/v3",
+    "minimax": "https://api.minimaxi.com/v1",
+    "minimax-plan": "https://api.minimax.cn/v1",
     "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
@@ -282,7 +296,8 @@ class Config:
     # OpenAI-compatible servers (openai-compatible, lmstudio, vllm, and
     # ollama with thinking kept on): sent as `reasoning_effort` when set, e.g.
     # "none" to turn thinking off on a server that thinks by default. "" =
-    # not sent. OpenRouter, DeepSeek and Vercel never send it.
+    # not sent. OpenRouter, DeepSeek, Vercel and the Chinese vendor adapters
+    # never send it.
     reasoning_effort: str = ""
 
     # storage

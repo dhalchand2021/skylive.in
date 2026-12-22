@@ -1,12 +1,13 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
 ONNX Runtime on the CPU through onnx-asr.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
-A model is fetched once with `freefall speech-model install <spec>`, pinned to
-one revision and checked against the hashes below. After that nothing leaves
-the machine to transcribe.
+Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`,
+`qwen3-asr:0.6b`. A model is fetched once with `freefall speech-model install
+<spec>`, pinned to one revision and checked against the hashes below. After
+that nothing leaves the machine to transcribe.
 
-Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy). Freefall.dmg's
+Needs the `local-stt` extra (onnx-asr, onnxruntime, numpy, sherpa-onnx for
+Qwen3-ASR). Freefall.dmg's
 brain ships with it (hashed in scripts/brain-lock.txt) and install.sh adds it
 on Python 3.12 or 3.13. Nothing installs Python packages at runtime: only
 the model files are downloaded, each checked against its SHA-256.
@@ -178,6 +179,48 @@ MODELS = {
         "whisper",
         "quantized",
     ),
+    # Qwen3-ASR 0.6B, exported for sherpa-onnx. Best for Mandarin, Cantonese
+    # and Chinese dialects; audio only. The tokenizer files sit flat in the
+    # model folder (the tokenizer directory passed to sherpa).
+    "qwen3-asr:0.6b": LocalModel(
+        "qwen3-asr-0.6b-sherpa-int8",
+        "csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+        "68818b2313fe77bd06f6a7c5068ff3ef59d02b8a",
+        {
+            "conv_frontend.onnx": (
+                "conv_frontend.onnx",
+                44148281,
+                "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e",
+            ),
+            "encoder.int8.onnx": (
+                "encoder.int8.onnx",
+                182491662,
+                "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9",
+            ),
+            "decoder.int8.onnx": (
+                "decoder.int8.onnx",
+                755914231,
+                "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771",
+            ),
+            "merges.txt": (
+                "tokenizer/merges.txt",
+                1671853,
+                "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+            ),
+            "vocab.json": (
+                "tokenizer/vocab.json",
+                2776833,
+                "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+            ),
+            "tokenizer_config.json": (
+                "tokenizer/tokenizer_config.json",
+                12487,
+                "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+            ),
+        },
+        "sherpa-qwen3-asr",
+        "int8",
+    ),
 }
 DEFAULT = "parakeet:v3"
 
@@ -214,7 +257,8 @@ def runtime_available() -> bool:
     after a package's files, so an interrupted install does not count."""
     try:
         return all(
-            importlib.metadata.distribution(d).read_text("INSTALLER") for d in ("onnx-asr", "onnxruntime", "numpy")
+            importlib.metadata.distribution(d).read_text("INSTALLER")
+            for d in ("onnx-asr", "onnxruntime", "numpy", "sherpa-onnx", "sherpa-onnx-core")
         )
     except importlib.metadata.PackageNotFoundError:
         return False
@@ -363,15 +407,31 @@ def language(supported: tuple[str, ...]) -> str:
 class Model:
     def __init__(self, spec: str):
         import numpy as np
+
+        m = MODELS[spec]
+        self.np, self.spec = np, spec
+        self.options = {"language": language(m.languages)} if m.languages else {}
+        self.asr = None
+        self.qwen = None
+        if m.kind == "sherpa-qwen3-asr":
+            import sherpa_onnx
+
+            folder = model_dir(spec)
+            self.qwen = sherpa_onnx.OfflineRecognizer.from_qwen3_asr(
+                conv_frontend=str(folder / "conv_frontend.onnx"),
+                encoder=str(folder / "encoder.int8.onnx"),
+                decoder=str(folder / "decoder.int8.onnx"),
+                tokenizer=str(folder),
+                num_threads=min(THREADS, os.cpu_count() or 1),
+                provider="cpu",
+            )
+            return
         import onnx_asr
         import onnxruntime as ort
 
-        m = MODELS[spec]
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = min(THREADS, os.cpu_count() or 1)
         opts.log_severity_level = 3
-        self.np, self.spec = np, spec
-        self.options = {"language": language(m.languages)} if m.languages else {}
         self.asr = onnx_asr.load_model(
             m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
         )
@@ -384,6 +444,11 @@ class Model:
             wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
         if len(wave) < RATE // 10:
             return ""
+        if self.qwen is not None:
+            stream = self.qwen.create_stream()
+            stream.accept_waveform(RATE, wave)
+            self.qwen.decode_stream(stream)
+            return str(stream.result.text).strip()
         # The loaded model is shared. Override its default only for this utterance.
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()

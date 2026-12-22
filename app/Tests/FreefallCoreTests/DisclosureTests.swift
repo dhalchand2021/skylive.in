@@ -84,6 +84,11 @@ import Testing
             == ["OpenRouter", "Google", "OpenAI"])
         #expect(Disclosure.recipients(provider: "Anthropic", liveProvider: nil, openAIKey: false) == ["Anthropic"])
         #expect(Disclosure.recipients(provider: "DeepSeek", model: "deepseek-flash", liveProvider: nil, openAIKey: false) == ["DeepSeek"])
+        #expect(Disclosure.recipients(provider: "Qwen", model: "qwen3.7-flash", liveProvider: nil, openAIKey: false) == ["Alibaba Cloud"])
+        #expect(Disclosure.recipients(provider: "Kimi", model: "kimi-k2.6", liveProvider: nil, openAIKey: false) == ["Moonshot AI"])
+        #expect(Disclosure.recipients(provider: "Zhipu GLM", model: "glm-4.6v", liveProvider: nil, openAIKey: false) == ["Zhipu AI"])
+        #expect(Disclosure.recipients(provider: "Doubao", model: "doubao-seed-2-1-pro-260915", liveProvider: nil, openAIKey: false) == ["ByteDance"])
+        #expect(Disclosure.recipients(provider: "MiniMax", model: "MiniMax-M3", liveProvider: nil, openAIKey: false) == ["MiniMax"])
         // Local and Demo models keep frames on the Mac.
         #expect(Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: false).isEmpty)
         #expect(Disclosure.recipients(provider: "Demo", liveProvider: nil, openAIKey: true) == ["OpenAI"])
