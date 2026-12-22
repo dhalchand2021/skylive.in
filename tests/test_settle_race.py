@@ -132,8 +132,13 @@ def test_older_client_without_captured_keeps_the_ack_rule(monkeypatch):
 
 
 def test_shows_after_rules():
-    def f(t, captured=None):
-        return Frame(b"", 1, 1, t, meta={} if captured is None else {"captured": captured})
+    def f(t, captured=None, client_ts=None):
+        meta = {}
+        if captured is not None:
+            meta["captured"] = captured
+        if client_ts is not None:
+            meta["client_ts"] = client_ts
+        return Frame(b"", 1, 1, t, meta=meta)
 
     ack_t, at = 10.0, 1.5
     assert shows_after(f(9.9, captured=1.6), ack_t, at)  # beat the ack, captured after the input
@@ -141,6 +146,38 @@ def test_shows_after_rules():
     assert shows_after(f(10.5), ack_t, at) and not shows_after(f(9.9), ack_t, at)  # no `captured`
     assert not shows_after(f(9.9, captured=1.6), ack_t, None)  # no `at`: the ack rule
     assert not shows_after(f(9.9, captured=True), ack_t, at)  # not a time
+    # Public #2082: provably early envelope timestamp rejects before meta arrives;
+    # coarse-clock equality (`client_ts == client_t`) stays allowed.
+    assert not shows_after(f(10.5, client_ts=1.45), ack_t, at)
+    assert shows_after(f(10.5, client_ts=1.5), ack_t, at)
+    assert shows_after(f(10.5, client_ts=1.75), ack_t, at)
+    assert shows_after(f(10.5, captured=float("nan")), ack_t, at)
+
+
+def test_late_metadata_past_meta_grace_never_accepts_pre_input_frame():
+    async def go():
+        ring = FrameRing(4)
+        # Earlier frame established that this client sends split metadata.
+        ring.push(Frame(b"", 1, 1, 9.0, changed=False, meta={"client_ts": 1.0, "meta_received": True}))
+        # Frame with a later envelope (1.75) whose `captured` (1.4) arrives
+        # 150 ms later (past META_GRACE_S = 50 ms) must still be rejected (#2082).
+        late = ring.push(Frame(b"", 1, 1, 10.5, changed=True, meta={"client_ts": 1.75}))
+
+        async def send_late_meta():
+            await asyncio.sleep(0.15)
+            late.meta.update(captured=1.4, meta_received=True)
+            ring.notify()
+
+        task = asyncio.create_task(send_late_meta())
+        assert await ring.wait_change_after(10.0, 0.25, client_t=1.5) is None
+        await task
+
+        # Early envelope (1.45 < 1.5) is rejected even on a ring with no prior meta.
+        ring2 = FrameRing(4)
+        ring2.push(Frame(b"", 1, 1, 10.5, changed=True, meta={"client_ts": 1.45}))
+        assert await ring2.wait_change_after(10.0, 0.12, client_t=1.5) is None
+
+    asyncio.run(go())
 
 
 def test_ring_waits_by_capture_time():
