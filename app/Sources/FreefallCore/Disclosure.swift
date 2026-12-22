@@ -46,9 +46,19 @@ public enum Disclosure {
     }
 
     /// The planner's recipient as people read it: "OpenAI", or for a router
-    /// that passes the request on, "OpenRouter (Google model)".
-    public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
+    /// that passes the request on, "OpenRouter (Google model)". With the
+    /// config.toml choice, the effective planner and gateway are resolved first.
+    public static func plannerName(provider: String, model: String?,
+                                   configPlan: BrainLaunch.ConfigPlan? = nil) -> String? {
+        if let configPlan {
+            switch configPlan {
+            case .ready(let p): return p.recipient
+            case .missing, .invalid: return "the planner in config.toml"
+            }
+        }
+        let p = BrainLaunch.provider(named: provider)
+        if p.fromConfigFile { return "the planner in config.toml" }
+        guard let company = company(vendor: p.vendor) else { return nil }
         guard let model, let routed = modelCompany(model), routed != company else { return company }
         return "\(company) (\(routed) model)"
     }
@@ -107,12 +117,15 @@ public enum Disclosure {
     /// settings say (a key in the shell it was started from).
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, voiceLocal: Bool = false,
+                                  configPlan: BrainLaunch.ConfigPlan? = nil,
                                   decider: String? = nil,
                                   brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil }) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        add(plannerName(provider: provider, model: model, configPlan: configPlan))
+        if configPlan == nil, BrainLaunch.provider(named: provider).vendor == "ollama" {
+            add(localServer(baseURL: localBaseURL))
+        }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -244,7 +257,19 @@ public enum Disclosure {
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
-    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
+    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?,
+                                      configPlan: BrainLaunch.ConfigPlan? = nil) -> String? {
+        if let configPlan {
+            switch configPlan {
+            case .ready(let p):
+                if p.vendor.lowercased() == "ollama" {
+                    return p.isLoopbackGateway ? nil : "the Ollama server at \(p.gatewayHost ?? p.baseURL)"
+                }
+                return p.recipient
+            case .missing, .invalid:
+                return "the planner in config.toml"
+            }
+        }
         if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
         return plannerName(provider: provider, model: model)
     }
@@ -268,10 +293,11 @@ public enum Disclosure {
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false, decider: String? = nil) -> String {
+                                memoryOn: Bool = false, configPlan: BrainLaunch.ConfigPlan? = nil,
+                                decider: String? = nil) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
                                         openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal,
-                                        decider: decider),
+                                        configPlan: configPlan, decider: decider),
                  voiceLocal: voiceLocal, memoryOn: memoryOn)
     }
 

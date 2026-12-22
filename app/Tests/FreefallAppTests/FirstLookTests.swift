@@ -18,7 +18,7 @@ private func firstRunState() -> (AppState, () -> [String]) {
     s.autoStartBrain = true
     s.brainURL = "ws://127.0.0.1:8765/v1/session"
     var specs: [String] = []
-    s.ensureBrain = { [unowned s] _, _ in specs.append(s.brainProviderSpec) }  // never answers: no real brain
+    s.ensureBrain = { [unowned s] _, _ in if let spec = s.brainProviderSpec { specs.append(spec) } }  // never answers: no real brain
     return (s, { specs })
 }
 
