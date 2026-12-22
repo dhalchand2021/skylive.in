@@ -190,7 +190,7 @@ _REMOTE_SCRIPT = (
     rf"|{_INTERP_RUNS}"
 )
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\b(?=[^;&|\r\n]*\s(?:if|of)=)|:\(\)\s*\{|"
     rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I | re.M,
 )
