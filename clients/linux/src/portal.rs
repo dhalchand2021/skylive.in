@@ -144,11 +144,10 @@ pub fn publish_frame<T>(latest: &Mutex<Option<T>>, frame: T, ready: &mpsc::Sende
 
 /// The error for a capture stream PipeWire put in its error state, sent at
 /// once so the client stops instead of waiting out `FIRST_FRAME_TIMEOUT`.
-/// "no more input formats" means the compositor and the client found no
-/// video format in common (public #1495: niri requires a DMA-BUF modifier,
-/// and Freefall can only read linear ones).
+/// "no more input formats" / "no more output formats" means the compositor
+/// and the client found no video format in common (public #1495, #1977).
 pub fn stream_failed(error: &str) -> String {
-    if error.contains("no more input formats") {
+    if error.contains("no more input formats") || error.contains("no more output formats") {
         format!(
             "pipewire: the compositor offers no video format Freefall can read ({error}): it shares \
              only shared-memory or linear DMA-BUF frames in 32-bit RGB, and this compositor or GPU \
@@ -299,22 +298,24 @@ mod tests {
 
     #[test]
     fn a_failed_format_negotiation_stops_at_once_with_a_clear_error() {
-        // public #1495: the link fails with "no more input formats"; the
-        // stream's error state is sent on the ready channel and ends the
-        // wait right away, not after FIRST_FRAME_TIMEOUT.
-        let (tx, rx) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            let _ = tx.send(Err(stream_failed("no more input formats")));
-        });
-        let start = std::time::Instant::now();
-        let err = wait_for_first_frame(&rx, FIRST_FRAME_TIMEOUT).unwrap_err();
-        worker.join().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
-        assert!(!err.contains("timed out"), "{err}");
-        assert!(err.contains("no video format Freefall can read"), "{err}");
-        assert!(err.contains("no more input formats"), "{err}");
-        assert!(err.contains("capture stopped"), "{err}");
+        // public #1495 / #1977: the link fails with "no more input formats" or
+        // "no more output formats"; the stream's error state ends the wait right
+        // away, not after FIRST_FRAME_TIMEOUT.
+        for reason in ["no more input formats", "no more output formats"] {
+            let (tx, rx) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                let _ = tx.send(Err(stream_failed(reason)));
+            });
+            let start = std::time::Instant::now();
+            let err = wait_for_first_frame(&rx, FIRST_FRAME_TIMEOUT).unwrap_err();
+            worker.join().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+            assert!(!err.contains("timed out"), "{err}");
+            assert!(err.contains("no video format Freefall can read"), "{err}");
+            assert!(err.contains(reason), "{err}");
+            assert!(err.contains("capture stopped"), "{err}");
+        }
     }
 
     #[test]
