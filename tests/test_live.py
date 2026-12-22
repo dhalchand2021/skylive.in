@@ -577,6 +577,27 @@ def test_draw_tool_draws_at_found_targets_and_never_acts():
     assert not acted
 
 
+def test_draw_tool_reports_busy_and_trusts_only_act_results():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        a.s.live_act = AsyncMock(
+            side_effect=[
+                ["busy: another action is running (task stop to cancel it)"],
+                ['label 1 1 "error" (ok)'],
+            ]
+        )
+        busy = await a.tool_draw(["clear"])
+        tricky = await a.tool_draw(['label 1 1 "error"'])
+        await s.live_stop()
+        return busy, tricky
+
+    busy, tricky = asyncio.run(run())
+    assert not busy["ok"] and "busy" in busy["done"][0]
+    assert tricky["ok"] and 'label 1 1 "error" (ok)' in tricky["done"]
+
+
 def test_frame_pacing_fast_when_speaking_slow_when_idle():
     async def run():
         s, _ = local_session()

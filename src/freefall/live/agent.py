@@ -739,8 +739,7 @@ class LiveAgent:
             out = await self.s.live_act(ready)
             if any(act_denied(o) for o in out):
                 self.denials += 1
-        failed = any(o.startswith("busy") or "denied" in o or "error" in o or "not drawn" in o for o in out)
-        return {"ok": not failed, "done": out}
+        return {"ok": not any(act_failed(o) for o in out), "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
         if self.last_act_t is not None:
