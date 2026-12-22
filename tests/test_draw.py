@@ -67,6 +67,7 @@ def test_every_shape_parses_to_a_canonical_line():
         "erase 0 0 10 10": ("erase", {"x": 0, "y": 0, "w": 10, "h": 10}),
         'answer "## Steps\\n1. Open\\n2. Click"': ("answer", {"text": "## Steps\n1. Open\n2. Click"}),
         "answer the search is at the top": ("answer", {"text": "the search is at the top"}),
+        "answer see C:\\temp\\new file": ("answer", {"text": "see C:\\temp\\new file"}),
         "ink box 1 1 5 5": ("box", {"x": 1, "y": 1, "w": 5, "h": 5}),
     }
     for line, (verb, args) in cases.items():
