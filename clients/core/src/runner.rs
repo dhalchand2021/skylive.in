@@ -197,6 +197,56 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
     Ok(lines)
 }
 
+/// Exit lines for a finished run (#793): what the first capture did, the
+/// connection-check note, results/says/stop/release, and the session log
+/// (capture refusals included). Pure so the silent-exit regressions are
+/// unit-testable without a transport; `run_with_output` prints these.
+///
+/// `capture_reason` is the log line the first `capture_once` added (the
+/// caller slices it out by log length before/after the call): the exit
+/// log's last line may be unrelated (a confirm, a brain error), and a
+/// refused capture that logged nothing must not read "no frame sent:
+/// no frame sent".
+pub fn exit_lines(
+    sent_frame: bool,
+    capture_reason: Option<&str>,
+    bare_run: bool,
+    log: &[String],
+    results: &[(String, bool, Option<String>)],
+    said: &[String],
+    stopped: bool,
+    released: &[String],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if sent_frame {
+        lines.push("first frame sent".into());
+    } else {
+        match capture_reason {
+            Some(why) => lines.push(format!("no frame sent: {why}")),
+            None => lines.push("no frame sent".into()),
+        }
+    }
+    if bare_run {
+        lines.push("connection check only (no --text): exiting".into());
+    }
+    for (cmd_id, ok, error) in results {
+        lines.push(format!("{cmd_id} ok={ok} {}", error.as_deref().unwrap_or_default()));
+    }
+    for s in said {
+        lines.push(format!("say: {s}"));
+    }
+    if stopped {
+        lines.push("stopped: Esc pressed twice".into());
+    }
+    if !released.is_empty() {
+        lines.push(format!("released: {}", released.join(", ")));
+    }
+    for line in log {
+        lines.push(format!("log: {line}"));
+    }
+    lines
+}
+
 /// [`run_with`] that hands each line to `output` as it comes, so command
 /// results and replies stay visible even when the task fails.
 pub fn run_with_output(
@@ -260,7 +310,12 @@ pub fn run_with_output(
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
     }
+    // What the first capture did (#793): a refused Private-mode frame used
+    // to exit 0 silently. The reason is the line this call added, sliced by
+    // log length — by exit time the log's last line may be unrelated.
+    let log_before = c.log.len();
     let sent = c.capture_once()?;
+    let capture_reason = c.log.get(log_before..).and_then(|lines| lines.last()).cloned();
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
     }
@@ -275,22 +330,22 @@ pub fn run_with_output(
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
-    for r in &c.results {
-        output(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.as_deref().unwrap_or_default()
-        ));
-    }
-    for s in &c.said {
-        output(format!("say: {s}"));
-    }
-    if c.stopped() {
-        output("stopped: Esc pressed twice".into());
-    }
-    if !released.is_empty() {
-        output(format!("released: {}", released.join(", ")));
+    let results: Vec<(String, bool, Option<String>)> = c
+        .results
+        .iter()
+        .map(|r| (r.cmd_id.clone(), r.ok, r.error.clone()))
+        .collect();
+    for line in exit_lines(
+        sent,
+        capture_reason.as_deref(),
+        a.text.is_none(),
+        &c.log,
+        &results,
+        &c.said,
+        c.stopped(),
+        &released,
+    ) {
+        output(line);
     }
     // Windows Background input refusals, one hint per command (public #900).
     for hint in c.refusal_hints() {
@@ -783,5 +838,84 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+}
+
+#[cfg(test)]
+mod exit_line_tests {
+    use super::exit_lines;
+
+    #[test]
+    fn refused_first_capture_is_spoken_with_its_reason() {
+        // #793: Private mode, no target window: capture_once logs
+        // "no frame: NoTargetWindow" and sends nothing. Exit must say so.
+        let lines = exit_lines(
+            false,
+            Some("no frame: NoTargetWindow"),
+            false,
+            &[],
+            &[],
+            &[],
+            false,
+            &[],
+        );
+        assert_eq!(lines[0], "no frame sent: no frame: NoTargetWindow");
+        assert!(!lines.iter().any(|l| l.contains("connection check")), "{lines:?}");
+    }
+
+    #[test]
+    fn refused_capture_without_a_log_line_does_not_double_the_prefix() {
+        // capture_once returned false (already stopped) and logged nothing:
+        // no "no frame sent: no frame sent".
+        let lines = exit_lines(false, None, false, &[], &[], &[], false, &[]);
+        assert_eq!(lines[0], "no frame sent");
+    }
+
+    #[test]
+    fn later_log_lines_do_not_become_the_capture_reason() {
+        // The reason is sliced at capture time; a confirm/error line added
+        // afterwards must not replace it (the old log.last() bug).
+        let lines = exit_lines(
+            false,
+            Some("no frame: NoTargetWindow"),
+            false,
+            &["confirm c9".into(), "brain error: boom".into()],
+            &[],
+            &[],
+            false,
+            &[],
+        );
+        assert_eq!(lines[0], "no frame sent: no frame: NoTargetWindow");
+        assert!(lines.iter().any(|l| l == "log: brain error: boom"), "{lines:?}");
+    }
+
+    #[test]
+    fn bare_run_says_it_was_only_a_connection_check() {
+        let lines = exit_lines(true, None, true, &[], &[], &[], false, &[]);
+        assert_eq!(lines[0], "first frame sent");
+        assert!(lines.iter().any(|l| l.contains("connection check only")), "{lines:?}");
+    }
+
+    #[test]
+    fn sent_frame_with_results_keeps_the_old_lines() {
+        let lines = exit_lines(
+            true,
+            None,
+            false,
+            &[],
+            &[
+                ("c1".into(), true, None),
+                ("c2".into(), false, Some("stale_target".into())),
+            ],
+            &["hello".into()],
+            true,
+            &["shift".into()],
+        );
+        assert_eq!(lines[0], "first frame sent");
+        assert!(lines.iter().any(|l| l == "c1 ok=true "), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "c2 ok=false stale_target"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "say: hello"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "stopped: Esc pressed twice"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "released: shift"), "{lines:?}");
     }
 }
