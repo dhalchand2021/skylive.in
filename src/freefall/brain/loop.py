@@ -42,6 +42,8 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..pricing import planner_cost_usd
+
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
@@ -470,6 +472,8 @@ class Brain:
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
+        self._turn_costs: list[float | None] = []
+
         # Hints that go to the model but stay out of run logs (the user's memory).
         self.private_hints: list[str] = []
         self.timings: list[ActionTiming] = []
@@ -1679,6 +1683,22 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    def _planner_cost(self, pt) -> float | None:
+        cost = planner_cost_usd(
+            self.provider.name,
+            getattr(pt, "input_tokens", None),
+            getattr(pt, "output_tokens", None),
+            base_url=getattr(self.provider, "base_url", ""),
+        )
+        reported = getattr(pt, "reported_cost_usd", None)
+        if reported is not None:
+            cost = reported
+        return cost
+
+    async def allow_planner(self, messages, images) -> bool:
+        """Session clients can ask before a request starts, before any dispatch tasks."""
+        return True
+
     async def _wait_frames(self) -> str | None:
         """While the client holds screen frames, no turn starts: the newest
         frame is from before the hold and may be stale. Once frames flow
@@ -1797,6 +1817,8 @@ class Brain:
             draw_visible=self.cfg.draw_visible,
         )
         messages = [Message("system", prompt), Message("user", context)]
+        if not await self.allow_planner(messages, images):
+            return 0, True
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -1980,8 +2002,11 @@ class Brain:
         ttft = None
         if pt is not None and pt.first_token_at is not None:
             ttft = (pt.first_token_at - pt.request_start) * 1000
+        cost = self._planner_cost(pt)
+        self._turn_costs.append(cost)
         self._log(
             "turn_done",
+            planner_cost_usd=cost,
             turn=turn,
             commands=n_cmds,
             text="".join(text_parts),
@@ -2348,6 +2373,7 @@ class Brain:
         return acting() if not self.cfg.dry_run and not self.cfg.guide else nullcontext()
 
     async def _run(self, task: str) -> RunResult:
+        self._turn_costs.clear()
         self.task = task
         start = self.clock.now()
         if self.tasks.active() is None:
@@ -2428,6 +2454,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
+                    self._turn_costs.append(None)
                     self._log("early_done", turn=turn, p=p)
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
@@ -2578,6 +2605,11 @@ class Brain:
         result.timings = self.timings
         for t in self.timings:
             self._log("timing", **t.to_dict())
+        # An abandoned request may have incurred charges without reporting usage.
+        costs = self._turn_costs
+        total = None
+        if len(costs) == turn and None not in costs:
+            total = round(sum(c for c in costs if c is not None), 9)
         self._log(
             "run_done",
             status=result.status,
@@ -2585,6 +2617,7 @@ class Brain:
             turns=turn,
             commands=result.commands,
             error=result.error,
+            planner_cost_usd=total,
         )
         return result
 
