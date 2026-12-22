@@ -50,7 +50,10 @@ class OpenAIDecisions:
             timeout=httpx.Timeout(30.0, connect=10.0),
         )
         response.raise_for_status()
-        return answers(questions, response.json()["answers"], self.name, start)
+        data = response.json()
+        if not isinstance(data, dict) or "answers" not in data:
+            raise ValueError("decisions response missing answers")
+        return answers(questions, data["answers"], self.name, start)
 
 
 def create(model, config):
