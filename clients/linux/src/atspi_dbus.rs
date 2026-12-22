@@ -107,6 +107,58 @@ impl DbusSource {
     }
 }
 
+/// AT-SPI has no replace-range call. Insert *after* the selection first:
+/// a refused or partial insert must never cost the user the selected text.
+/// Only read the affected span, never rewrite the entire document.
+fn replace_selection(
+    (start, end): (i32, i32),
+    text: &str,
+    qt: bool,
+    count: impl Fn() -> Result<i32, String>,
+    read: impl Fn(i32, i32) -> Result<String, String>,
+    insert: impl Fn(i32, i32) -> Result<bool, String>,
+    delete: impl Fn(i32, i32) -> Result<bool, String>,
+) -> Result<i32, String> {
+    let invalid = "bad_command: cannot verify the text selection";
+    let size = count()?;
+    if start < 0 || start >= end || end > size || end - start > crate::atspi::MAX_TEXT || text.is_empty() {
+        return Err(invalid.into());
+    }
+    // Qt's AT-SPI bridge uses QString units for both offsets and length.
+    // GTK uses character offsets but takes a UTF-8 byte length for InsertText.
+    let units = |s: &str| {
+        let n = if qt {
+            s.encode_utf16().count()
+        } else {
+            s.chars().count()
+        };
+        i32::try_from(n).map_err(|_| invalid)
+    };
+    let old = read(start, end)?;
+    if units(&old)? != end - start {
+        return Err(invalid.into());
+    }
+    let added = units(text)?;
+    let length = if qt {
+        added
+    } else {
+        i32::try_from(text.len()).map_err(|_| invalid)?
+    };
+    let expanded = size.checked_add(added).ok_or(invalid)?;
+    if !insert(end, length)? {
+        return Err("bad_command: the field refused the text".into());
+    }
+    // A toolkit may have already replaced the selection or truncated the
+    // insert. Never delete by stale offsets or retry an uncertain write.
+    if count()? != expanded || read(start, end + added)? != old + text {
+        return Err("bad_command: insertion unverified; stopped before deleting the selection".into());
+    }
+    if !delete(start, end)? || count()? != expanded - (end - start) || read(start, start + added)? != text {
+        return Err("bad_command: could not verify the selection replacement".into());
+    }
+    Ok(start + added)
+}
+
 impl Source for DbusSource {
     fn apps(&mut self) -> Result<Vec<ObjRef>, String> {
         let kids: Vec<(String, OwnedObjectPath)> = self.call(REGISTRY, ROOT, ACCESSIBLE, "GetChildren", &())?;
@@ -197,6 +249,44 @@ impl Source for DbusSource {
     }
 
     fn insert_text(&mut self, o: &ObjRef, text: &str) -> Result<(), String> {
+        let (b, p) = (o.bus.as_str(), o.path.as_str());
+        let info = self.info(o)?;
+        if info.secure() || !info.has("EditableText") {
+            return Err("bad_command: cannot type into this field".into());
+        }
+        let selections: i32 = self.call(b, p, TEXT, "GetNSelections", &())?;
+        if selections == 1 {
+            let range: (i32, i32) = self.call(b, p, TEXT, "GetSelection", &(0i32,))?;
+            // Kate can report one collapsed range after a deletion.
+            if range.0 != range.1 {
+                let toolkit: String = self.prop(b, ROOT, "org.a11y.atspi.Application", "ToolkitName")?;
+                let next = replace_selection(
+                    range,
+                    text,
+                    toolkit.eq_ignore_ascii_case("qt"),
+                    || self.prop(b, p, TEXT, "CharacterCount"),
+                    |a, z| self.call(b, p, TEXT, "GetText", &(a, z)),
+                    |at, len| {
+                        let current: (i32, i32) = self.call(b, p, TEXT, "GetSelection", &(0i32,))?;
+                        if current != range {
+                            return Err("stale_target".into());
+                        }
+                        self.call(b, p, EDITABLE, "InsertText", &(at, text, len))
+                    },
+                    |a, z| self.call(b, p, EDITABLE, "DeleteText", &(a, z)),
+                )?;
+                // A backwards selection can leave the caret at its start.
+                if self.prop::<i32>(b, p, TEXT, "CaretOffset")? != next {
+                    let moved: bool = self.call(b, p, TEXT, "SetCaretOffset", &(next,))?;
+                    if !moved {
+                        return Err("bad_command: text replaced but the caret could not be moved".into());
+                    }
+                }
+                return Ok(());
+            }
+        } else if selections != 0 {
+            return Err("bad_command: expected at most one text selection".into());
+        }
         let caret: i32 = self.prop(&o.bus, &o.path, TEXT, "CaretOffset").unwrap_or(-1);
         let position = if caret >= 0 {
             caret
@@ -209,6 +299,91 @@ impl Source for DbusSource {
             Ok(())
         } else {
             Err("bad_command: the field refused the text".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replace_selection;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn selection_replacement_preserves_surrounding_text_and_returns_the_next_caret() {
+        // 甲[你好]乙 -> 甲[你好]中🙂乙 -> 甲中🙂乙.
+        for (qt, added, length) in [(true, 3, 3), (false, 2, 7)] {
+            let value = RefCell::new("甲你好乙".to_string());
+            let units = |s: &str| {
+                (if qt {
+                    s.encode_utf16().count()
+                } else {
+                    s.chars().count()
+                }) as i32
+            };
+            let byte = |s: &str, offset| s.char_indices().find(|(i, _)| units(&s[..*i]) == offset).unwrap().0;
+            let next = replace_selection(
+                (1, 3),
+                "中🙂",
+                qt,
+                || Ok(units(&value.borrow())),
+                |a, b| {
+                    let s = value.borrow();
+                    Ok(s[byte(&s, a)..byte(&s, b)].to_string())
+                },
+                |at, len| {
+                    assert_eq!((at, len), (3, length));
+                    let mut s = value.borrow_mut();
+                    let i = byte(&s, at);
+                    s.insert_str(i, "中🙂");
+                    Ok(true)
+                },
+                |a, b| {
+                    let mut s = value.borrow_mut();
+                    let range = byte(&s, a)..byte(&s, b);
+                    s.replace_range(range, "");
+                    Ok(true)
+                },
+            );
+            assert_eq!(value.into_inner(), "甲中🙂乙");
+            assert_eq!(next, Ok(1 + added));
+        }
+    }
+
+    #[test]
+    fn invalid_or_oversized_selections_never_touch_text() {
+        for range in [(-1, 2), (2, 1), (0, 501), (999, 1001)] {
+            assert!(
+                replace_selection(
+                    range,
+                    "x",
+                    false,
+                    || Ok(1000),
+                    |_, _| panic!("invalid read"),
+                    |_, _| panic!("invalid insert"),
+                    |_, _| panic!("invalid delete"),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn never_delete_after_a_refusal_truncation_or_concurrent_change() {
+        for (accepted, after) in [(false, "ab"), (true, "abx"), (true, "acxy"), (true, "abzz")] {
+            let value = Cell::new("ab");
+            let result = replace_selection(
+                (0, 2),
+                "xy",
+                false,
+                || Ok(value.get().len() as i32),
+                |_, _| Ok(value.get().into()),
+                |_, _| {
+                    value.set(after);
+                    Ok(accepted)
+                },
+                |_, _| panic!("the original must be preserved"),
+            );
+            assert!(result.is_err());
         }
     }
 }

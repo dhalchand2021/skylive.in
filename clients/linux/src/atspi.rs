@@ -173,7 +173,7 @@ pub trait Source {
     /// with none of them is refused: action 0 could be anything.
     fn do_action(&mut self, obj: &ObjRef, preferred: &[&str]) -> Result<(), String>;
     fn grab_focus(&mut self, obj: &ObjRef) -> Result<(), String>;
-    /// EditableText.InsertText at the caret (the end when there is none).
+    /// Replace one selection, otherwise insert at the caret (the end when there is none).
     fn insert_text(&mut self, obj: &ObjRef, text: &str) -> Result<(), String>;
 }
 

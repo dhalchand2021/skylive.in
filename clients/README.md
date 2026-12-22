@@ -82,6 +82,13 @@ AT-SPI application name; two running instances are refused (use `pid:N`).
 The client sends `platform: "linux"` in session.create (the core derives it
 from the client name).
 
+On Linux, `type #N` replaces a single selection or inserts at the caret
+when nothing is selected. It refuses multiple selections and selections
+longer than 500 characters (UTF-16 units on Qt). AT-SPI needs two edits.
+The client inserts after the selection and checks the result before
+deleting the old text. If verification fails, check the field before
+retrying. Some or all of the new text may be present alongside the old.
+
 What has run where:
 
 - macOS: every pure part (pixels and JPEG, window ownership, paint tracking,
