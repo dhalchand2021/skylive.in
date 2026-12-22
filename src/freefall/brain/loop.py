@@ -2439,11 +2439,11 @@ class Brain:
                 n, stopped = await turn_task
             except Exception as exc:
                 unreadable = self._model_failed and unreadable_reply(exc)
-                if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
+                if unreadable and not reread and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
                     # Public #1060: the model server could not read the
                     # reply (Ollama's Qwen tool-call parser) and nothing of
                     # this turn ran, so planning it once more is safe. Once
-                    # per turn; a second failure ends the run below.
+                    # per turn across both retry paths. A second failure ends the run below.
                     reread = True
                     self.print(f"model reply unreadable ({error_text(exc, limit=200)}); planning this turn once more")
                     self._log("turn_retry", turn=turn, error=error_text(exc, limit=500))
@@ -2454,11 +2454,11 @@ class Brain:
                     turn -= 1  # the same turn again
                     continue
                 wait = blip_delay(exc) if self._model_failed else None
-                if wait is not None and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
+                if wait is not None and not blip_retried and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
                     # A model blip (busy, a 5xx, a timeout, a dropped stream)
                     # before any line of this turn went to the dispatcher:
                     # nothing ran, so planning the turn once more is safe.
-                    # Once per turn; a second failure ends the run below.
+                    # Once per turn across both retry paths. A second failure ends the run below.
                     blip_retried = True
                     self.print(
                         f"model call failed ({error_text(exc, limit=200)}); trying this turn once more in {wait:g} s"
@@ -2476,7 +2476,7 @@ class Brain:
                     continue
                 result.status, result.error = "error", error_text(exc)
                 if self._model_failed and (step := next_step(exc)):
-                    tried = " after one retry" if blip_retried else ""
+                    tried = " after one retry" if blip_retried or reread else ""
                     result.error = f"{step} (the model call failed{tried}: {error_text(exc, limit=200)})"
                 if unreadable and reread:
                     result.error = (

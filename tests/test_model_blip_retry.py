@@ -182,3 +182,31 @@ def test_the_turn_planned_again_still_gets_the_feedback_of_the_turn_before():
     assert said in failed, "turn 2 is told what went wrong in turn 1"
     assert said in retried, "and so is the same turn planned again"
     assert turn_of(provider.calls[1]) == turn_of(provider.calls[2])
+
+
+def test_a_parse_error_sent_as_a_500_still_gets_only_one_retry():
+    msg = "HTTP 500 from localhost: XML syntax error on line 3: unexpected EOF"
+    result, provider, backend, waits = run(
+        ProviderError(msg, status=500),
+        ProviderError(msg, status=500),
+        "click 100 200\n",
+        max_turns=1,
+    )
+    assert len(provider.calls) == 2
+    assert _clicks(backend) == 0
+    assert result.status == "error"
+    assert waits == []
+
+
+def test_a_blip_then_a_parse_error_still_gets_only_one_retry():
+    msg = "HTTP 500 from localhost: XML syntax error on line 3: unexpected EOF"
+    result, provider, backend, waits = run(
+        ProviderError("HTTP 503 from x", status=503),
+        ProviderError(msg, status=500),
+        "click 100 200\n",
+        max_turns=1,
+    )
+    assert len(provider.calls) == 2
+    assert _clicks(backend) == 0
+    assert result.status == "error"
+    assert waits == [1.0]
