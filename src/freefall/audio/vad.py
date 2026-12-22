@@ -133,8 +133,14 @@ class EnergyVAD:
             self._steady_samples = samples
 
     def flush(self) -> list[VADEvent]:
+        pcm = b""
         if self._active and self._buf:
             self._active = False
             pcm, self._buf = bytes(self._buf), bytearray()
-            return [VADEvent("end", pcm, self._t)]
-        return []
+        # The same reset a natural end does, for the closed utterance and for a
+        # candidate that never reached start_ms: the next utterance opens on its
+        # own onset, with clean pre-roll and its own peak for the noise escape.
+        self._voiced_samples = 0
+        self._peak_db = -120.0
+        self._pre = []
+        return [VADEvent("end", pcm, self._t)] if pcm else []
