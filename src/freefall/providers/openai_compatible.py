@@ -106,15 +106,32 @@ class OpenAICompatibleProvider:
                 err = ev["error"]
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
                 raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
-            for choice in ev.get("choices") or []:
-                text = (choice.get("delta") or {}).get("content")
+            choices = ev.get("choices")
+            if choices is None:
+                choices = []
+            if not isinstance(choices, list) or not all(isinstance(c, dict) for c in choices):
+                raise ProviderError(f"{self.vendor} sent invalid stream choices")
+            if len(choices) > 1 and any("index" not in c for c in choices):
+                raise ProviderError(f"{self.vendor} sent ambiguous stream choices")
+            for choice in choices:
+                # The planner consumes one command stream. Never interleave alternatives.
+                if choice.get("index", 0) != 0:
+                    continue
+                if choice.get("finish_reason") == "length":
+                    self.timing.truncated = True
+                delta = choice.get("delta")
+                if delta is None:
+                    continue
+                if not isinstance(delta, dict):
+                    raise ProviderError(f"{self.vendor} sent an invalid stream delta")
+                text = delta.get("content")
+                if text is not None and not isinstance(text, str):
+                    raise ProviderError(f"{self.vendor} sent non-text stream content")
                 if text:
                     self.timing.mark_token()
                     yield text
-                if choice.get("finish_reason") == "length":
-                    self.timing.truncated = True
             usage = ev.get("usage")
-            if usage:
+            if isinstance(usage, dict) and usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
         self.timing.mark_done()

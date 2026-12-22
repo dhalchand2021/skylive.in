@@ -9,12 +9,17 @@ from freefall.providers.openai_compatible import OpenAICompatibleProvider
 
 
 def collect(monkeypatch, body: str) -> list[str]:
+    return collect_with_status(monkeypatch, body)[0]
+
+
+def collect_with_status(monkeypatch, body: str) -> tuple[list[str], bool]:
     async def stream():
         transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
         async with httpx.AsyncClient(transport=transport) as client:
             monkeypatch.setattr(_http, "client", lambda base_url: client)
             provider = OpenAICompatibleProvider("test", None, "https://example.invalid")
-            return [s async for s in provider.stream([Message("user", "hello")])]
+            chunks = [s async for s in provider.stream([Message("user", "hello")])]
+            return chunks, provider.timing.truncated
 
     return asyncio.run(stream())
 
@@ -59,3 +64,46 @@ def test_single_line_events_without_blank_separators(monkeypatch):
 def test_bad_line_does_not_hide_next_complete_object(monkeypatch):
     body = 'data: not-json\ndata: {"choices": [{"delta": {"content": "ok"}}]}\n\n'
     assert collect(monkeypatch, body) == ["ok"]
+
+
+@pytest.mark.parametrize("choices", ['"bad"', '[{"delta":{"content":"partial"}},null]'])
+def test_bad_choices(monkeypatch, choices):
+    with pytest.raises(ProviderError, match="invalid stream choices"):
+        collect(monkeypatch, 'data: {"choices":' + choices + "}")
+
+
+def test_interleaved_alternative(monkeypatch):
+    body = (
+        'data: {"choices":[{"index":1,"delta":{"content":"other"}},{"index":0,"delta":{"content":"a"}}]}\n'
+        'data: {"choices":[{"index":1,"delta":{"content":"ignored"}}]}\n'
+        'data: {"choices":[{"index":0,"delta":{"content":"b"}}]}'
+    )
+    assert collect(monkeypatch, body) == ["a", "b"]
+
+
+@pytest.mark.parametrize("delta", ['"bad"', '{"content":42}', '{"content":["private"]}'])
+def test_bad_delta(monkeypatch, delta):
+    with pytest.raises(ProviderError) as exc:
+        collect(monkeypatch, 'data: {"choices":[{"delta":' + delta + "}]}")
+    assert "private" not in str(exc.value)
+
+
+def test_unusable_accounting_trailer(monkeypatch):
+    body = 'data: {"choices":[{"delta":{"content":"ok"}}]}\ndata: {"usage":"unavailable"}'
+    assert collect(monkeypatch, body) == ["ok"]
+
+
+@pytest.mark.parametrize("suffix", ["", ',"delta":null'])
+def test_primary_length_stop_without_delta(monkeypatch, suffix):
+    body = (
+        'data: {"choices":[{"index":0,"delta":{"content":"text"}}]}\n\n'
+        'data: {"choices":[{"index":0,"finish_reason":"length"' + suffix + "}]}\n\n"
+    )
+    assert collect_with_status(monkeypatch, body) == (["text"], True)
+
+
+def test_ambiguous_unindexed_choices(monkeypatch):
+    body = 'data: {"choices":[{"delta":{"content":"a"}},{"delta":{"content":"b"}}]}'
+    with pytest.raises(ProviderError, match="ambiguous stream choices"):
+        collect(monkeypatch, body)
+    assert collect(monkeypatch, 'data: {"choices":[{"delta":{"content":"a"}}]}') == ["a"]
