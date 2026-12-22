@@ -293,7 +293,10 @@ pub fn run_with_output(
     }
     let outcome = match &a.text {
         None => {
-            output(format!("staying connected for {} s (MCP can drive this session)", a.stay));
+            output(format!(
+                "staying connected for {} s (MCP can drive this session)",
+                a.stay
+            ));
             let start = Instant::now();
             stay_connected(&mut c, Duration::from_secs(a.stay), || start.elapsed())
         }
@@ -427,7 +430,12 @@ fn stay_connected<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
+        // A read can cross the stay budget. Returning here, as wait_for_task
+        // does, keeps the last pump from sending one extra frame.
         let now = elapsed();
+        if now >= budget {
+            return Ok(());
+        }
         if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
             c.capture_once()?;
             last_frame = elapsed();
@@ -843,9 +851,10 @@ mod tests {
             .send_text(encode(ev::COMMANDS, Some("s_1"), 1.0, 2, &cmds))
             .unwrap();
         let budget = Duration::from_secs(3);
-        // elapsed() is read at the top of the loop, for the refresh check,
-        // and to record last_frame: seconds 1 and 2 each refresh once.
-        let mut clock = [0, 1, 1, 1, 2, 2, 3].into_iter().map(Duration::from_secs);
+        // elapsed() is read at the top of the loop, after the pump, and to
+        // record last_frame. The extra 2 is a last pump that starts at 2 s
+        // and finishes at 3 s: that pump must not send another frame.
+        let mut clock = [0, 1, 1, 1, 2, 2, 2, 3].into_iter().map(Duration::from_secs);
         let outcome = stay_connected(&mut c, budget, || clock.next().unwrap_or(budget));
         assert_eq!(outcome, Ok(()));
         // One grab per second of staying, plus the one before it.
@@ -856,7 +865,47 @@ mod tests {
                 replies.push(t);
             }
         }
-        assert!(replies.iter().any(|r| r.contains("computer.command.results") && r.contains("c1")));
+        assert!(
+            replies
+                .iter()
+                .any(|r| r.contains("computer.command.results") && r.contains("c1"))
+        );
+    }
+
+    /// A pump that starts inside the stay budget and finishes at or after it
+    /// must not send another frame. Counts include the initial grab.
+    #[test]
+    fn stay_does_not_capture_after_the_deadline() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        fn grabs(budget_ms: u64, clock_ms: &[u64]) -> u32 {
+            let (transport, mut brain) = mem_pair();
+            let (backends, h) = fakes::backends(Some(FAKE_TARGET));
+            let mut cfg = ClientConfig::new("test");
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: FAKE_TARGET,
+                name: "Fixture".into(),
+            };
+            let mut c = Client::new(cfg, transport, backends);
+            let created = json!({"session": "s_1", "brain": "test"});
+            brain
+                .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+                .unwrap();
+            c.start(Duration::from_secs(1)).unwrap();
+            c.capture_once().unwrap();
+            let budget = Duration::from_millis(budget_ms);
+            let mut clock = clock_ms.iter().copied().map(Duration::from_millis);
+            let outcome = stay_connected(&mut c, budget, || clock.next().unwrap_or(budget));
+            assert_eq!(outcome, Ok(()));
+            *h.grabs.borrow()
+        }
+
+        assert_eq!(grabs(1000, &[900, 1000]), 1);
+        assert_eq!(grabs(1000, &[901, 1001]), 1);
+        assert_eq!(grabs(2000, &[900, 1000, 1000, 2000]), 2);
     }
 
     #[test]
