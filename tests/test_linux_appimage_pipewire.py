@@ -77,6 +77,23 @@ def test_with_libpipewire_the_client_starts(appdir):
     assert "PipeWire" not in done.stderr
 
 
+def test_explicit_mcp_with_piped_input_takes_priority_over_desktop_launch(appdir):
+    # A client launching the AppImage also has no terminal. Both desktop paths use the client marker.
+    env = {
+        "PATH": os.environ["PATH"],
+        "TEST_DIR": str(appdir),
+        "APPIMAGE": str(appdir / "Freefall.AppImage"),
+        "FREEFALL_APP_PYTHON": str(appdir / "usr/bin/freefall-linux"),
+    }
+    requests = '{"jsonrpc":"2.0","id":"一","method":"ping"}\n'.encode("utf-8")
+    requests += b'{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
+    done = subprocess.run([appdir / "AppRun", "mcp"], env=env, input=requests, capture_output=True, timeout=10)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == requests
+    assert (appdir / "mcp.args").read_text(encoding="utf-8").splitlines() == ["-I", "-m", "freefall.cli", "mcp"]
+    assert not (appdir / "client.started").exists() and not (appdir / "brain.started").exists()
+
+
 def test_a_client_built_without_pipewire_is_not_checked(appdir):
     (appdir / "usr/share/freefall/needs-libpipewire").unlink()
     done = run(appdir, "client")
