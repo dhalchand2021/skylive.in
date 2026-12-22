@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -172,3 +173,61 @@ def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
     text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
     problems = problems_of(gate, tmp_path, text)
     assert any("job a has no timeout-minutes" in p for p in problems), problems
+
+
+# ---------------------------------------------------------------- mypy's count
+# `make ci-types` reports mypy's error count without gating on it. A mypy that
+# could not run (exit 2: a broken config, a missing import, a crashed plugin)
+# used to print "0 error(s)", which reads like a clean run that never happened.
+def test_mypy_count_reports_its_errors(capsys):
+    counter = load_script("mypy_count")
+    code = "print('src/a.py:1: error: boom'); print('src/b.py:2: error: bang'); raise SystemExit(1)"
+    assert counter.main(["--", sys.executable, "-c", code]) == 0
+    assert "2 error(s) in src/" in capsys.readouterr().out
+
+
+def test_mypy_that_could_not_run_fails_instead_of_reporting_zero(capsys):
+    counter = load_script("mypy_count")
+    code = "print('mypy: error: Cannot find implementation for module x'); raise SystemExit(2)"
+    assert counter.main(["--", sys.executable, "-c", code]) == 1
+    captured = capsys.readouterr()
+    assert "did not run (exit 2)" in captured.err
+    assert "error(s)" not in captured.out  # no clean-looking count for a run that never happened
+
+
+def test_a_mypy_killed_by_a_signal_fails(capsys, monkeypatch):
+    """A process killed by a signal is reported as a negative status, which the
+    old `> 1` check let through. The status is stubbed: only POSIX can raise a
+    real one, and the check has to hold on every platform."""
+    counter = load_script("mypy_count")
+    killed = subprocess.CompletedProcess(["mypy"], -15, "", "Terminated")
+    monkeypatch.setattr(counter.subprocess, "run", lambda *_args, **_kwargs: killed)
+    assert counter.main(["--", "mypy"]) == 1
+    captured = capsys.readouterr()
+    assert "did not run (exit -15)" in captured.err
+    assert "error(s)" not in captured.out
+
+
+def test_a_missing_mypy_fails(capsys):
+    counter = load_script("mypy_count")
+    assert counter.main(["--", str(ROOT / "no-such-mypy-here")]) == 1
+    assert "did not run" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [[], ["mypy", "--python-executable", "python"]])
+def test_a_command_after_a_double_dash_is_required(capsys, argv):
+    counter = load_script("mypy_count")
+    assert counter.main(argv) == 2
+    assert "mypy_count.py --" in capsys.readouterr().err
+
+
+def test_notes_and_summaries_are_not_counted_as_errors():
+    counter = load_script("mypy_count")
+    assert counter.count_errors("a.py:1: error: x\nnote: see y\nSuccess: no issues found\n") == 1
+
+
+def test_ci_types_counts_through_the_counter():
+    """The recipe must not go back to a pipeline that hides a mypy that could not run."""
+    makefile = (ROOT / "Makefile").read_text()
+    assert "scripts/ci/mypy_count.py -- $(TPY)/mypy" in makefile
+    assert "grep -c ': error:'" not in makefile
