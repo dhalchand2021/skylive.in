@@ -754,15 +754,23 @@ _BREAKS = "".join(re.escape(ch) for ch in sorted(LINE_BREAKS))
 # as --no-confirm, so prefixes still count. A command typed in pieces is
 # checked again on Return (typed_line); history recall and aliases are not
 # seen here, and the acting lock (safety/acting.py) stops a second live run.
+_AGENT_PATH = rf"""(?:['"](?:[^'"\\/{_BREAKS}]*+[\\/])++|(?:[\w.~:%$-]*+[\\/])*+)"""
 _FREEFALL_AGENT = re.compile(
     rf"""(?:\A|(?<=[\s;&|(`'"{_BREAKS}]))
+        (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
+        {_AGENT_PATH}
         (?:
-            (?:[\w.~:%$-]*[\\/])*(?:python[\d.]*|py)(?:\.exe)?['"]?(?:\s+-[\w.]+)*
+            (?:pythonw?[\d.]*|pyw?)(?:\.exe)?['"]?(?:\s+-(?!m\s)[\w.-]++)*+
             \s+-m\s+(?:freefall|freefall)(?:\.cli)?
-          | (?:(?:uvx|pipx\s+run|uv\s+(?:tool\s+)?run)\s+)?
-            (?:['"][^'"{_BREAKS}]*[\\/]|(?:[\w.~:%$-]*[\\/])*)(?:freefall|freefall)(?:-client)?(?:\.exe)?['"]?
-        )
-        \s+(?:run|serve|connect|mcp)\b""",
+            \s+(?:run|serve|connect|mcp)\b
+          | (?:freefall|freefall)
+            (?:
+                (?:-client)?(?:\.(?:exe|cmd|bat))?['"]?\s+(?:run|serve|connect|mcp)\b
+              | -brain(?:\.(?:exe|cmd|bat))?['"]?(?=\s|[;&|`)]|\Z)
+              | -(?:windows(?:\.exe)?|linux)['"]?
+                (?=\s+(?:--fake\s+)?--(?:text|mode|private|brain|yes|confirm(?:ations)?|seconds)\b|\s+connect\b)
+            )
+        )""",
     re.I | re.X,
 )
 _COMMAND_LEAD = frozenset(" \t'\"(`")  # skipped back over before a command start (with any \s)

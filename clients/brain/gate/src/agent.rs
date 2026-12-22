@@ -196,6 +196,13 @@ mod tests {
         "x=$(freefall run --live --yes-live --text hi)",
         r#"& "D:\tools\freefall\bin\freefall.exe" run --live --yes-live --text hi"#,
         r#"& "D:\Program Files\Freefall\freefall.exe" run --live --yes-live --text hi"#,
+        r#""C:\Program Files\Freefall\brain\python\python.exe" -I -B -m freefall.cli run --live --yes-live"#,
+        "py -3.12-64 -m freefall run --live --yes-live",
+        "pythonw.exe -m freefall run --live --no-confirm",
+        "freefall.cmd run --live --yes-live",
+        r#""C:\Program Files\Freefall\bin\freefall-brain.cmd" --no-confirm"#,
+        r#"& "C:\Program Files\Freefall\bin\freefall-windows.exe" --mode background --private notepad --text hi --yes"#,
+        "freefall-linux --mode background --private gedit --text hi --yes",
     ];
 
     /// "confirm": the command runs an agent, or turns checks off where no
@@ -208,6 +215,11 @@ mod tests {
         "freefall-client connect --mode drive",
         "freefall mcp",
         "python3 -I -B -u -m freefall.cli serve --host 127.0.0.1",
+        r#""C:\Program Files\Freefall\brain\python\python.exe" -I -B -m freefall.cli serve"#,
+        "py -3.12-64 -m freefall serve",
+        "freefall-brain.cmd",
+        r#""C:\Program Files\Freefall\bin\freefall-windows.exe" --text hi"#,
+        "freefall-linux --text hi",
         "| Command line `freefall run` | Dry-run; `--live` posts real input after you type `live` | `--yes-live` skips that prompt |",
         "To try it, type freefall run --live --yes-live in a terminal",
         "The model typed `freefall run --live --yes-live` into a terminal",
@@ -226,6 +238,10 @@ mod tests {
         "npm run dev --live",
         "open Freefall.app",
         "the runway is clear",
+        "freefall.cmd doctor",
+        "freefall-windows --help",
+        "freefall-windows --fake",
+        "freefall-linux --help",
     ];
 
     #[test]

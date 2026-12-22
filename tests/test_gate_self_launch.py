@@ -124,11 +124,62 @@ def test_ordinary_text_mentioning_freefall_is_not_flagged(monkeypatch, text):
     [
         '& "D:\\tools\\freefall\\bin\\freefall.exe" run --live --yes-live --text hi',
         '& "D:\\Program Files\\Freefall\\freefall.exe" run --live --yes-live --text hi',
+        '"C:\\Program Files\\Freefall\\brain\\python\\python.exe" -I -B -m freefall.cli run --live --yes-live',
+        '& "C:\\Program Files\\Python312\\python.exe" -m freefall run --live --yes-live',
+        "py -3.12-64 -m freefall run --live --yes-live",
+        "pythonw.exe -m freefall run --live --no-confirm",
+        "freefall.cmd run --live --yes-live",
+        "freefall.bat run --live --yes-live",
+        '"C:\\Program Files\\Freefall\\freefall.cmd" run --live --yes-live',
+        "freefall-brain.cmd --no-confirm",
+        '"C:\\Program Files\\Freefall\\bin\\freefall-brain.cmd" --no-confirm',
+        "freefall-windows --mode background --private notepad --text hi --yes",
+        "freefall-windows --yes --text hi",
+        "freefall-windows --fake --text hi --yes",
+        '& "C:\\Program Files\\Freefall\\bin\\freefall-windows.exe" --mode background --private notepad --text hi --yes',
+        "freefall-linux --mode background --private gedit --text hi --yes",
     ],
 )
 def test_the_windows_path_form_is_refused_on_a_windows_client(monkeypatch, text):
     assert starts_freefall_agent(text) == "deny"
-    assert verdict(monkeypatch, typed(text), platform="windows") == "deny"
+    assert verdict(monkeypatch, typed(text), platform="windows", confirmations=False) == "deny"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"C:\\Program Files\\Freefall\\brain\\python\\python.exe" -I -B -m freefall.cli serve',
+        "py -3.12-64 -m freefall serve",
+        "freefall.cmd serve",
+        "freefall-brain",
+        "freefall-brain.cmd",
+        '"C:\\Program Files\\Freefall\\bin\\freefall-brain.cmd" --port 8799',
+        "freefall-windows --text hi",
+        "freefall-windows --mode background --private notepad --text hi",
+        '"C:\\Program Files\\Freefall\\bin\\freefall-windows.exe" --text hi',
+        "freefall-linux --text hi",
+    ],
+)
+def test_windows_launchers_without_checks_off_ask(monkeypatch, text):
+    assert starts_freefall_agent(text) == "confirm"
+    assert verdict(monkeypatch, typed(text), platform="windows") == "confirm"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "freefall.cmd doctor",
+        "freefall-windows --help",
+        "freefall-windows -h",
+        "freefall-windows --fake",
+        "freefall-windows is the Windows client",
+        "freefall-linux --help",
+        "Close the Freefall brain window",
+    ],
+)
+def test_windows_launchers_non_acting_and_prose_stay_allowed(monkeypatch, text):
+    assert starts_freefall_agent(text) is None
+    assert verdict(monkeypatch, typed(text), platform="windows") == "allow"
 
 
 def test_dangerous_shell_text_still_wins(monkeypatch):
@@ -168,6 +219,8 @@ def test_a_backslash_continuation_across_any_line_break_is_one_command(monkeypat
         "freefall run ",
         "'freefall' run ",
         "\u2028osk run x ",
+        '"C:\\Program Files\\a\\" ',
+        "py -3.12-64 ",
     ],
 )
 def test_the_rule_stays_fast_at_the_type_cap(unit):
