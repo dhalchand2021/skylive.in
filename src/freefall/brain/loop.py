@@ -120,7 +120,7 @@ def moves_focus(cmd: Command) -> bool:
     """A line after which keyboard focus may be somewhere else: the client's
     last focus report no longer counts until a newer one arrives."""
     v, a = cmd.verb, cmd.args
-    if v in ("el_focus", "el_type", "el_press", "click", "double", "drag", "open", "type"):
+    if v in ("el_focus", "el_type", "el_press", "el_select", "click", "double", "drag", "open", "type"):
         return True
     if v in ("hold", "release"):
         # Any key but a lone modifier: arrows, Escape, letters with a held
@@ -224,6 +224,9 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # The client runs `select #N "option"` (capability `select`): the prompt
+    # lists the line. Off for clients without the capability.
+    select: bool = False
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -1795,6 +1798,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            select=self.cfg.select,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(

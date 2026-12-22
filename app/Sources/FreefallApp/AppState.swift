@@ -1192,6 +1192,11 @@ final class AppState: ObservableObject {
     /// that run's generation, so a late callback from an earlier run is ignored.
     private func beginAudioCapture(requiresLive: Bool) {
         audioWarningShowing = false
+        // WebRTC VAD confirmation rides with push to talk only: the brain
+        // uses it to transcribe quiet speech its own energy gate misses.
+        // Live streams continuously, so it has no recording to confirm.
+        mic.voiceActivityEnabled = !requiresLive
+        mic.onSpeech = nil
         audioWatchLock.lock()
         audioGeneration &+= 1
         let gen = audioGeneration
@@ -1213,6 +1218,16 @@ final class AppState: ObservableObject {
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
             self.noteAudio(gen, at: self.audioClock())
+        }
+        if !requiresLive {
+            mic.onSpeech = { [weak self] in
+                guard let self else { return }
+                self.audioWatchLock.lock()
+                let current = self.audioGeneration
+                self.audioWatchLock.unlock()
+                guard current == gen else { return }
+                self.session?.sendAudioVoiced()
+            }
         }
         stopAudioWatch?()
         stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }

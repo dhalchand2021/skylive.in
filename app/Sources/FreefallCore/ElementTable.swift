@@ -9,17 +9,25 @@ public struct ElementSnapshot: Equatable, Sendable {
     /// called. Its value (typed text, a label's text) is not part of it, so
     /// typing into a field does not make the field stale.
     public var name: String
-    /// Frame in Quartz global points: x, y, w, h.
+    /// Frame in Quartz global points: x, y, w, h. Real coordinates: an app
+    /// that reports its content scaled (a Chromium shell with its own UI
+    /// zoom) is corrected when the table is built, so this is where the
+    /// element really is.
     public var frame: [Double]
     public var enabled: Bool
     public var pid: Int32
+    /// The factor that was applied to the app's reported frame (real =
+    /// reported * scale); nil when the app reports real coordinates. Kept
+    /// so the element can be re-read the same way before it is acted on.
+    public var scale: Double?
 
-    public init(role: String, name: String, frame: [Double], enabled: Bool, pid: Int32) {
+    public init(role: String, name: String, frame: [Double], enabled: Bool, pid: Int32, scale: Double? = nil) {
         self.role = role
         self.name = name
         self.frame = frame
         self.enabled = enabled
         self.pid = pid
+        self.scale = scale
     }
 
     public var center: (x: Double, y: Double)? {
@@ -39,6 +47,7 @@ public enum ElementCheck {
         if now.pid != then.pid { return "element in another process" }
         if now.role != then.role { return "role changed" }
         if now.name != then.name { return "label changed" }
+        if now.scale != then.scale { return "the app's zoom changed" }
         guard now.frame.count == 4, then.frame.count == 4 else { return "frame unknown" }
         for i in 0..<4 where abs(now.frame[i] - then.frame[i]) > tolerance { return "frame changed" }
         return nil

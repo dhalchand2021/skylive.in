@@ -50,12 +50,40 @@ public enum AXSearch {
         return (name, found.map(\.1))
     }
 
+    /// One node on the walk: the element, the context it inherits and the
+    /// coordinate space its subtree is reported in.
+    struct WalkEntry {
+        var node: AXNode
+        /// The nearest named ancestor (not a window).
+        var ancestor: String
+        /// The dialog text the node inherits.
+        var dialog: String
+        /// The open container the node sits in.
+        var inherited: String?
+        /// A transient root (menu, popover, sheet) is walked once, from its
+        /// own entry.
+        var isRoot: Bool
+        /// The window this node belongs to: the scale proof compares against it.
+        var window: AXNode?
+        /// The factor that turns the app's reported coordinates into real ones
+        /// (nil: the app reports real coordinates).
+        var scale: Double?
+        /// Depth under the window (the window itself is 0).
+        var depth: Int
+        /// False for transient roots: they are not covered by the window's
+        /// proof and prove their own scale.
+        var inWindow: Bool
+    }
+
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    /// The third value is the coordinate scale that was applied to the
+    /// element's frame (nil: none), so the element can be re-read the same
+    /// way before it is acted on.
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo, Double?)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
-        var out: [(AXNode, AXElementInfo)] = []
+        var out: [(AXNode, AXElementInfo, Double?)] = []
         let windows = root.allWindows
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
@@ -65,23 +93,38 @@ public enum AXSearch {
         // inherits (ElementContext), for the brain's safety gate, and the
         // open container it sits in (`layer`).
         // The last field is true only for an open container's own entry.
-        var stack: [(AXNode, String, String, String?, Bool)] = windows.map { ($0, "", "", nil, false) }
+        var stack: [WalkEntry] = windows.map { w in
+            WalkEntry(node: w, ancestor: "", dialog: "", inherited: nil, isRoot: false,
+                      window: w, scale: nil, depth: 0, inWindow: true)
+        }
         // An open container starts with the dialog text of the dialog it sits
         // in (a popover in a "Delete account?" dialog window), as it would
         // have had walked from its window: the gate reads it.
-        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
+        stack += transient.reversed().map { t in
+            WalkEntry(node: t.node, ancestor: "", dialog: ElementContext.inheritedDialogText(t.node), inherited: t.layer,
+                      isRoot: true, window: nil, scale: nil, depth: 0, inWindow: false)
+        }
         var seen = 0
-        while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
+        while let e = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
+            let n = e.node
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
             // or sheet inside a dialog).
-            if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
+            if !e.isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
             let role = n.role, subrole = n.subrole
             if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
-            let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
+            let layer = ElementContext.layer(role: role, subrole: subrole) ?? e.inherited
             let title = n.title, label = n.label
-            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
+            // The app may report its content scaled (a Chromium shell with its
+            // own UI zoom): prove it once per content root and correct every
+            // frame under it, so the model's coordinates are real.
+            var scale = e.scale
+            if scale == nil, let raw = n.frame, raw.width > 1, raw.height > 1 {
+                scale = provenScale(raw: raw, role: role, node: n, entry: e)
+            }
+            let frame = scale.flatMap { k in n.frame.map { ElementReader.scaled($0, k) } } ?? n.frame
+            if roles.contains(role), let f = frame, f.width > 1, f.height > 1,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
@@ -90,24 +133,68 @@ public enum AXSearch {
                 let help = String((n.string(kAXHelpAttribute) ?? "").prefix(ElementContext.nameLimit))
                 let value = String((n.value ?? "").prefix(120))
                 let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
-                if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
+                if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: e.ancestor) {
                     let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
                     out.append((n, AXElementInfo(role: reportedRole(role: role, subrole: subrole), title: title.nilIfEmpty, label: label.nilIfEmpty, placeholder: placeholder.nilIfEmpty,
                                                  id: id.nilIfEmpty, value: value.nilIfEmpty,
                                                  x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
-                                                 help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
-                                                 dialog: dialog.nilIfEmpty, layer: layer)))
+                                                 help: help.nilIfEmpty, ancestor: unnamed ? e.ancestor.nilIfEmpty : nil,
+                                                 dialog: e.dialog.nilIfEmpty, layer: layer), scale))
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
             if !AXNode.textRoles.contains(role) {
                 let own = title.isEmpty ? label : title
-                let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
-                let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: e.ancestor)
+                let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : e.dialog
+                stack.append(contentsOf: n.children.reversed().map { child in
+                    WalkEntry(node: child, ancestor: childAncestor, dialog: childDialog, inherited: layer, isRoot: false,
+                              window: e.window, scale: scale, depth: e.depth + 1, inWindow: e.inWindow)
+                })
             }
         }
         return (a.localizedName, out)
+    }
+
+    /// The factor that turns the app's reported coordinates into real ones,
+    /// or nil when the app reports real coordinates.
+    ///
+    /// The proof is geometric, never by app name: a content root that lines up
+    /// with its window once scaled (a Chromium shell with its own UI zoom
+    /// reports web content around the screen origin), or a web area that
+    /// fills its native host view.
+    static func provenScale(raw: CGRect, role: String, node: AXNode, entry: WalkEntry) -> Double? {
+        guard entry.inWindow, role != "AXWindow" else { return nil }
+        // Only near the window root can a content root prove its scale; an
+        // embedded web area proves its own at any depth.
+        if entry.depth >= 1, entry.depth <= 4, let w = entry.window?.frame, w.width > 1, w.height > 1 {
+            let k = ContentScale.windowRoot(scaleRect(raw), window: scaleRect(w), depth: entry.depth,
+                                            siblings: { siblingFrames(of: node) })
+            if let k { return k }
+        }
+        if role == "AXWebArea", let host = node.parent?.frame, host.width > 1, host.height > 1 {
+            return ContentScale.embedded(web: scaleRect(raw), host: scaleRect(host))
+        }
+        return nil
+    }
+
+    /// The frames of a node's siblings, for the weak-evidence path of the
+    /// scale proof (a native view in the empty gutter means the candidate is
+    /// only one pane of the window, not a scaled content root).
+    static func siblingFrames(of node: AXNode) -> [ScaleRect] {
+        var out: [ScaleRect] = []
+        for container in [node.parent, node.node(kAXWindowAttribute)] {
+            guard let c = container else { continue }
+            for child in c.children where !CFEqual(child.element, node.element) {
+                if let f = child.frame { out.append(scaleRect(f)) }
+            }
+        }
+        return out
+    }
+
+    /// A frame as the scale proof wants it.
+    static func scaleRect(_ r: CGRect) -> ScaleRect {
+        ScaleRect(x: r.minX, y: r.minY, w: r.width, h: r.height)
     }
 
     /// The app's open menus, popovers, sheets and dialogs, found cheaply

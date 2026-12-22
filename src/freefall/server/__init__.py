@@ -72,6 +72,34 @@ def _valid_nonce(nonce) -> bool:
     return isinstance(nonce, str) and 32 <= len(nonce) <= 128 and nonce.isascii() and nonce.isalnum()
 
 
+# The wire protocol major version this brain speaks. A client's session.create
+# may carry `api`: absent (older clients) means 1. Any other value is answered
+# with an error event and close code 4005 before a session is created.
+PROTOCOL_API = 1
+
+
+def api_mismatch(data) -> tuple[str, str] | None:
+    """(error code, message) when the client speaks another protocol major
+    version, else None. A malformed api raises ValueError."""
+    api = data.get("api")
+    if api is None:
+        return None
+    if type(api) is not int or not 1 <= api <= 1000:
+        raise ValueError("invalid api")
+    if api == PROTOCOL_API:
+        return None
+    if api > PROTOCOL_API:
+        return (
+            "server_outdated",
+            f"this client speaks protocol {api}; this brain speaks {PROTOCOL_API}. "
+            "Update the Freefall app or the brain.",
+        )
+    return (
+        "client_outdated",
+        f"this client speaks protocol {api}; this brain expects {PROTOCOL_API}. Update the Freefall app.",
+    )
+
+
 # Task ids stay numeric and fit a JSON safe integer, but each brain process
 # starts in its own block: a random 35-bit prefix times the block size. A
 # reconnect keeps counting from the same Hub, while an id from before a brain
@@ -143,6 +171,12 @@ class Hub:
                 raise ValueError
             if first["type"] != "session.create":
                 raise ValueError
+            problem = api_mismatch(first["data"])
+            if problem is not None:
+                code, message = problem
+                await s.emit("error", code=code, message=message)
+                await ws.close(4005, code)
+                return
             proof = self.owner_proof(first["data"])  # pops the owner fields before anything sees the data
             if proof is None and self.owner_only:
                 # The app's brain: another local process or user gets no

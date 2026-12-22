@@ -364,10 +364,14 @@ class WireSink(Executor):
         return result
 
 
-# Client refusals the planner can work around. Nothing was posted for any of
-# them, so another turn is safe. A safety denial, a failed post or anything
-# unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# Client refusals the planner can work around. For `select_failed` and the
+# other pre-action refusals nothing was posted, so another turn is safe.
+# `select_uncertain` is different: an option was pressed or a value was set and
+# the readback disagreed; the action may have happened, so the next turn must
+# look before acting and is never told that the line did not run.
+# A safety denial, a failed post or anything unknown still stops the task, and
+# so does every refusal in Drive mode, where the real pointer and keyboard are
+# in play.
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 
@@ -383,7 +387,20 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    "blocked_target": "a dialog, a popover or a menu in the same app covers the target, so the click would "
+    "have hit the overlay instead of the element. Close it, or act on the dialog itself.",
+    "select_ambiguous": "no single option in that control matches the name, or several do. Open it with "
+    "press #N, read the menu items in the next element table and press the one you want.",
+    "select_failed": "select chooses an option in a pop-up button, menu button or combo box only. The "
+    "client refused before choosing anything; open the control with press #N and press the item, or use its "
+    "coordinates.",
+    "select_uncertain": "the client pressed the option or set the value, but the control still reads "
+    "something else. Look at the screen and the next element table before acting: do not select again unless "
+    "it still shows the old value.",
 }
+# Client errors after an action may have happened. Their feedback must not say
+# "did not run" (nor invite a blind retry): the planner has to inspect first.
+UNCERTAIN_ERRORS = {"select_uncertain"}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -400,6 +417,18 @@ def recoverable(error, mode):
     if not isinstance(error, str) or mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
+
+
+def refusal_feedback(cmd, error, hint):
+    """The feedback line for a refusal that still gets a next planner turn.
+
+    An uncertain selection may have acted: saying it "did not run" would invite
+    selecting twice, so its wording is explicitly different.
+    """
+    code = error.split(":")[0].strip()
+    if code in UNCERTAIN_ERRORS:
+        return f"{cmd.raw} may have run ({code}): {hint}"
+    return f"{cmd.raw} did not run ({code}): {hint}"
 
 
 def client_to_session(at, frame):
@@ -565,10 +594,12 @@ class SessionBrain(Brain):
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
-                # The client refused the line and posted nothing: tell the
-                # planner why and let it try another way on the next turn.
+                # The client refused the line (or an uncertain selection may
+                # have acted): tell the planner why and let it try another way
+                # on the next turn. `refusal_feedback` never says "did not run"
+                # for an uncertain action.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                self.feedback.append(refusal_feedback(cmd, error, hint))
             else:
                 self.killswitch.trigger("command failed or denied")
         elif cmd.verb == "note":

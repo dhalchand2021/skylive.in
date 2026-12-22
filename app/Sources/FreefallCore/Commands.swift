@@ -47,6 +47,8 @@ public enum Command: Equatable, Sendable {
     case pressElement(n: Int)
     case typeElement(n: Int, text: String)
     case focusElement(n: Int)
+    /// Choose the named option in a pop-up button, menu button or combo box.
+    case selectElement(n: Int, option: String)
     /// Open (or bring forward) an app, or open a folder, by name. No OS events,
     /// but it acts: refused in Guide.
     case open(target: String)
@@ -64,7 +66,7 @@ public enum Command: Equatable, Sendable {
     /// The element id for element commands.
     public var element: Int? {
         switch self {
-        case .pressElement(let n), .typeElement(let n, _), .focusElement(let n), .pointElement(let n, _): return n
+        case .pressElement(let n), .typeElement(let n, _), .focusElement(let n), .selectElement(let n, _), .pointElement(let n, _): return n
         case .draw(let d): return d.element
         default: return nil
         }
@@ -111,6 +113,7 @@ public enum Command: Equatable, Sendable {
         case .pressElement: return "press"
         case .typeElement: return "type"
         case .focusElement: return "focus"
+        case .selectElement: return "select"
         case .open: return "open"
         case .copyRegion: return "copy"
         case .pointAt, .pointElement: return "point"
@@ -120,7 +123,7 @@ public enum Command: Equatable, Sendable {
     }
 
     /// Commands that change the outside world.
-    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open", "copy"].contains(verb) }
+    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "select", "open", "copy"].contains(verb) }
 
     /// The screenshot point a pointer command acts on (first point for drag).
     public var point: (x: Int, y: Int)? {
@@ -152,9 +155,10 @@ public enum CommandParser {
     static let inkVerbs: Set<String> = DrawParser.verbs
     static let verbs: Set<String> = Set([
         "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-        "wait", "inspect", "say", "done", "task", "note", "focus", "open", "point", "ink", "copy",
+        "wait", "inspect", "say", "done", "task", "note", "focus", "select", "open", "point", "ink", "copy",
     ]).union(inkVerbs)
     public static let maxElementID = 100_000
+    public static let maxSelectChars = 200
     public static let maxOpenChars = 200
     public static let maxLabelChars = 120
     static let verbAliases: [String: String] = [
@@ -258,8 +262,11 @@ public enum CommandParser {
             rest = String(rest[sr.upperBound...]).trimmingCharacters(in: .whitespaces)
         }
 
-        if verb == "focus" || (["press", "click", "type", "point"].contains(verb) && rest.hasPrefix("#")) {
+        if verb == "focus" || (["press", "click", "type", "point", "select"].contains(verb) && rest.hasPrefix("#")) {
             return element(verb: verb, verbRaw: verbRaw, verbWord: verbWord, rest: rest, ok: ok, bad: bad)
+        }
+        if verb == "select" {
+            return verbWord.first?.isUppercase == true ? nil : bad("select needs #N (an element id from the table)")
         }
 
         if verb == "point" {
@@ -425,6 +432,14 @@ extension CommandParser {
             return ok(.pressElement(n: n))
         case "focus":
             return tail.isEmpty ? ok(.focusElement(n: n)) : bad("focus #N takes no options")
+        case "select":
+            if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            let quoted = tail.count >= 2 && (tail.first == "\"" || tail.first == "'") && tail.last == tail.first
+            guard quoted else { return bad("select #N needs a quoted option: select #N \"option\"") }
+            let text = unquote(tail)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return bad("select needs an option") }
+            guard text.count <= maxSelectChars else { return bad("select option longer than \(maxSelectChars) chars") }
+            return ok(.selectElement(n: n, option: text))
         default:
             if tail.hasPrefix(":") { tail = String(tail.dropFirst()).trimmingCharacters(in: .whitespaces) }
             let quoted = tail.count >= 2 && (tail.first == "\"" || tail.first == "'") && tail.last == tail.first

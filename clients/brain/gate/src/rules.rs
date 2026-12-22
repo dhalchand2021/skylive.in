@@ -170,7 +170,15 @@ pub const SAFE_KEYS: &[&str] = &[
 pub const MODIFIER_KEYS: &[&str] = &["cmd", "control", "option", "shift", "fn"];
 pub const CHORD_MODIFIERS: &[&str] = &["cmd", "control", "option"];
 pub const CHECK_VERBS: &[&str] = &[
-    "click", "double", "drag", "type", "press", "el_press", "el_type", "open",
+    "click",
+    "double",
+    "drag",
+    "type",
+    "press",
+    "el_press",
+    "el_type",
+    "el_select",
+    "open",
 ];
 pub const TEXT_VERBS: &[&str] = &["type", "el_type"];
 /// Characters that type as Return: line feed, carriage return, Enter

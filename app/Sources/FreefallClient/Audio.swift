@@ -140,8 +140,18 @@ public protocol MicrophoneStreaming: AnyObject {
     var onChunk: ((Data) -> Void)? { get set }
     var onLevel: ((Double) -> Void)? { get set }
     var deviceID: UInt32? { get set }
+    /// Run WebRTC VAD speech confirmation; see `MicStreamer`.
+    var voiceActivityEnabled: Bool { get set }
+    /// Called once per push-to-talk recording when VAD confirms speech.
+    var onSpeech: (() -> Void)? { get set }
     func start() throws
     func stop()
+}
+
+public extension MicrophoneStreaming {
+    // Test doubles and other streams need no VAD: off and silent by default.
+    var voiceActivityEnabled: Bool { get { false } set {} }
+    var onSpeech: (() -> Void)? { get { nil } set {} }
 }
 
 /// Microphone -> 24 kHz mono PCM16 chunks. Starting it opens the mic (and may
@@ -155,6 +165,22 @@ public final class MicStreamer: MicrophoneStreaming {
     public private(set) var running = false
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
+    /// Gain and limiter preset applied to every microphone buffer before it is
+    /// chunked and sent. `.standard` lifts quiet speech; `.off` leaves the
+    /// samples untouched.
+    public var enhancement: VoiceEnhancement = .standard
+    private var agc = AgcLimiter()
+    /// Run the WebRTC VAD speech confirmation on every recording. Off by
+    /// default: it only publishes `speechConfirmed`/`onSpeech` (it never
+    /// drops audio), so turning it on costs a little CPU for a signal the
+    /// app can use.
+    public var voiceActivityEnabled = false
+    /// True once the VAD confirmed speech in this recording; latched until
+    /// the next `start()`.
+    public private(set) var speechConfirmed = false
+    /// Called once per recording when WebRTC VAD confirms speech.
+    public var onSpeech: (() -> Void)?
+    private var voiceMonitor: VoiceActivityMonitor?
 
     public init() {}
 
@@ -170,6 +196,9 @@ public final class MicStreamer: MicrophoneStreaming {
         }
         let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
         converter = PCMConverter(from: fmt)
+        agc.reset()
+        speechConfirmed = false
+        voiceMonitor = voiceActivityEnabled ? VoiceActivityMonitor() : nil
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
         do {
             try engine.start()
@@ -203,7 +232,19 @@ public final class MicStreamer: MicrophoneStreaming {
     /// Public so tests can feed generated buffers without a microphone.
     public func handle(_ buf: AVAudioPCMBuffer) {
         if converter == nil { converter = PCMConverter(from: buf.format) }
-        guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
+        guard var samples = converter?.convert(buf), !samples.isEmpty else { return }
+        // The voice decision runs on the pre-gain samples (PauliBot's order):
+        // the gain only makes a voice louder, it does not make one.
+        if !speechConfirmed, let monitor = voiceMonitor, monitor.observe(samples) {
+            speechConfirmed = true
+            onSpeech?()
+        }
+        // Quiet speech is lifted before it is chunked: the recognizer hears a
+        // comfortable level, and a noisy room is not boosted when no one is
+        // speaking (the noise floor in AgcLimiter keeps the gain at 1 there).
+        if let config = AgcLimiter.config(for: enhancement) {
+            agc.process(&samples, config: config)
+        }
         onLevel?(AudioLevel.level(samples))
         for c in chunker.push(samples) { onChunk?(c) }
     }

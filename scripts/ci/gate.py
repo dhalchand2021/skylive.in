@@ -191,6 +191,9 @@ MACHINE_PATH = re.compile(
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
 EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")
 SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
+# Vendored license metadata keeps the upstream authors' addresses verbatim for
+# attribution; they are not machine paths or project contact addresses.
+EMAIL_ALLOW_FILES = ("app/Sources/CFVAD/AUTHORS",)
 
 
 def tracked_text_files(skip: tuple[str, ...] = SKIP_DIRS) -> list[Path]:
@@ -213,12 +216,14 @@ def leaks() -> list[str]:
         except UnicodeDecodeError:
             continue  # binary
         rel = p.relative_to(ROOT)
+        check_emails = str(rel) not in EMAIL_ALLOW_FILES
         for i, line in enumerate(text.splitlines(), start=1):
             if MACHINE_PATH.search(line):
                 problems.append(f"{rel}:{i}: machine path: {line.strip()[:160]}")
-            for m in EMAIL.finditer(line):
-                if not EMAIL_OK.search(m.group(0)):
-                    problems.append(f"{rel}:{i}: email: {line.strip()[:160]}")
+            if check_emails:
+                for m in EMAIL.finditer(line):
+                    if not EMAIL_OK.search(m.group(0)):
+                        problems.append(f"{rel}:{i}: email: {line.strip()[:160]}")
     return problems
 
 

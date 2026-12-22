@@ -98,6 +98,7 @@ def test_leak_patterns(gate):
     assert gate.MACHINE_PATH.search(home)
     assert gate.MACHINE_PATH.search("/" + "home/" + "someone")
     assert not gate.MACHINE_PATH.search("/" + "Users/" + "Shared/x")
+    assert not gate.MACHINE_PATH.search(r"C:\Users\runneradmin\new.txt")
     mail = "someone" + "@" + "mail.test"
     assert gate.EMAIL.search(mail) and not gate.EMAIL_OK.search(mail)
     for ok in ("a" + "@" + "example.com", "1+a" + "@" + "users.noreply.github.com"):

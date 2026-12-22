@@ -41,6 +41,10 @@ on one side and not here fails the tests.
 3. `make test-protocol`. A new optional field keeps v1; removing or renaming a
    field, or changing what a field means, needs v2 at a new path.
 
+`session.create.api` is the protocol major version a client speaks (absent:
+1). A mismatch gets an `error` event (`client_outdated` or `server_outdated`)
+and close code 4005 before a session exists.
+
 ## Rules every client keeps
 
 - Dry-run is the default mode: plan every event, post nothing.
@@ -59,6 +63,19 @@ on one side and not here fails the tests.
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
+- A client that advertises the `select` capability runs `select #N "option"`
+  on a pop-up button, menu button or combo box. The match prefers the exact
+  normalized name, compares durations by seconds, then accepts one unique
+  substring; an ambiguous or missing match selects nothing and names the
+  choices. Panels without the capability are never sent the line and are not
+  told about it in the prompt. A refusal before anything is chosen is
+  `select_failed`; a value that does not read back after an option was pressed
+  or set is `select_uncertain` (the action may have happened: look before
+  retrying, never tell the planner it did not run).
+- For push to talk, a client with a WebRTC VAD sends `input.audio.voiced`
+  once it has confirmed speech in the recording arriving. The brain then
+  transcribes it even when its own energy gate found it too quiet; without
+  the event the energy gate still drops silence before any recognizer sees it.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
 ## Saved routines

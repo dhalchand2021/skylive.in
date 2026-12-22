@@ -519,6 +519,13 @@ public final class ClientSession {
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
+    /// WebRTC VAD confirmed speech in the push-to-talk recording now arriving.
+    /// Sent once per recording; lets the brain transcribe quiet speech its
+    /// own energy gate missed.
+    public func sendAudioVoiced() {
+        send(EventType.inputAudioVoiced, InputAudioVoiced(voiced: true))
+    }
+
     /// This push to talk's audio, kept on this Mac only for the on-device
     /// fallback; replaced by the next push to talk. The microphone's thread
     /// appends while the main thread starts, ends and takes it: one lock.
@@ -892,7 +899,9 @@ public final class ClientSession {
     func handle(_ env: Envelope) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
-        guard mayTalk || env.type == EventType.sessionCreated else { return }
+        // An error before session.created still reaches the app: a protocol
+        // mismatch is reported that way and then the socket is closed.
+        guard mayTalk || env.type == EventType.sessionCreated || env.type == EventType.error else { return }
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session

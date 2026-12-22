@@ -148,3 +148,14 @@ def test_the_brain_names_the_element_under_a_pixel_click():
     assert brain._under(parse_line('type "x"')) == ""
     brain.table = None
     assert brain._under(parse_line("click 70 74")) == ""
+
+
+def test_a_risky_select_option_asks_whatever_the_score():
+    table = parse_table(payload(el(1, "AXPopUpButton", "Mode", 10, 10, w=60, h=12)))
+    gate = SafetyGate(None, platform="macos")
+    risky = parse_line('select #1 "Delete all"', elements=table)
+    assert risky.verb == "el_select"
+    why = gate.floor(risky)
+    assert why.startswith("option is") and "Delete all" in why
+    generic = parse_line('select #1 "Done"', elements=table)
+    assert gate.floor(generic) == ""

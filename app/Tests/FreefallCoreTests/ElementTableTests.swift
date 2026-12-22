@@ -16,6 +16,8 @@ import Testing
         // The brain's canonical quoting (Python `quote`) round-trips.
         #expect(cmd(#"type #7 "a \"b\"\n""#) == .typeElement(n: 7, text: "a \"b\"\n"))
         #expect(cmd("focus #1") == .focusElement(n: 1))
+        #expect(cmd(#"select #4 "5 分钟""#) == .selectElement(n: 4, option: "5 分钟"))
+        #expect(cmd(#"select #4 "5 分钟""#)?.verb == "select" && cmd(#"select #4 "5 分钟""#)?.element == 4)
         #expect(cmd("press #12")?.element == 12 && cmd("press return")?.element == nil)
         #expect(cmd("press #2")?.isMutating == true && cmd("focus #2")?.isMutating == true)
         #expect(cmd("press #2")?.point == nil)  // no coordinates: never planned as pointer events
@@ -23,6 +25,10 @@ import Testing
         #expect(rejected("rightclick #2") != nil)
         #expect(rejected("type #1 Jev") != nil)
         #expect(rejected("focus 3") != nil)
+        #expect(rejected("select #4") != nil)
+        #expect(rejected("select #4 五分钟") != nil)
+        #expect(rejected("select #4 \"\"") != nil)
+        #expect(cmd(#"select #4 "x""#)?.isMutating == true)
         #expect(rejected("press #0") != nil)
         #expect(CommandParser.parse("Focus on the field") == nil)  // prose
         #expect(cmd(##"type "#1 hi""##) == .type(text: "#1 hi"))  // plain typing is unchanged
@@ -30,15 +36,16 @@ import Testing
 
     @Test func elementCommandsPlanNoOSEvents() throws {
         var held = HeldState()
-        for c in [Command.pressElement(n: 1), .typeElement(n: 1, text: "x"), .focusElement(n: 1)] {
+        for c in [Command.pressElement(n: 1), .typeElement(n: 1, text: "x"), .focusElement(n: 1), .selectElement(n: 1, option: "x")] {
             #expect(try EventPlanner.plan(c, mapping: nil, held: &held).isEmpty)
         }
     }
 
-    func snap(_ role: String = "AXButton", name: String = "Send", f: [Double] = [10, 20, 60, 24], enabled: Bool = true, pid: Int32 = 42)
+    func snap(_ role: String = "AXButton", name: String = "Send", f: [Double] = [10, 20, 60, 24], enabled: Bool = true,
+              pid: Int32 = 42, scale: Double? = nil)
         -> ElementSnapshot
     {
-        ElementSnapshot(role: role, name: name, frame: f, enabled: enabled, pid: pid)
+        ElementSnapshot(role: role, name: name, frame: f, enabled: enabled, pid: pid, scale: scale)
     }
 
     @Test func staleCheckComparesRoleNameAndFrame() {
@@ -51,6 +58,13 @@ import Testing
         #expect(ElementCheck.changed(then, snap(name: "Delete")) == "label changed")
         #expect(ElementCheck.changed(then, snap(f: [10, 60, 60, 24])) == "frame changed")
         #expect(ElementCheck.changed(then, snap(pid: 7)) == "element in another process")
+    }
+
+    @Test func staleCheckNoticesAChangeOfReportedZoom() {
+        let zoomed = snap(f: [11, 22, 66, 26.4], scale: 1.1)
+        #expect(ElementCheck.changed(zoomed, snap(f: [11, 22, 66, 26.4], scale: 1.1)) == nil)
+        #expect(ElementCheck.changed(zoomed, snap(f: [11, 22, 66, 26.4])) == "the app's zoom changed")
+        #expect(ElementCheck.changed(zoomed, snap(scale: 1.25)) == "the app's zoom changed")
     }
 
     func entry(_ role: String, _ x: Int, _ y: Int, actionable: Bool, enabled: Bool = true, ref: Int) -> ElementEntry<Int> {

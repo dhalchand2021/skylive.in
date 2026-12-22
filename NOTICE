@@ -1,0 +1,52 @@
+Freefall
+Copyright 2026 the Freefall contributors
+
+This product includes software adapted from PauliBot
+(https://github.com/cybopal/PauliBot), Copyright 2026 CyboPal,
+licensed under the Apache License, Version 2.0. A copy of that license is in
+LICENSES/Apache-2.0.txt.
+
+The adapted parts, and what they were taken from:
+
+  app/Sources/FreefallCore/ContentScale.swift
+      The geometry of the UI-zoom proof: an app that zooms its own interface
+      reports Accessibility frames shrunk towards the screen origin, and the
+      content root that proves the factor is found by comparing it with its
+      window.
+
+  app/Sources/FreefallClient/ClickCheck.swift
+      The pre-click occlusion check: whether a dialog, a popover or a menu of
+      the same app covers the element the click would land on.
+
+  app/Sources/FreefallClient/TextInjection.swift
+      The paste-then-restore strategy for text that applications drop when it
+      arrives as synthetic Unicode events, and the guard that puts the user's
+      own clipboard back afterwards.
+
+  app/Sources/FreefallClient/AudioEnhancement.swift
+      The automatic gain control and peak limiter presets for microphone
+      audio, adapted from PauliBot's VoiceAudio.swift.
+
+  app/Sources/FreefallCore/OptionMatch.swift
+      Matching the option a model names against the choices a pop-up button,
+      menu button or combo box lists, including Chinese numerals and durations.
+
+  app/Sources/FreefallClient/VoiceActivity.swift
+      The majority-of-ten-frames speech confirmation guard, adapted from
+      PauliBot's VoiceAudio.swift (NoSpeechGuard).
+
+The adapted files say so in their headers.
+
+--------------------------------------------------------------------------------
+WebRTC Voice Activity Detection (libfvad)
+--------------------------------------------------------------------------------
+
+app/Sources/CFVAD/ vendors the WebRTC Voice Activity Detection core from
+libfvad (https://github.com/dpirch/libfvad), the WebRTC VAD standalone port by
+Daniel Pirch. Copyright (c) the WebRTC project authors and Daniel Pirch.
+Licensed under the BSD 3-Clause license; see app/Sources/CFVAD/LICENSE,
+app/Sources/CFVAD/AUTHORS and app/Sources/CFVAD/PATENTS. The C sources are
+unmodified; app/Sources/FreefallClient/VoiceActivity.swift is Freefall's
+Swift wrapper.
+
+Everything else in this repository is under the MIT license in LICENSE.

@@ -49,10 +49,18 @@ let package = Package(
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
         .target(name: "FreefallCore", swiftSettings: v5),
+        // WebRTC Voice Activity Detection (libfvad, BSD-3-Clause): traced C
+        // sources, see Sources/CFVAD/README-vendored.md.
+        .target(
+            name: "CFVAD",
+            exclude: ["LICENSE", "AUTHORS", "PATENTS", "README-vendored.md"],
+            publicHeadersPath: "include",
+            cSettings: [.headerSearchPath("src"), .headerSearchPath("src/vad"), .headerSearchPath("src/signal_processing")]
+        ),
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "FreefallClient",
-            dependencies: ["FreefallCore"],
+            dependencies: ["FreefallCore", "CFVAD"],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),

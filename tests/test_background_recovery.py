@@ -20,7 +20,14 @@ import pytest
 from freefall.brain.prompt import BACKGROUND_HINT, system_prompt
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
+from freefall.server.dispatch import (
+    CLIPBOARD_NOTICE,
+    MAX_RECOVERIES,
+    RECOVERY_HINTS,
+    UNCERTAIN_ERRORS,
+    recoverable,
+    refusal_feedback,
+)
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
@@ -193,6 +200,67 @@ def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
     assert len(seen) == 1
 
 
+def test_an_uncertain_select_says_may_have_run_and_does_not_suggest_selecting_again(monkeypatch):
+    """A press whose readback differs may have acted.
+
+    The next planner turn must not be told "did not run" (that invites a
+    second selection), but it does get a hint to look at the current value
+    first. Contrast with `select_failed` (refused before anything was chosen).
+    """
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [['select #1 "Done"'], ['done "checked"']], seen)
+
+    async def run():
+        async with client("background", platform="macos", target_app="FixtureApp") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(
+                ws,
+                "ax.elements",
+                table="t1",
+                frame_seq=17,
+                frame=[128, 96],
+                elements=[{"n": 1, "role": "AXButton", "title": "Done", "x": 10, "y": 10, "w": 30, "h": 16}],
+            )
+            await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="choose Done")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == 'select #1 "Done"'
+            await refuse(ws, first, "select_uncertain: chose Done but the value reads Cancel")
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == 'done "checked"'
+            await ack(ws, second)
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+
+    asyncio.run(run())
+    feedback = seen[1][1]
+    assert 'select #1 "Done" may have run (select_uncertain)' in feedback
+    assert "did not run" not in feedback
+    assert RECOVERY_HINTS["select_uncertain"] in feedback
+    assert "do not select again" in feedback
+
+
+def test_a_refusal_before_selection_still_says_did_not_run():
+    from freefall.commands import parse_line
+    from freefall.elements import parse_table
+
+    table = parse_table(
+        {
+            "table": "t1",
+            "frame_seq": 17,
+            "frame": [128, 96],
+            "elements": [{"n": 1, "role": "AXButton", "title": "Done", "x": 10, "y": 10, "w": 30, "h": 16}],
+        }
+    )
+    cmd = parse_line('select #1 "Done"', elements=table)
+    failed = refusal_feedback(cmd, "select_failed: the menu did not open", RECOVERY_HINTS["select_failed"])
+    uncertain = refusal_feedback(cmd, "select_uncertain: value mismatch", RECOVERY_HINTS["select_uncertain"])
+    assert "did not run (select_failed)" in failed
+    assert "may have run (select_uncertain)" in uncertain
+    assert "did not run" not in uncertain
+
+
 def test_recoverable_table_and_prompts():
     assert recoverable("no_target_app", "background") == RECOVERY_HINTS["no_target_app"]
     assert recoverable("off_target_app", "background") and recoverable("open_not_found", "dry-run")
@@ -202,6 +270,9 @@ def test_recoverable_table_and_prompts():
         == (RECOVERY_HINTS["background_focus"])
     )
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
+    assert recoverable("select_uncertain: value mismatch", "background") == RECOVERY_HINTS["select_uncertain"]
+    assert recoverable("select_uncertain: value mismatch", "drive") is None
+    assert "select_uncertain" in UNCERTAIN_ERRORS
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None
     for error in ("stale_target", "open_failed", "", None, "deny"):

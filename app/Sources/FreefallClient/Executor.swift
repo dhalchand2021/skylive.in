@@ -207,6 +207,18 @@ public final class Executor {
     public var axTypeSettleTimeout: Double = 0.2
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
 
+    /// When a `type` goes through the pasteboard instead of Unicode events.
+    ///
+    /// Long text is many events, and some apps ignore Unicode events entirely
+    /// (custom-drawn fields, Electron contenteditable). Non-ASCII text is
+    /// pasted too: an input method can swallow synthetic key events, while ⌘V
+    /// delivers the exact text. Short ASCII stays on Unicode events so the
+    /// clipboard is not touched for the common case.
+    public var textInjectionPolicy = TextInjection.Policy(pasteLengthThreshold: 40, nonASCIIUsesPaste: true, enabled: true)
+    /// The clipboard guard a paste goes through; replaceable in tests so they
+    /// never touch the user's own clipboard.
+    public var makeClipboardGuard: () -> ClipboardGuard = { ClipboardGuard(SystemPasteboard()) }
+
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
         self.targetApp = targetApp
@@ -248,6 +260,18 @@ public final class Executor {
 
     // MARK: - Execute
 
+    /// The text of a `type` that goes through the pasteboard, or nil.
+    ///
+    /// Only in drive mode (where the text reaches the app as events) and in
+    /// the dry run that mirrors it: background mode writes through
+    /// Accessibility, which needs no pasteboard.
+    func pasteText(for cmd: Command) -> String? {
+        guard mode == .drive || mode == .dryRun, case .type(let text) = cmd else { return nil }
+        guard textInjectionPolicy.enabled,
+              case .paste(let t) = TextInjection.plan(text: text, policy: textInjectionPolicy) else { return nil }
+        return t
+    }
+
     /// Marks the time this executor acts, so nothing it posts can approve
     /// the confirmation pill.
     var injected = InjectedInput.shared
@@ -282,7 +306,14 @@ public final class Executor {
         var planHeld = held
         let planned: [OSEvent]
         do {
-            planned = try EventPlanner.plan(cmd, mapping: mapping, held: &planHeld)
+            // Long text goes through the pasteboard: some apps ignore Unicode
+            // events, and a long string is many events. The paste is one ⌘V,
+            // so that is what is planned (and what the dry run shows).
+            if pasteText(for: cmd) != nil {
+                planned = try EventPlanner.plan(.press(keys: ["cmd", "v"]), mapping: mapping, held: &planHeld)
+            } else {
+                planned = try EventPlanner.plan(cmd, mapping: mapping, held: &planHeld)
+            }
         } catch {
             return ExecOutcome(ok: false, error: "no_frame_mapping", via: "none")
         }
@@ -348,6 +379,23 @@ public final class Executor {
             }
             let t = clock.now()
             do {
+                if let paste = pasteText(for: cmd) {
+                    // The pasteboard carries the text for as long as the app
+                    // needs it; the user's own contents are back afterwards.
+                    let clipboard = makeClipboardGuard()
+                    var postError: Error?
+                    var postedAt = t
+                    let restored = clipboard.withText(paste) {
+                        do {
+                            try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
+                            postedAt = clock.now()
+                        } catch { postError = error }
+                    }
+                    if let postError { throw postError }
+                    return ExecOutcome(ok: true, via: "hid-events", postedAt: postedAt,
+                                       observed: ["clipboard": restored ? "restored" : "replaced"],
+                                       planned: planned, cursor: cursor)
+                }
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
             } catch is TargetLeftFront {
                 // Keys stop only on the pid path, so what went out went to the pid.
@@ -909,7 +957,9 @@ public final class Executor {
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
         guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
-        let now = ElementReader.snapshot(node)
+        // Re-read in the same coordinate space the table was built in: an app
+        // that reports its content scaled is corrected the same way.
+        let now = ElementReader.snapshot(node, scale: expected.scale)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
@@ -943,7 +993,14 @@ public final class Executor {
                 return fail("no_frame_mapping")
             }
             switch c {
-            case .click: return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)
+            case .click:
+                // A dialog, a popover or a menu of the same app may cover the
+                // target: clicking its centre would hit the overlay, not the
+                // element the model chose.
+                if let covered = coveredBy(at: p, target: node) {
+                    return fail("blocked_target", covered)
+                }
+                return execute(.click(x: shot.x, y: shot.y, button: .left, count: 1), mapping: m)
             default: return execute(c, mapping: m)
             }
         }
@@ -970,9 +1027,62 @@ public final class Executor {
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
             return out
+        case .selectElement(_, let option):
+            return selectOption(option, node: node, center: center)
         default:
             return fail("bad_command: not an element command")
         }
+    }
+
+    // MARK: - Click target checks
+
+    /// What covers the target at the click point, or nil when the click would
+    /// land on the element itself.
+    ///
+    /// A window-level check (another app on top) is not enough: a dialog, a
+    /// popover or a menu of the same app also hides the element, and clicking
+    /// its centre would hit the overlay. The chain at the point is walked up
+    /// and everything the target does not share is judged: a dialog or another
+    /// control blocks the click, plain text or a custom-drawn area does not.
+    func coveredBy(at point: CGPoint, target: AXNode) -> String? {
+        guard let pid = targetPID(at: point) else { return nil }
+        let app = AXNode.application(pid: pid)
+        guard let hit = app.elementOrDeepest(at: point) else { return nil }
+        let shared = [target] + Self.ancestorChain(of: target)
+        var own: [ClickCheck.HitNode] = []
+        var node: AXNode? = hit
+        var depth = 0
+        while let n = node, depth < 40 {
+            depth += 1
+            // The hit is the target itself or something inside it: the click
+            // lands on the element, nothing covers it.
+            if CFEqual(n.element, target.element) { return nil }
+            if !shared.contains(where: { CFEqual($0.element, n.element) }) {
+                own.append(Self.hitNode(n))
+            }
+            node = n.parent
+        }
+        if case .blocked(let why) = ClickCheck.judgeHit(own, hasTarget: true) { return why }
+        return nil
+    }
+
+    /// An element's ancestors, nearest first.
+    static func ancestorChain(of node: AXNode, max: Int = 40) -> [AXNode] {
+        var out: [AXNode] = []
+        var cur = node.parent
+        while let c = cur, out.count < max {
+            out.append(c)
+            cur = c.parent
+        }
+        return out
+    }
+
+    /// An element as the click check wants it.
+    static func hitNode(_ n: AXNode) -> ClickCheck.HitNode {
+        let name = n.title.isEmpty ? (n.label.isEmpty ? nil : n.label) : n.title
+        return ClickCheck.HitNode(role: n.role, subrole: n.subrole.isEmpty ? nil : n.subrole,
+                                  name: name, identifier: n.identifier.isEmpty ? nil : n.identifier,
+                                  isActionable: AXNode.pressRoles.contains(n.role) || n.actions.contains(kAXPressAction))
     }
 
     /// `type #N`: focus the field (or click it), insert the text through AX,

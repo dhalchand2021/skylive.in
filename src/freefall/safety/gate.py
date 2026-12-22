@@ -1693,7 +1693,7 @@ WINDOWS_SAFE_COMBOS = [{"control", key} for key in ("l", "t", "f", "c", "a", "z"
     {"control", "shift", "tab"},
     {"control", "shift", "t"},
 ]
-CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "open"}
+CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type", "el_select", "open"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the
 # question), `type #N "..."` like type (deny rules too). `focus #N` only moves
@@ -2059,7 +2059,12 @@ class SafetyGate:
         names are a risky word (button "Delete selected", an icon button with
         help "Move to Trash", a Submit button); or a button in a dialog whose
         title or text is risky (OK under "Delete Report 12?"), unless the
-        button backs out (Cancel, No)."""
+        button backs out (Cancel, No). For `select #N "option"` a risky
+        option name asks too: the target is an ordinary pop-up button."""
+        if cmd.verb == "el_select":
+            option = cmd.args.get("option")
+            if isinstance(option, str) and risky(option[:80]):
+                return f"option is {option[:80]!r}"
         if under and risky(under):
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):

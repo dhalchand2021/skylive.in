@@ -62,6 +62,7 @@ VERBS = {
     "note",
     "point",
     "focus",
+    "select",
     "open",
     "ink",
     "copy",
@@ -84,7 +85,7 @@ VERB_ALIASES = {
 # Commands that change the outside world (used by safety and timing).
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
-ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
+ELEMENT_VERBS = {"el_press", "el_type", "el_focus", "el_select"}
 MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open", "copy"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Mouse drawing in one turn, enforced by the brain where lines run (not only
@@ -115,6 +116,7 @@ MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
 MAX_ELEMENT_ID = 100_000
+MAX_SELECT_CHARS = 200
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
 
 
@@ -298,7 +300,7 @@ def _label(tail: str) -> str | None:
 
 
 def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str, index: int, elements) -> Parsed | None:
-    """`press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N "label"`."""
+    """`press #N`, `click #N`, `type #N "text"`, `focus #N`, `select #N "option"`, `point #N "label"`."""
 
     def bad(reason: str) -> Rejected:
         return Rejected(raw=raw, reason=reason, index=index)
@@ -324,6 +326,17 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
         if tail:
             return bad("focus #N takes no options")
         kind = "el_focus"
+    elif verb == "select":
+        if tail.startswith(":"):
+            tail = tail[1:].strip()
+        if not (len(tail) >= 2 and tail[0] in "\"'" and tail[-1] == tail[0]):
+            return bad('select #N needs a quoted option: select #N "option"')
+        text = _unquote(tail)
+        if not text.strip():
+            return bad("select needs an option")
+        if len(text) > MAX_SELECT_CHARS:
+            return bad(f"select option longer than {MAX_SELECT_CHARS} chars")
+        kind = "el_select"
     else:
         if tail.startswith(":"):
             tail = tail[1:].strip()
@@ -346,6 +359,9 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     if kind == "el_point":
         args["label"] = label or element_name(el)[:MAX_LABEL_CHARS]
         line = f"point #{n}" + (f" {quote(label)}" if label else "")
+    elif kind == "el_select":
+        args["option"] = text
+        line = f"select #{n} {quote(text)}"
     elif text is None:
         line = f"{'focus' if kind == 'el_focus' else 'press'} #{n}"
     else:
@@ -395,8 +411,10 @@ def parse_line(
             return None if verb_word[0].isupper() else bad("ink needs a shape: box, circle, arrow, line, pen, clear...")
         verb, rest = sub_verb, sub.group(2).strip()
 
-    if verb == "focus" or (verb in {"press", "click", "type", "point"} and rest.startswith("#")):
+    if verb == "focus" or (verb in {"press", "click", "type", "point", "select"} and rest.startswith("#")):
         return _element_line(verb, verb_raw, m.group(1), rest, raw, index, elements)
+    if verb == "select":
+        return None if m.group(1)[0].isupper() else bad("select needs #N (an element id from the table)")
 
     if verb == "point" and re.match(_NUM, rest):
         # Guide mode: show a place (the pointer overlay flies there with a label).

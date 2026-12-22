@@ -11,12 +11,27 @@ public enum ElementReader {
     /// Roles the model acts on directly (listed first).
     static let actionable: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union(["AXCell", "AXRow"])
 
-    public static func snapshot(_ n: AXNode) -> ElementSnapshot? {
+    /// What the client remembers about an element: its role, its name and
+    /// where it is.
+    ///
+    /// `scale`: an app that reports its content scaled (a Chromium shell with
+    /// its own UI zoom) hands out coordinates that are smaller than the
+    /// screen; the factor that turns them back into real points is applied
+    /// here, so the snapshot, the click and the re-read all speak the same
+    /// coordinate space.
+    public static func snapshot(_ n: AXNode, scale: Double? = nil) -> ElementSnapshot? {
         let role = n.role
         guard !role.isEmpty, let f = n.frame else { return nil }  // gone, or not on screen
         let name = [n.title, n.label, n.string("AXPlaceholderValue") ?? "", n.identifier].joined(separator: "\u{1F}")
-        return ElementSnapshot(role: role, name: name, frame: [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)],
-                               enabled: n.enabled, pid: n.pid)
+        let real = scale.map { k in ElementReader.scaled(f, k) } ?? f
+        return ElementSnapshot(role: role, name: name, frame: [Double(real.minX), Double(real.minY), Double(real.width), Double(real.height)],
+                               enabled: n.enabled, pid: n.pid, scale: scale)
+    }
+
+    /// A frame scaled around the screen origin, the way an app that zooms its
+    /// own content reports it: both the position and the size.
+    static func scaled(_ f: CGRect, _ k: Double) -> CGRect {
+        CGRect(x: f.minX * k, y: f.minY * k, width: f.width * k, height: f.height * k)
     }
 
     /// The numbered table for one frame: actionable and enabled first, at most `limit`.
@@ -24,8 +39,8 @@ public enum ElementReader {
         -> (entries: [ElementEntry<AXNode>], truncated: Bool)
     {
         let (_, found) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000)
-        let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
-            guard let snap = snapshot(node) else { return nil }
+        let entries: [ElementEntry<AXNode>] = found.compactMap { node, info, scale in
+            guard let snap = snapshot(node, scale: scale) else { return nil }
             return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
         }
         let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit)

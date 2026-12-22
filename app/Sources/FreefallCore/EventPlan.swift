@@ -179,7 +179,7 @@ public enum EventPlanner {
             return [OSEvent(.sleep, ms: ms)]
         case .inspect, .say, .done, .note, .taskAdd, .taskActivate, .taskDone:
             return []
-        case .pressElement, .typeElement, .focusElement:
+        case .pressElement, .typeElement, .focusElement, .selectElement:
             return []  // acted on through accessibility, not planned as OS events
         case .open:
             return []  // done through NSWorkspace, not OS input events

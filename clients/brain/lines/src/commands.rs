@@ -20,7 +20,7 @@ use crate::links::link_error;
 
 pub const VERBS: &[&str] = &[
     "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait", "inspect", "say", "done",
-    "task", "note", "point", "focus", "open", "ink", "copy",
+    "task", "note", "point", "focus", "select", "open", "ink", "copy",
 ];
 pub const VERB_ALIASES: &[(&str, &str)] = &[
     ("doubleclick", "double"),
@@ -37,7 +37,7 @@ pub const VERB_ALIASES: &[(&str, &str)] = &[
     ("finish", "done"),
     ("write", "type"),
 ];
-pub const ELEMENT_VERBS: &[&str] = &["el_press", "el_type", "el_focus"];
+pub const ELEMENT_VERBS: &[&str] = &["el_press", "el_type", "el_focus", "el_select"];
 pub const POINTER: &[&str] = &["move", "click", "double", "drag", "scroll", "inspect"];
 pub const RECT_VERBS: &[&str] = &["inspect", "highlight", "copy"];
 pub const STRING_VERBS: &[&str] = &["type", "say", "done", "note", "point", "open"];
@@ -48,6 +48,7 @@ pub const MAX_POINT_CHARS: usize = 200;
 pub const MAX_OPEN_CHARS: usize = 200;
 pub const MAX_LABEL_CHARS: usize = 120;
 pub const MAX_ELEMENT_ID: i64 = 100_000;
+pub const MAX_SELECT_CHARS: usize = 200;
 pub const GRID: i64 = 1000;
 pub const NAME_KEYS: &[&str] = &["title", "label", "placeholder", "help", "id"];
 
@@ -380,6 +381,23 @@ fn element_line(
             return bad("focus #N takes no options".into());
         }
         kind = "el_focus";
+    } else if verb == "select" {
+        let mut tail = tail;
+        if let Some(t) = tail.strip_prefix(':') {
+            tail = strip(t);
+        }
+        if !quoted(tail) {
+            return bad("select #N needs a quoted option: select #N \"option\"".into());
+        }
+        let t = unquote(tail);
+        if t.trim().is_empty() {
+            return bad("select needs an option".into());
+        }
+        if len(&t) > MAX_SELECT_CHARS {
+            return bad(format!("select option longer than {MAX_SELECT_CHARS} chars"));
+        }
+        text_arg = Some(t);
+        kind = "el_select";
     } else {
         let mut tail = tail;
         if let Some(t) = tail.strip_prefix(':') {
@@ -423,6 +441,11 @@ fn element_line(
             } else {
                 format!(" {}", quote(&l))
             }
+    } else if kind == "el_select" {
+        let t = text_arg.as_ref().unwrap();
+        let line = format!("select #{n} {}", quote(t));
+        a.insert("option".into(), json!(t));
+        line
     } else if let Some(t) = text_arg {
         let line = format!("type #{n} {}", quote(&t));
         a.insert("text".into(), json!(t));
@@ -499,8 +522,18 @@ pub fn parse_line(
         rest = new_rest;
     }
 
-    if verb == "focus" || (["press", "click", "type", "point"].contains(&verb.as_str()) && rest.starts_with('#')) {
+    if verb == "focus"
+        || (["press", "click", "type", "point", "select"].contains(&verb.as_str()) && rest.starts_with('#'))
+    {
         return element_line(&verb, &verb_raw, &verb_word, &rest, raw, index, elements);
+    }
+
+    if verb == "select" {
+        return if first_upper(&verb_word) {
+            None
+        } else {
+            bad("select needs #N (an element id from the table)".into())
+        };
     }
 
     if verb == "point" && starts_with_num(&rest) {

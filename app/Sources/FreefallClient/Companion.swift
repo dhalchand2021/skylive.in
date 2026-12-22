@@ -11,12 +11,118 @@ public protocol PasteboardWriting: AnyObject {
     func write(_ text: String) -> Bool
 }
 
-public final class SystemPasteboard: PasteboardWriting {
-    public init() {}
+/// The real pasteboard (NSPasteboard.general).
+///
+/// It writes for Copy, and it can save and restore its contents for the paste
+/// path (TextInjection): the user's own clipboard is put back after the text
+/// was pasted.
+public final class SystemPasteboard: PasteboardWriting, PasteboardAccess {
+    private let pasteboard: NSPasteboard
+
+    public init() {
+        self.pasteboard = .general
+    }
+
+    /// A pasteboard of its own; the tests use a named pasteboard so they never
+    /// touch the user's clipboard.
+    public init(_ pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+    }
+
     public func write(_ text: String) -> Bool {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        return pb.setString(text, forType: .string)
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
+    }
+
+    public var string: String? {
+        pasteboard.string(forType: .string)
+    }
+
+    /// Copy every type of every pasteboard item, so a restored clipboard still holds
+    /// the user's content with the types the source app wrote it with (a copied image
+    /// has to stay a PNG, not become an anonymous blob).
+    public func save() -> [Data] {
+        var snapshots: [Data] = []
+        for item in pasteboard.pasteboardItems ?? [] {
+            // Sorted so the snapshot of the same clipboard is stable.
+            for type in item.types.sorted(by: { $0.rawValue < $1.rawValue }) {
+                guard let data = item.data(forType: type) else { continue }
+                snapshots.append(Self.frame(type: type.rawValue, data: data))
+            }
+            // An empty type marks the end of one pasteboard item, so the item
+            // grouping of the original clipboard survives the round trip.
+            snapshots.append(Self.frame(type: "", data: Data()))
+        }
+        return snapshots
+    }
+
+    public func set(_ text: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    public func restore(_ items: [Data]) {
+        pasteboard.clearContents()
+        // Nothing was saved: the clipboard was empty, so it is empty again.
+        guard !items.isEmpty else { return }
+        var objects: [NSPasteboardItem] = []
+        var current = NSPasteboardItem()
+        var currentTypes = 0
+        for snapshot in items {
+            guard let (type, data) = Self.unframe(snapshot) else { continue }
+            if type.isEmpty {
+                if currentTypes > 0 { objects.append(current) }
+                current = NSPasteboardItem()
+                currentTypes = 0
+                continue
+            }
+            current.setData(data, forType: NSPasteboard.PasteboardType(type))
+            currentTypes += 1
+        }
+        if currentTypes > 0 { objects.append(current) }
+        if !objects.isEmpty { pasteboard.writeObjects(objects) }
+    }
+
+    /// One snapshot of a pasteboard type and its data.
+    ///
+    /// The type travels with the data so the restore can write the content back with
+    /// the same pasteboard types; a bare `Data` blob would lose, say, the PNG type of
+    /// a copied image and the restored clipboard would no longer paste as an image.
+    private static func frame(type: String, data: Data) -> Data {
+        let typeBytes = Array(type.utf8)
+        var bytes: [UInt8] = []
+        bytes.append(contentsOf: bigEndian(UInt32(typeBytes.count)))
+        bytes.append(contentsOf: typeBytes)
+        bytes.append(contentsOf: bigEndian(UInt32(data.count)))
+        bytes.append(contentsOf: data)
+        return Data(bytes)
+    }
+
+    private static func unframe(_ snapshot: Data) -> (type: String, data: Data)? {
+        let bytes = [UInt8](snapshot)
+        var cursor = 0
+        guard let typeLength = readUInt32(bytes, &cursor) else { return nil }
+        let typeCount = Int(typeLength)
+        guard typeCount <= bytes.count - cursor else { return nil }
+        let typeBytes = Array(bytes[cursor..<(cursor + typeCount)])
+        cursor += typeCount
+        guard let dataLength = readUInt32(bytes, &cursor) else { return nil }
+        let dataCount = Int(dataLength)
+        guard dataCount <= bytes.count - cursor else { return nil }
+        let dataBytes = Array(bytes[cursor..<(cursor + dataCount)])
+        return (String(decoding: typeBytes, as: UTF8.self), Data(dataBytes))
+    }
+
+    private static func bigEndian(_ value: UInt32) -> [UInt8] {
+        [UInt8((value >> 24) & 0xff), UInt8((value >> 16) & 0xff), UInt8((value >> 8) & 0xff), UInt8(value & 0xff)]
+    }
+
+    private static func readUInt32(_ bytes: [UInt8], _ cursor: inout Int) -> UInt32? {
+        guard bytes.count - cursor >= 4 else { return nil }
+        let value = (UInt32(bytes[cursor]) << 24) | (UInt32(bytes[cursor + 1]) << 16)
+            | (UInt32(bytes[cursor + 2]) << 8) | UInt32(bytes[cursor + 3])
+        cursor += 4
+        return value
     }
 }
 

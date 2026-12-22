@@ -280,6 +280,10 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        # The client's WebRTC VAD confirmed speech in the push-to-talk
+        # recording now arriving (input.audio.voiced). Reset when a new
+        # recording starts and read at input.audio.end.
+        self.client_voiced = False
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -536,6 +540,8 @@ class Session:
             if len(payload) % 2:
                 self.drop_audio()
                 raise ValueError("invalid PCM16")
+            if not self.audio:
+                self.client_voiced = False  # a new push-to-talk recording
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
@@ -606,6 +612,7 @@ class Session:
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
         self.audio.clear()
+        self.client_voiced = False
         if self.early is not None:
             self.early.cancel()
             self.early = None
@@ -648,7 +655,7 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def listen(self, pcm, early=None, transcript: str | None = None, client_voiced: bool = False):
         try:
             failure = None
             text = transcript
@@ -660,7 +667,9 @@ class Session:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
-                text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
+                # The client's WebRTC VAD may confirm quiet speech this energy
+                # gate missed; otherwise the energy gate decides.
+                text = await self.transcribe(pcm) if (client_voiced or heard_speech(pcm, 24000)) else ""
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)
@@ -766,6 +775,7 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.end":
+                voiced = self.client_voiced
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
@@ -789,7 +799,7 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, client_voiced=voiced))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -833,6 +843,11 @@ class Session:
                     if not self.consent and self.mode == "drive":
                         await self.stop()
                         self.mode = "dry-run"
+            case "input.audio.voiced":
+                voiced = d.get("voiced")
+                if not isinstance(voiced, bool):
+                    raise ValueError("invalid voiced flag")
+                self.client_voiced = voiced
             case "computer.command.results":
                 for r in d["results"]:
                     # A result without a command id answers nothing this
@@ -1029,6 +1044,7 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                select="select" in self.capabilities and not self.local,
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
