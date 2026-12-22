@@ -7,8 +7,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_check_msi import pe
 
+REPO = Path(__file__).resolve().parents[1]
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
+# build-msi.ps1 runs this on the client it built, so the fake checkout needs it.
+CHECK_MSI = Path("scripts/ci/check_msi.py")
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")
@@ -17,13 +21,12 @@ SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
 def test_msi_restores_rustflags(tmp_path, original, outcome):
     script = tmp_path / SCRIPT
     script.parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).resolve().parents[1] / SCRIPT, script)
-    checker = script.parents[3] / "scripts/ci/check_msi.py"
-    checker.parent.mkdir(parents=True, exist_ok=True)
-    checker.write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+    shutil.copyfile(REPO / SCRIPT, script)
+    (tmp_path / CHECK_MSI).parent.mkdir(parents=True)
+    shutil.copyfile(REPO / CHECK_MSI, tmp_path / CHECK_MSI)
     client = tmp_path / "clients/target/release/freefall-windows.exe"
     client.parent.mkdir(parents=True)
-    client.write_bytes(b"fixture")
+    client.write_bytes(pe(["KERNEL32.dll"]))  # a client the import check passes
     env = dict(os.environ, CARGO_OUTCOME=outcome)
     if original is None:
         env.pop("RUSTFLAGS", None)
