@@ -132,6 +132,33 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
+# The name fields of an `ax.query` row that the matcher reads as text.
+CANDIDATE_TEXT_KEYS = ("title", "label", "placeholder", "id", "value")
+
+
+def ax_candidates(rows: object) -> list[dict]:
+    """The `ax.query` rows this matcher can score, in the client's order.
+
+    The reply is JSON from the client, so a row's shape is not the protocol's
+    by right: `AXElementInfo` promises a role, a box of four ints and string
+    name fields, and anything else has to be dropped here. Scoring it instead
+    raised inside the task that was resolving the target: a null or missing
+    width is a TypeError in `w <= 0`, a row with no box is a KeyError in
+    `c["x"] + c["w"] // 2`, and a role that is a list is unhashable in the
+    ordinal count. A dropped row is one no tier could have acted on.
+    """
+    out = []
+    for c in rows if isinstance(rows, list) else []:
+        if not isinstance(c, dict) or not isinstance(c.get("role"), str):
+            continue
+        if any(type(c.get(k)) is not int for k in ("x", "y", "w", "h")):
+            continue
+        if any(c.get(k) is not None and not isinstance(c.get(k), str) for k in CANDIDATE_TEXT_KEYS):
+            continue
+        out.append(c)
+    return out
+
+
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
     cw = set(words(candidate_text(c)))
     if not target_words:
@@ -359,6 +386,7 @@ class Resolver:
             cands = await self.ax_query()
             if cands is None:  # client cannot answer AX queries
                 break
+            cands = ax_candidates(cands)
             m = match_ax(target, cands)
             if m:
                 c, s = m
