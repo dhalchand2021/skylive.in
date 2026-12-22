@@ -19,6 +19,12 @@ from typing import Any
 from .clock import SessionClock
 
 
+class RunLogError(ValueError):
+    """The run-log folder cannot be used: a file is in the way, a parent is not
+    a folder, or it cannot be created. Names the path, so `freefall run`
+    reports it instead of ending in a traceback."""
+
+
 class Telemetry:
     def __init__(self, runs_dir: str | Path, clock: SessionClock, session_id: str | None = None, enabled: bool = True):
         self.clock = clock
@@ -28,11 +34,19 @@ class Telemetry:
         self._fh = None
         if enabled:
             d = Path(runs_dir)
+            # A path that exists as a file, or a parent that is one, is a
+            # mistake the user made in the config or on the command line, not
+            # a crash: say which path it was.
+            if d.exists() and not d.is_dir():
+                raise RunLogError(f"the run-log folder {d} is a file, not a folder")
             # Typed text lands here: a new runs dir and every log are owner-only.
             # An existing dir keeps the mode its owner gave it.
-            d.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self.path = d / f"{self.session_id}.jsonl"
-            fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            try:
+                d.mkdir(mode=0o700, parents=True, exist_ok=True)
+                self.path = d / f"{self.session_id}.jsonl"
+                fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            except OSError as exc:
+                raise RunLogError(f"cannot write the run log in {d}: {exc.strerror or exc}") from None
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
 
     def event(self, type_: str, **fields: Any) -> None:

@@ -18,6 +18,7 @@ from typing import TextIO
 
 from . import __version__, app_status
 from .config import Config, ConfigError, load_config, split_spec
+from .telemetry import RunLogError
 
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
@@ -1938,7 +1939,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)
-    except ConfigError as exc:
+    except (ConfigError, RunLogError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
