@@ -192,7 +192,9 @@ def tokens(rest: str) -> list[str] | Bad:
     out: list[str] = []
     i = 0
     while True:
-        i = _SEP.match(rest, i).end()
+        separators = _SEP.match(rest, i)
+        assert separators is not None  # The separator pattern also matches an empty string.
+        i = separators.end()
         if i >= len(rest):
             return out
         m = _TOKEN.match(rest, i)
