@@ -136,6 +136,20 @@ OPEN_COMMAND_LINE = (
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
 )
 
+# The Windows CLI opens apps, folders and links itself (act/launch_win.py).
+_WINDOWS_START_LINE = (
+    "- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."
+)
+_WINDOWS_OPEN_LINE = (
+    '- To open an app, a folder or a website, write open "Name" (open "Notepad", open "Downloads", '
+    'open "https://example.com"). Not sure of an app\'s exact name: press win and type it instead. ctrl+l focuses '
+    "the browser address bar, ctrl+t opens a new tab and alt+tab switches apps."
+)
+_WINDOWS_OPEN_COMMAND_LINE = (
+    'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
+    'open "Name"               (open an app or a folder: open "Notepad", open "Downloads")\n'
+)
+
 # Background mode acts inside one app at a time without the user's focus or
 # pointer. Said every turn, because a model's habit is Spotlight first.
 BACKGROUND_HINT = (
@@ -261,8 +275,12 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    can_open: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
+
+    can_open: the Windows CLI executes the lines and can `open "Name"`: the
+    Windows prompt lists it instead of the Start menu.
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
@@ -285,6 +303,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    if can_open and not guide and platform == "windows":
+        prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINE).replace(
+            "wait MS ", _WINDOWS_OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
