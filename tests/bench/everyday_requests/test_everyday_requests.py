@@ -24,6 +24,7 @@ from everyday_cases import CASES, STILL_PAGE, Case, Outcome
 from everyday_mac import FakeMac
 from brain_host import as_brain_host
 from freefall.config import Config
+from freefall.decide.local import LocalDecider
 from freefall.server import Hub
 from freefall.server.session import HEADER
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
@@ -51,6 +52,19 @@ ENDED = ("done", "stopped")
 DRAIN_S = 2.0
 
 
+class StubDecider(LocalDecider):
+    """Keep local decisions except for the screen check the local decider cannot make."""
+
+    async def decide(self, questions, **kwargs):
+        answers = await super().decide(questions, **kwargs)
+        for answer in answers:
+            if answer.name == "step_done":
+                # Accept the stub's final reply without ending a multi-step
+                # request early. Each case still checks the simulated Mac.
+                answer.probability = 0.7
+        return answers
+
+
 class StubModel:
     """Writes the case's lines, one string per turn; past the end, done."""
 
@@ -75,6 +89,7 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
     as_brain_host(monkeypatch, "macos")
     model = StubModel(case.model)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *a, **k: model)
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: StubDecider())
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")  # never used: the stub plans
     mac = FakeMac(front=case.front, running=set(case.running), page_scrolls=case.page_scrolls)
     config = Config(provider="openai:gpt-6-luna", decider="local", stt="fake:search", app_response_timeout_s=0.4)
