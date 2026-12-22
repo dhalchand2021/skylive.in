@@ -338,20 +338,21 @@ def _local_server_status(r, url: str) -> str:
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
+    import asyncio
+
     import httpx
 
-    out = []
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     async with (
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+
+        async def probe(vendor: str) -> tuple[str, str]:
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
-                out.append((vendor, f"misconfigured: {exc}"))
-                continue
+                return vendor, f"misconfigured: {exc}"
             c = local_c if _is_loopback(url) else remote_c
             # A gateway that asks for a key (public #1283): the vendor's own key,
             # to that vendor's configured address only.
@@ -359,10 +360,12 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
             headers = {"authorization": f"Bearer {key}"} if key else None
             try:
                 r = await c.get(f"{url}/models", headers=headers)
-                out.append((vendor, _local_server_status(r, url)))
+                return vendor, _local_server_status(r, url)
             except Exception:
-                out.append((vendor, f"not running ({url})"))
-    return out
+                return vendor, f"not running ({url})"
+
+        # A slow model list should not delay the other probes. Gather keeps report order.
+        return await asyncio.gather(*(probe(vendor) for vendor in LOCAL_SERVERS))
 
 
 LOCAL_SERVERS = {

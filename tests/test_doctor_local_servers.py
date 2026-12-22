@@ -6,6 +6,13 @@ from freefall.cli import _local_servers
 from freefall.config import Config
 
 
+def _default_config(monkeypatch):
+    # These mock handlers route by the default ports even on a configured host.
+    for vendor in ("OLLAMA", "LMSTUDIO", "VLLM"):
+        monkeypatch.delenv(f"FREEFALL_{vendor}_BASE_URL", raising=False)
+    return Config()
+
+
 def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
@@ -20,11 +27,38 @@ def test_local_servers_requires_200_openai_json_and_skips_loopback_proxy(monkeyp
             return httpx.Response(200, text="<html>not an openai server</html>")
         raise AssertionError(f"unexpected port {port}")
 
-    cfg = Config()
+    cfg = _default_config(monkeypatch)
     status = dict(asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler))))
     assert status["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
     assert status["lmstudio"] == f"HTTP 403 ({cfg.base_url('lmstudio')})"
     assert status["vllm"] == f"unexpected response ({cfg.base_url('vllm')})"
+
+
+def test_slow_first_probe_does_not_hold_up_the_others_or_reorder_the_report(monkeypatch):
+    finished = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        port = request.url.port
+        if port == 19001:
+            await asyncio.sleep(0)  # Give the other probes a turn without timing the test.
+        finished.append(port)
+        if port == 19002:
+            raise httpx.ReadTimeout("slow model list")
+        if port == 19003:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"data": [{"id": "local"}]})
+
+    monkeypatch.setenv("FREEFALL_OLLAMA_BASE_URL", "http://127.0.0.1:19001/v1")
+    monkeypatch.setenv("FREEFALL_LMSTUDIO_BASE_URL", "http://127.0.0.1:19002/v1")
+    monkeypatch.setenv("FREEFALL_VLLM_BASE_URL", "http://127.0.0.1:19003/v1")
+    cfg = Config()
+    rows = asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler)))
+    assert finished[-1] == 19001
+    assert rows == [
+        ("ollama", f"reachable at {cfg.base_url('ollama')} (1 models)"),
+        ("lmstudio", f"not running ({cfg.base_url('lmstudio')})"),
+        ("vllm", f"HTTP 503 ({cfg.base_url('vllm')})"),
+    ]
 
 
 def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
@@ -40,7 +74,8 @@ def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
     status = dict(
         asyncio.run(
             _local_servers(
-                Config(), transport=httpx.MockTransport(lambda request: httpx.Response(503, text="Service Unavailable"))
+                _default_config(monkeypatch),
+                transport=httpx.MockTransport(lambda request: httpx.Response(503, text="Service Unavailable")),
             )
         )
     )
@@ -63,7 +98,7 @@ def test_local_servers_sends_bearer_auth_when_ollama_api_key_is_set(monkeypatch)
             return httpx.Response(200, json={"object": "list", "data": [{"id": "qwen"}]})
         return httpx.Response(503, text="down")
 
-    cfg = Config()
+    cfg = _default_config(monkeypatch)
     status_no_key = dict(asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler))))
     assert seen_headers[11434] is None
     assert status_no_key["ollama"] == f"HTTP 401 ({cfg.base_url('ollama')})"
