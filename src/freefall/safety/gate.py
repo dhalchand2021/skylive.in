@@ -1437,6 +1437,12 @@ WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 # client's `ax_focus` report).
 FOCUS_KEYS = {"return", "space"}
 SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
+# Keys that move the caret within a field without adding or removing text.
+# Tab and escape are left out: tab leaves the field (focus moves) and escape
+# cancels; both already clear or do not build the line. After one of these,
+# text typed next can land anywhere in the line, so the reconstruction that
+# the typed-line check relies on no longer holds.
+CARET_KEYS = {"up", "down", "left", "right", "pageup", "pagedown", "home", "end"}
 
 
 # Text inputs as the clients report them (macOS AX roles; "field", "combobox"
@@ -1628,6 +1634,10 @@ def _tab_then_press(text: str) -> bool:
 # asks.
 TYPED_LINE_CAP = 4000
 TYPED_LINE_NOTE = " (the whole typed line)"
+# A caret move (arrow, Home/End, PageUp/Down) put text somewhere other than
+# the end of the line, so the append-only reconstruction no longer matches the
+# field and a Return cannot be checked against it. Ask, as for an overflow.
+TYPED_LINE_DISTURBED_REASON = "the caret moved in the typed line, so it cannot be reconstructed to check"
 # Control+M is a carriage return and Control+J a line feed in a terminal: both
 # run the line like Return.
 RETURN_CHORDS = [{"control", "m"}, {"control", "j"}]
@@ -1640,6 +1650,9 @@ class TypedLine:
 
     text: str = ""
     overflow: bool = False
+    # A caret key moved text off the end of the line, so the reconstruction
+    # no longer matches the field (see TYPED_LINE_DISTURBED_REASON).
+    disturbed: bool = False
 
 
 def line_after(text: str) -> str | None:
@@ -1907,6 +1920,14 @@ class SafetyGate:
     @typed_overflow.setter
     def typed_overflow(self, value: bool) -> None:
         self.line.overflow = value
+
+    @property
+    def typed_disturbed(self) -> bool:
+        return self.line.disturbed
+
+    @typed_disturbed.setter
+    def typed_disturbed(self, value: bool) -> None:
+        self.line.disturbed = value
 
     def chords(self) -> bool:
         """Typed characters go down as chords (a held Cmd, Control or Option), not text."""
@@ -2264,11 +2285,24 @@ class SafetyGate:
             return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
 
+    @staticmethod
+    def _moves_caret(cmd: Command) -> bool:
+        """A press or key hold that only moves the caret (a CARET_KEY, alone or
+        under modifiers, as in Cmd+Left or Shift+Home). It adds no text, so
+        where later text lands in the line is unknown."""
+        if cmd.verb == "press":
+            keys = {_unside(k) for k in cmd.args["keys"]}
+        elif cmd.verb == "hold" and cmd.args.get("key") != "mouse":
+            keys = {_unside(str(cmd.args.get("key")))}
+        else:
+            return False
+        return bool(keys & CARET_KEYS) and not (keys - CARET_KEYS - MODIFIER_KEYS)
+
     def line_check(self, cmd: Command) -> Verdict | None:
         """On a Return, the deny and agent rules on the whole line typed since
         the last one (with this line's own text, if it types the Return).
         Reads `typed_line` only, so calling it twice is the same."""
-        if not self.enters_line(cmd) or not (self.typed_line or self.typed_overflow):
+        if not self.enters_line(cmd) or not (self.typed_line or self.typed_overflow or self.typed_disturbed):
             return None
         typed = cmd.verb in TEXT_VERBS and not self.chords()
         line = self.typed_line + (cmd.args["text"] if typed else "")
@@ -2277,6 +2311,11 @@ class SafetyGate:
             return Verdict(v.action, v.reason + TYPED_LINE_NOTE)
         if self.typed_overflow:
             return Verdict("confirm", f"the typed line is over {TYPED_LINE_CAP} characters, too long to check")
+        if self.typed_disturbed:
+            # The caret moved, so the reconstruction no longer matches the
+            # field: a dangerous command may be assembled out of order (a
+            # tail typed, the caret sent home, the head typed). Fail safe.
+            return Verdict("confirm", TYPED_LINE_DISTURBED_REASON)
         return None
 
     def track_line(self, cmd: Command) -> None:
@@ -2285,12 +2324,24 @@ class SafetyGate:
             line = self.typed_line + cmd.args["text"]
             rest = line_after(line)
             if rest is not None:
-                line, self.typed_overflow = rest, False
+                # A Return ended the line; what follows is a fresh line typed
+                # from its start, so it reconstructs faithfully again.
+                line = rest
+                self.typed_overflow = self.typed_disturbed = False
         elif self.enters_line(cmd):
             if not self.typed_line.endswith("\\"):
-                self.typed_line, self.typed_overflow = "", False
+                self.typed_line = ""
+                self.typed_overflow = self.typed_disturbed = False
                 return
             line = self.typed_line + "\n"  # a backslash continues the line
+        elif self._moves_caret(cmd):
+            # The caret moved within a line already being typed. Later text can
+            # go anywhere in it, so the append-only reconstruction no longer
+            # matches the field: mark it so the next Return asks (line_check).
+            # Nothing is being built on an empty line, so leave that untouched.
+            if self.typed_line:
+                self.typed_disturbed = True
+            return
         elif cmd.verb == "press" and cmd.args["keys"] == ["delete"]:
             line = self.typed_line[:-1]
         else:
