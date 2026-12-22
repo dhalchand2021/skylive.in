@@ -442,3 +442,13 @@ def pointer_in_frame(gx: float, gy: float, frame, displays: dict) -> tuple[int, 
     if not (0 <= lx < w_pt and 0 <= ly < h_pt):
         return None
     return int(lx * frame.width / w_pt), int(ly * frame.height / h_pt)
+
+
+if __name__ == "__main__":
+    # Windows MSI preflight. This is the first turn, before any frame,
+    # frontmost-app report or scroll history. Only classify, never execute.
+    import sys
+
+    request = sys.stdin.buffer.read().decode("utf-8")
+    if match(request, platform="windows", app=sys.argv[1] or None) is not None:
+        sys.stdout.buffer.write(b"instant")

@@ -490,6 +490,14 @@ class Session:
         self.platform = platform
         if data.get("app_notes") is False:
             self.app_notes = False
+        # The client can check for an instant command locally before consent.
+        # No task text is needed here. Still check the key at task start.
+        planner_key_error = None
+        if "planner.key" in self.capabilities:
+            try:
+                self.require_key(self.cfg.provider)
+            except MissingKey as exc:
+                planner_key_error = str(exc)
         await self.emit(
             "session.created",
             session=self.id,
@@ -502,6 +510,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"planner_key_error": planner_key_error} if planner_key_error else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )

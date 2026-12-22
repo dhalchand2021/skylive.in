@@ -32,6 +32,8 @@ pub struct ClientConfig {
     /// `platform` in session.create (macos, windows, linux): the brain plans
     /// ctrl shortcuts on Windows and Linux. From the client name by default.
     pub platform: Option<String>,
+    /// Request the planner key hint only when we can check instant commands locally.
+    pub check_planner_key: bool,
     /// The token the launcher started the brain with. Set: `start` sends
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
@@ -47,6 +49,7 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
+            check_planner_key: false,
             owner_token: None,
         }
     }
@@ -214,6 +217,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.cfg.check_planner_key {
+            capabilities.push(CAPABILITIES[2].to_string()); // planner.key
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();

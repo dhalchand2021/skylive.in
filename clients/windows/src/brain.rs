@@ -10,7 +10,7 @@
 //!
 //! OS-neutral: the tests stand a shell script in for the brain's Python.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -32,6 +32,82 @@ const KEEP_LINES: usize = 200;
 pub fn bundled_python(exe: &Path) -> Option<PathBuf> {
     let python = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
     python.is_file().then_some(python)
+}
+
+/// How long local instant-command classification may take before we give up
+/// and keep the missing-key refusal.
+pub const INSTANT_WAIT: Duration = Duration::from_secs(3);
+
+/// Only on a missing planner key: use the installed brain's exact grammar
+/// locally. No shell, no request in the command line, no screen or network.
+/// If the helper fails, runs longer than [`INSTANT_WAIT`], or the run stops,
+/// kill it and keep the original missing-key refusal.
+pub fn instant_check(python: PathBuf) -> freefall_client_core::runner::InstantCheck {
+    instant_check_with_wait(python, INSTANT_WAIT)
+}
+
+/// [`instant_check`] with an explicit wait limit.
+pub fn instant_check_with_wait(python: PathBuf, wait: Duration) -> freefall_client_core::runner::InstantCheck {
+    Box::new(move |text, target, stop| {
+        let mut cmd = Command::new(python);
+        cmd.args(["-I", "-B", "-m", "freefall.instant", target.unwrap_or_default()])
+            .env_remove(owner::TOKEN_ENV);
+        run_instant_check(cmd, text, wait, stop)
+    })
+}
+
+fn run_instant_check(mut cmd: Command, text: &str, wait: Duration, stop: &mut dyn FnMut() -> bool) -> bool {
+    if stop() {
+        return false;
+    }
+    let Ok(mut child) = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let stdin = child.stdin.take();
+    let bytes = text.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || {
+        if let Some(mut pipe) = stdin {
+            pipe.write_all(&bytes).is_ok()
+        } else {
+            false
+        }
+    });
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = stdout {
+            let _ = pipe.take(16).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + wait;
+    let status = loop {
+        if stop() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let sent = writer.join().unwrap_or(false);
+    let out = reader.join().unwrap_or_default();
+    sent && status.is_some_and(|s| s.success()) && out == b"instant"
 }
 
 /// The brain command `freefall-brain.cmd` runs, on `addr`.
@@ -354,6 +430,104 @@ mod tests {
             err.starts_with("cannot start the bundled brain (freefall-no-such-python):"),
             "{err}"
         );
+    }
+
+    #[cfg(windows)]
+    fn sleep_command(seconds: u64) -> Command {
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", &format!("Start-Sleep -Seconds {seconds}")]);
+        cmd
+    }
+
+    #[cfg(unix)]
+    fn sleep_command(seconds: u64) -> Command {
+        sh(&format!("exec sleep {seconds}"))
+    }
+
+    #[cfg(windows)]
+    fn print_command(expr: &str) -> Command {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-Command",
+            &format!("[void][Console]::In.ReadToEnd(); [Console]::Out.Write({expr})"),
+        ]);
+        cmd
+    }
+
+    #[cfg(unix)]
+    fn print_command(expr: &str) -> Command {
+        sh(&format!("cat >/dev/null; printf %s {expr}"))
+    }
+
+    #[test]
+    fn instant_check_bounds_wait_and_aborts_on_stop() {
+        // Already stopped: returns false without spawning.
+        let missing = Command::new("freefall-no-such-instant-helper");
+        assert!(!run_instant_check(
+            missing,
+            "scroll down",
+            Duration::from_secs(1),
+            &mut || true
+        ));
+
+        // Slow child without stop: killed at the wait limit instead of waiting 10 s.
+        let start = Instant::now();
+        assert!(!run_instant_check(
+            sleep_command(10),
+            "scroll down",
+            Duration::from_millis(250),
+            &mut || false
+        ));
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "timed out child waited too long: {:?}",
+            start.elapsed()
+        );
+
+        // Slow child with stop: killed once stop turns true, well before the wait limit.
+        let start = Instant::now();
+        let mut ticks = 0u32;
+        assert!(!run_instant_check(
+            sleep_command(10),
+            "scroll down",
+            Duration::from_secs(5),
+            &mut || {
+                ticks += 1;
+                ticks >= 3
+            }
+        ));
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "stopped child waited too long: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn instant_check_requires_exact_output() {
+        #[cfg(windows)]
+        let (exact, trailing, oversized) = ("'instant'", "\"instant`n\"", "'x' * 100000");
+        #[cfg(unix)]
+        let (exact, trailing, oversized) = ("'instant'", "'instant\\n'", "$(printf '%*s' 100000 '' | tr ' ' x)");
+        assert!(run_instant_check(
+            print_command(exact),
+            "scroll down",
+            Duration::from_secs(5),
+            &mut || false
+        ));
+        assert!(!run_instant_check(
+            print_command(trailing),
+            "scroll down",
+            Duration::from_secs(5),
+            &mut || false
+        ));
+        assert!(!run_instant_check(
+            print_command(oversized),
+            "scroll down",
+            Duration::from_secs(5),
+            &mut || false
+        ));
     }
 
     #[cfg(unix)]
