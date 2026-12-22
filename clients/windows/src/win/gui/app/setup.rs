@@ -2361,6 +2361,9 @@ impl App {
             }
             Setting::EchoCancel => {
                 self.settings.echo_cancel = !self.settings.echo_cancel;
+                self.store.save_settings(&self.settings);
+                self.restart_active_mic_if_needed();
+                return;
             }
             Setting::OcrAssist => {
                 self.settings.ocr_assist = !self.settings.ocr_assist;

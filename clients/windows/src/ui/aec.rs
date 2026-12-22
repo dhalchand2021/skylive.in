@@ -436,6 +436,9 @@ pub enum VadDecision {
     SteadyNoiseEscape,
     /// No speech was detected for the entire initial listening window.
     NoSpeechTimeout,
+    /// Utterance reached the maximum single-turn duration cap and should transcribe cleanly
+    /// rather than overflowing the server's audio buffer.
+    MaxDuration,
 }
 
 impl VadDecision {
@@ -445,6 +448,7 @@ impl VadDecision {
             Self::EndOfSpeech => "end_of_speech",
             Self::SteadyNoiseEscape => "steady_noise_escape",
             Self::NoSpeechTimeout => "no_speech_timeout",
+            Self::MaxDuration => "max_duration",
         }
     }
 }
@@ -549,6 +553,7 @@ pub struct ClickToTalkVad {
     last_dbfs: f32,
     chunks: u32,
     elapsed_ms: u64,
+    utterance_ms: u64,
     speech_ms: u64,
     pre_onset_gap_ms: u64,
     silence_ms: u64,
@@ -589,6 +594,9 @@ impl ClickToTalkVad {
     pub const STEADY_ESCAPE_MS: u64 = 650;
     /// Stop automatically if the user clicked Mic and never spoke.
     pub const NO_SPEECH_TIMEOUT_MS: u64 = 10_000;
+    /// Maximum post-onset duration for one utterance before cleanly closing and transcribing
+    /// (stays well under the brain's MAX_TALK_S buffer cap so continuous speech never overflows).
+    pub const MAX_UTTERANCE_MS: u64 = 30_000;
     /// High-pass cutoff (Hz) removing DC offset and laptop fan/desk rumble before VAD energy.
     const HPF_CUTOFF_HZ: f32 = 100.0;
     /// Absolute voice onset floor (dBFS) and margin above adaptive room noise.
@@ -611,6 +619,7 @@ impl ClickToTalkVad {
             last_dbfs: -96.0,
             chunks: 0,
             elapsed_ms: 0,
+            utterance_ms: 0,
             speech_ms: 0,
             pre_onset_gap_ms: 0,
             silence_ms: 0,
@@ -768,10 +777,16 @@ impl ClickToTalkVad {
             if self.speech_ms >= self.min_speech_ms {
                 self.heard_speech = true;
             }
-            if self.heard_speech
-                && let Some(dec) = self.track_steady_escape(db, chunk_ms)
-            {
-                return dec;
+            if self.heard_speech {
+                self.utterance_ms = self.utterance_ms.saturating_add(chunk_ms);
+                if self.utterance_ms >= Self::MAX_UTTERANCE_MS {
+                    self.finished = true;
+                    self.decision = Some(VadDecision::MaxDuration);
+                    return VadDecision::MaxDuration;
+                }
+                if let Some(dec) = self.track_steady_escape(db, chunk_ms) {
+                    return dec;
+                }
             }
             return VadDecision::Continue;
         }
@@ -793,6 +808,13 @@ impl ClickToTalkVad {
                 return VadDecision::NoSpeechTimeout;
             }
             return VadDecision::Continue;
+        }
+
+        self.utterance_ms = self.utterance_ms.saturating_add(chunk_ms);
+        if self.utterance_ms >= Self::MAX_UTTERANCE_MS {
+            self.finished = true;
+            self.decision = Some(VadDecision::MaxDuration);
+            return VadDecision::MaxDuration;
         }
 
         if is_quiet {
@@ -1279,5 +1301,45 @@ mod tests {
         }
         assert!(vad.snapshot().heard_speech);
         assert!(vad.snapshot().peak_speech_dbfs < -18.0);
+    }
+
+    #[test]
+    fn vad_caps_continuous_utterance_at_max_duration_without_capping_continuous_silence() {
+        // 35 seconds of silence in continuous Local Live must never trigger MaxDuration.
+        let mut continuous = ClickToTalkVad::new_continuous();
+        let quiet = vec![0u8; 960 * 2]; // 40 ms @ 24 kHz
+        for _ in 0..875 {
+            assert_eq!(continuous.feed_pcm16(&quiet, 24_000), VadDecision::Continue);
+        }
+        assert!(!continuous.snapshot().heard_speech);
+
+        // Continuous post-onset speech in Click-to-Talk (or Local Live) must cap at MAX_UTTERANCE_MS
+        // and emit MaxDuration so the utterance transcribes cleanly instead of overflowing MAX_TALK_S.
+        let mut vad = ClickToTalkVad::new();
+        for _ in 0..3 {
+            assert_eq!(vad.feed_pcm16(&quiet, 24_000), VadDecision::Continue);
+        }
+        let speech: Vec<u8> = (0..960)
+            .flat_map(|i| {
+                let s = (0.14 * (2.0 * core::f32::consts::PI * 440.0 * i as f32 / 24_000.0).sin() * 32767.0) as i16;
+                s.to_le_bytes()
+            })
+            .collect();
+        let mut decision = VadDecision::Continue;
+        let mut chunks_fed = 0u32;
+        for _ in 0..900 {
+            chunks_fed += 1;
+            decision = vad.feed_pcm16(&speech, 24_000);
+            if decision != VadDecision::Continue {
+                break;
+            }
+        }
+        assert_eq!(decision, VadDecision::MaxDuration);
+        assert_eq!(decision.as_str(), "max_duration");
+        // Must fire near MAX_UTTERANCE_MS (30 s = 750 chunks of 40 ms) plus onset chunks, well under 36 s.
+        assert!(
+            (750..=765).contains(&chunks_fed),
+            "unexpected chunk count: {chunks_fed}"
+        );
     }
 }

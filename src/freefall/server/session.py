@@ -324,6 +324,7 @@ class Session:
         self.display = 0
         self.live = None
         self._live_starting = False
+        self._live_closing = 0
         self._live_gen = 0
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
@@ -537,6 +538,10 @@ class Session:
             if len(payload) % 2 and not isinstance(self.live, ArkConversation):
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)
+            return
+        if kind == 2 and (self._live_starting or self._live_closing > 0):
+            # Drop audio chunks sent while a Live backend is connecting or closing so they
+            # never accumulate into push-to-talk `self.audio` or trigger EarlyTranscriber.
             return
         if kind == 2:
             if len(payload) % 2:
@@ -1587,6 +1592,8 @@ class Session:
             except Exception as exc:
                 # Say why (no key, a dead proxy) instead of a bare "cannot start".
                 # redact() scrubs URL credentials and the proxy passwords in use.
+                self.drop_audio()
+                self.audio_overflow = False
                 reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
                 print(f"Live startup failed: {reason}", file=sys.stderr, flush=True)
                 if backend is not None:
@@ -1596,6 +1603,8 @@ class Session:
                 await self.emit("live.state", on=False, provider=redact(name), error=reason)
                 raise LiveStartError(reason) from None
             if self._live_gen != gen or self.guard_tripped():
+                self.drop_audio()
+                self.audio_overflow = False
                 with suppress(Exception):
                     await agent.close()
                 return
@@ -1618,11 +1627,19 @@ class Session:
     async def live_stop(self, notify=True, *, disconnected=False):
         self._live_gen += 1
         agent, self.live = self.live, None
+        self.drop_audio()
+        self.audio_overflow = False
         if agent is None:
             return
+        self._live_closing += 1
         try:
             await agent.close()
         finally:
+            self._live_closing -= 1
+            # Clear any trailing binary audio chunks that arrived while `agent.close()` awaited.
+            if self.live is None:
+                self.drop_audio()
+                self.audio_overflow = False
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:
                 detail = {"error": "live session closed"} if disconnected else {}

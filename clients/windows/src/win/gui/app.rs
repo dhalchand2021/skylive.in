@@ -2108,13 +2108,16 @@ impl App {
 
     fn stop_everything(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.stop_mic_test_if_recording();
+        self.cancel_mic_test();
         self.stop_speech();
+        self.voice_player.flush();
+        self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
+        self.mic_auto_stop_gen.store(0, Ordering::Release);
+        self.mic_streamed_speech.store(false, Ordering::Release);
         self.mic = None;
         self.talk_held = false;
-        self.mic_auto_stop_gen.store(0, Ordering::Release);
-        self.model.clear_voice_activity();
         self.mic_level_bits.store(0, Ordering::Relaxed);
+        self.model.clear_voice_activity();
         self.model.confirm = None;
         if self.model.live {
             self.set_live(false);

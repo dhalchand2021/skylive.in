@@ -853,6 +853,68 @@ impl App {
         }
     }
 
+    /// Cancel any recording or in-flight transcribing mic test (used by Esc-Esc / Stop).
+    pub(super) fn cancel_mic_test(&mut self) {
+        if self.mic_test.is_busy() {
+            self.mic_test_gen = self.mic_test_gen.wrapping_add(1);
+            self.mic = None;
+            self.mic_test_pcm = None;
+            self.mic_test_started = None;
+            self.mic_test = MicTestState::Idle;
+        }
+    }
+
+    /// Re-open active microphone capture after the user changes the input device or AEC switch.
+    pub(super) fn restart_active_mic_if_needed(&mut self) {
+        self.stop_mic_test_if_recording();
+        if self.model.local_live && self.model.listening {
+            let had_partial = self.mic_streamed_speech.swap(false, Ordering::AcqRel);
+            self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
+            self.mic_auto_stop_gen.store(0, Ordering::Release);
+            self.mic = None;
+            self.mic_level_bits.store(0, Ordering::Relaxed);
+            self.model.end_listening(false, self.now());
+            // Discard any partial PCM already buffered in the brain so old-mic fragments
+            // never prepend to the next utterance after switching device / AEC.
+            if had_partial && !self.model.busy() {
+                self.reset_session();
+            }
+            if !self.start_local_live_turn() {
+                self.model.stop_local_live(self.now());
+                self.refresh_disclosure();
+                self.relayout();
+            }
+        } else if self.model.cloud_live()
+            && let Some(tx) = self.worker_tx.clone()
+        {
+            self.mic = None;
+            self.mic_level_bits.store(0, Ordering::Relaxed);
+            let level_ref = self.mic_level_bits.clone();
+            let pref = self.settings.microphone.as_deref().unwrap_or("");
+            let barge_cb = self.make_barge_in_callback();
+            match MicCapture::start_with_aec(
+                pref,
+                self.settings.echo_cancel,
+                None,
+                Some(barge_cb),
+                Box::new(move |pcm, lv| {
+                    level_ref.store(lv.to_bits(), Ordering::Relaxed);
+                    let _ = tx.send(WorkerCmd::AudioChunk(pcm));
+                }),
+            ) {
+                Ok(cap) => self.mic = Some(cap),
+                Err(e) => {
+                    // Never leave cloud Live half-open with no microphone capture.
+                    self.set_live(false);
+                    self.model.notice = Some(e);
+                    self.relayout();
+                }
+            }
+        } else if self.model.listening {
+            self.stop_listening_with_reason("mic_switch");
+        }
+    }
+
     pub(super) fn toggle_mic_test(&mut self) {
         if self.mic_test.is_recording() {
             self.finish_mic_test();
@@ -1008,9 +1070,11 @@ impl App {
                     let res = cmd.output();
                     let _ = std::fs::remove_file(&wav_path);
                     match res {
-                        Ok(o) => {
-                            MicTestState::parse_cli_output(&String::from_utf8_lossy(&o.stdout), o.status.success())
-                        }
+                        Ok(o) => MicTestState::parse_cli_output_with_stderr(
+                            &String::from_utf8_lossy(&o.stdout),
+                            &String::from_utf8_lossy(&o.stderr),
+                            o.status.success(),
+                        ),
                         Err(e) => MicTestState::Failed(format!("Could not run microphone test: {e}")),
                     }
                 }
@@ -1577,6 +1641,7 @@ impl App {
                     }
                     if let Some(ready_id) = self.speech_install.ended() {
                         let was_same = self.settings.speech_model == ready_id;
+                        self.clear_cloud_voice_drafts();
                         self.settings.speech_model = ready_id;
                         self.store.save_settings(&self.settings);
                         if self.model.live {
@@ -1755,38 +1820,7 @@ impl App {
                                 .into(),
                         );
                     }
-                    if self.model.local_live && self.model.listening {
-                        self.mic_listen_gen = self.mic_listen_gen.wrapping_add(1).max(1);
-                        self.mic_auto_stop_gen.store(0, Ordering::Release);
-                        self.mic_streamed_speech.store(false, Ordering::Release);
-                        self.mic = None;
-                        self.model.end_listening(false, self.now());
-                        if !self.start_local_live_turn() {
-                            self.model.stop_local_live(self.now());
-                            self.refresh_disclosure();
-                            self.relayout();
-                        }
-                    } else if self.model.cloud_live()
-                        && let Some(tx) = self.worker_tx.clone()
-                    {
-                        self.mic = None;
-                        let level_ref = self.mic_level_bits.clone();
-                        let pref = self.settings.microphone.as_deref().unwrap_or("");
-                        let barge_cb = self.make_barge_in_callback();
-                        match MicCapture::start_with_aec(
-                            pref,
-                            self.settings.echo_cancel,
-                            None,
-                            Some(barge_cb),
-                            Box::new(move |pcm, lv| {
-                                level_ref.store(lv.to_bits(), Ordering::Relaxed);
-                                let _ = tx.send(WorkerCmd::AudioChunk(pcm));
-                            }),
-                        ) {
-                            Ok(cap) => self.mic = Some(cap),
-                            Err(e) => self.model.notice = Some(e),
-                        }
-                    }
+                    self.restart_active_mic_if_needed();
                 }
             }
             Hit::PickVoiceLanguage => {

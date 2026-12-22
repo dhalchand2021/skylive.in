@@ -877,3 +877,54 @@ def test_openai_http_stt_ignores_empty_or_odd_pcm_and_qwen_live_honors_live_over
     assert isinstance(backend, QwenOmniBackend)
     assert backend._key == "dedicated-live-key"
     assert backend.url() == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"
+
+
+def test_session_media_isolates_audio_during_live_start_and_stop(monkeypatch):
+    from freefall.server.session import HEADER
+
+    s = Session(Config(stt="qwen:qwen3-asr-flash"))
+    early_calls: list[int] = []
+    monkeypatch.setattr(s, "connect_early", lambda payload: early_calls.append(len(payload)))
+
+    audio_frame = HEADER.pack(2, 1.0, 1) + VOICED
+
+    # 1. While Live is connecting (_live_starting), incoming PCM must be dropped cleanly
+    #    without populating push-to-talk `self.audio` or triggering `connect_early()`.
+    s._live_starting = True
+    s.media(audio_frame)
+    assert len(s.audio) == 0
+    assert not s.audio_overflow
+    assert early_calls == []
+    s._live_starting = False
+
+    # 2. While `live_stop()` awaits `agent.close()`, trailing PCM chunks must also be dropped
+    #    and any pre-existing push-to-talk audio / overflow flag must be cleared.
+    async def run_stop_race():
+        close_entered = asyncio.Event()
+        release_close = asyncio.Event()
+
+        class _SlowAgent:
+            backend = SimpleNamespace(name="qwen:qwen3.8-omni-flash-realtime")
+
+            async def close(self):
+                close_entered.set()
+                await release_close.wait()
+
+        s.audio.extend(VOICED)
+        s.audio_overflow = True
+        s.live = _SlowAgent()
+        stop_task = asyncio.create_task(s.live_stop(notify=False))
+        await close_entered.wait()
+        assert len(s.audio) == 0
+        assert not s.audio_overflow
+        # Trailing binary audio arrives while `agent.close()` is still awaiting.
+        s.media(audio_frame)
+        assert len(s.audio) == 0
+        assert early_calls == []
+        release_close.set()
+        await stop_task
+        assert s._live_closing == 0
+        assert len(s.audio) == 0
+        assert not s.audio_overflow
+
+    asyncio.run(run_stop_race())

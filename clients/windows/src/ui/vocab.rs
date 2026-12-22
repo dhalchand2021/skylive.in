@@ -45,6 +45,12 @@ impl MicTestState {
 
     /// Parse lines emitted by `freefall speech-model transcribe --from <wav>`.
     pub fn parse_cli_output(stdout: &str, success: bool) -> MicTestState {
+        Self::parse_cli_output_with_stderr(stdout, "", success)
+    }
+
+    /// Parse CLI output, falling back to the last non-empty `stderr` line when
+    /// the subprocess exits non-zero without printing a structured `error ...` line.
+    pub fn parse_cli_output_with_stderr(stdout: &str, stderr: &str, success: bool) -> MicTestState {
         let mut ms = 0u32;
         for line in stdout.lines() {
             let trimmed = line.trim();
@@ -79,7 +85,16 @@ impl MicTestState {
                 ms,
             }
         } else {
-            MicTestState::Failed("Microphone test failed.".into())
+            let detail = stderr
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with("Traceback"))
+                .map(|l| l.chars().take(180).collect::<String>());
+            match detail {
+                Some(d) => MicTestState::Failed(format!("Microphone test failed: {d}")),
+                None => MicTestState::Failed("Microphone test failed.".into()),
+            }
         }
     }
 }
@@ -250,6 +265,14 @@ mod tests {
         assert_eq!(
             MicTestState::parse_cli_output("error No key for OpenAI\n", false),
             MicTestState::Failed("No key for OpenAI".into())
+        );
+        assert_eq!(
+            MicTestState::parse_cli_output_with_stderr(
+                "",
+                "Traceback (most recent call last):\nModuleNotFoundError: No module named 'onnx_asr'\n",
+                false
+            ),
+            MicTestState::Failed("Microphone test failed: ModuleNotFoundError: No module named 'onnx_asr'".into())
         );
 
         let wav = encode_wav_pcm16_mono(&[1, 2, 3, 4, 5], 24_000).unwrap();

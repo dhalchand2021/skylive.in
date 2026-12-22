@@ -344,6 +344,7 @@ const TEMPLATES: &[(&str, &str)] = &[
         "已过滤（{0}，{1} ms）— 未触发任何操作。",
     ),
     ("Could not run microphone test: {q}", "无法运行试音：{0}"),
+    ("Microphone test failed: {q}", "麦克风试音失败：{0}"),
     (
         "No key for {0}. Set {q}, then restart the brain.",
         "缺少 {0} 密钥。请在“设置 > 模型”中添加，或设置环境变量 {1} 后重启大脑。",

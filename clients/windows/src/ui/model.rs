@@ -921,6 +921,10 @@ impl Model {
                 if !on && self.local_live && error.as_deref().is_none_or(|e| e.trim().is_empty()) {
                     return;
                 }
+                if !on && self.local_live {
+                    // Maintain invariant: `local_live` never stays true when `live` turns false.
+                    self.stop_local_live(now);
+                }
                 self.live = on;
                 if on {
                     self.local_live = false;
@@ -1868,7 +1872,8 @@ mod tests {
             "consecutive error cap must stop runaway retries"
         );
 
-        // 5) Stale cloud LiveState(on=false) never kills active local Live.
+        // 5) Stale benign cloud LiveState(on=false) never kills active local Live,
+        //    while an error LiveState(on=false, error=Some) exits cleanly without split-brain.
         m.start_local_live(Some("Qwen3-ASR 1.7B".into()), 20.0);
         m.apply(
             SessionEvent::LiveState {
@@ -1880,6 +1885,17 @@ mod tests {
             1009,
         );
         assert!(m.live && m.local_live);
+        m.apply(
+            SessionEvent::LiveState {
+                on: false,
+                provider: None,
+                error: Some("live session closed".into()),
+            },
+            20.2,
+            1010,
+        );
+        assert!(!m.live && !m.local_live);
+        assert_eq!(m.step_local_live(25.0, false), LocalLiveStep::None);
     }
 
     #[test]
