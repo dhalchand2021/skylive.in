@@ -1,7 +1,8 @@
 //! UI Automation on the bound target only: ElementFromHandleBuildCache on each
-//! of the target's top-level windows with one cache request (control view,
-//! subtree), then `uia::to_ax`. Field values are read afterwards for plain
-//! text fields only; a password field, and anything under one, is never read.
+//! of the target's top-level windows followed by a bounded control-view walk
+//! (one element cached per step), then `uia::to_ax`. Field values are read
+//! afterwards for plain text fields only; a password field, and anything under
+//! one, is never read.
 //!
 //! A Store app is read from its CoreWindow (winlist::owner), never from the
 //! frame host that draws every Store app.
@@ -13,6 +14,8 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
+use std::time::Instant;
+
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
@@ -20,17 +23,17 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Element,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
+    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
 use super::probe;
-use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
+use crate::uia::{self, DEFAULT_WALK_LIMITS, Patterns, TreeWalker, UiaAct, UiaElement, property};
 use crate::winlist;
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
@@ -43,14 +46,11 @@ const _: () = {
     assert!(UIA_AutomationIdPropertyId.0 == property::AUTOMATION_ID);
     assert!(UIA_HelpTextPropertyId.0 == property::HELP_TEXT);
     assert!(UIA_IsPasswordPropertyId.0 == property::IS_PASSWORD);
+    assert!(UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
     assert!(UIA_ClassNamePropertyId.0 == property::CLASS_NAME);
     assert!(UIA_WindowIsModalPropertyId.0 == property::WINDOW_IS_MODAL);
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
 };
-
-/// Bounds of one read, so a huge app cannot stall the session.
-const MAX_NODES: usize = 3000;
-const MAX_DEPTH: usize = 40;
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("uia: {what}: {e}")
@@ -70,6 +70,7 @@ pub struct WinAx {
     /// Background mode (#747): focus-stealing UIA actions are refused.
     background: bool,
     uia: IUIAutomation,
+    walker: IUIAutomationTreeWalker,
     cache: IUIAutomationCacheRequest,
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
@@ -82,6 +83,7 @@ impl WinAx {
         unsafe {
             let uia: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            let walker = uia.ControlViewWalker().map_err(err("control view walker"))?;
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -90,13 +92,14 @@ impl WinAx {
                 // An older system refuses IsDialog: the others still tell a dialog.
                 let _ = cache.AddProperty(UIA_PROPERTY_ID(id));
             }
-            cache.SetTreeScope(TreeScope_Subtree).map_err(err("tree scope"))?;
-            cache
-                .SetTreeFilter(&uia.ControlViewCondition().map_err(err("control view"))?)
-                .map_err(err("tree filter"))?;
+            // Cache one element at a time and traverse via ControlViewWalker so
+            // huge virtualized lists cannot stall inside TreeScope_Subtree before
+            // node, sibling, or time limits run.
+            cache.SetTreeScope(TreeScope_Element).map_err(err("tree scope"))?;
             Ok(WinAx {
                 background,
                 uia,
+                walker,
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
@@ -104,8 +107,49 @@ impl WinAx {
         }
     }
 
-    /// One cached element to the pure struct; its value read only when allowed.
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    fn patterns(e: &IUIAutomationElement) -> Patterns {
+        // SAFETY: pattern queries on a live element; failures mean "not supported".
+        unsafe {
+            Patterns {
+                invoke: e
+                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .is_ok(),
+                toggle: e
+                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    .is_ok(),
+                selection_item: e
+                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                    .is_ok(),
+                expand_collapse: e
+                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                    .is_ok(),
+                value: e
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .is_ok(),
+                default_action: e
+                    .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+                    .and_then(|p| p.CurrentDefaultAction())
+                    .is_ok_and(|a| !a.is_empty()),
+            }
+        }
+    }
+}
+
+struct WinWalker<'a> {
+    walker: &'a IUIAutomationTreeWalker,
+    cache: &'a IUIAutomationCacheRequest,
+    store: &'a mut Vec<IUIAutomationElement>,
+}
+
+impl TreeWalker for WinWalker<'_> {
+    type Node = IUIAutomationElement;
+
+    fn is_offscreen(&mut self, e: &IUIAutomationElement) -> bool {
+        // SAFETY: cached read on an element from this thread's UIA client.
+        unsafe { e.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false) }
+    }
+
+    fn read_node(&mut self, e: &IUIAutomationElement, under_password: bool) -> Result<UiaElement, String> {
         // SAFETY: cached reads on an element from this thread's UIA client.
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
@@ -139,50 +183,18 @@ impl WinAx {
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
-            if depth < MAX_DEPTH
-                && self.store.len() < MAX_NODES
-                && let Ok(children) = e.GetCachedChildren()
-            {
-                let n = children.Length().unwrap_or(0);
-                for i in 0..n {
-                    if self.store.len() >= MAX_NODES {
-                        break;
-                    }
-                    if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || is_password, depth + 1)?;
-                        out.children.push(child);
-                    }
-                }
-            }
             Ok(out)
         }
     }
 
-    fn patterns(e: &IUIAutomationElement) -> Patterns {
-        // SAFETY: pattern queries on a live element; failures mean "not supported".
-        unsafe {
-            Patterns {
-                invoke: e
-                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                    .is_ok(),
-                toggle: e
-                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-                    .is_ok(),
-                selection_item: e
-                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-                    .is_ok(),
-                expand_collapse: e
-                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
-                    .is_ok(),
-                value: e
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .is_ok(),
-                default_action: e
-                    .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
-                    .and_then(|p| p.CurrentDefaultAction())
-                    .is_ok_and(|a| !a.is_empty()),
-            }
-        }
+    fn first_child(&mut self, e: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+        // SAFETY: control-view walk using this thread's UIA client and cache.
+        unsafe { self.walker.GetFirstChildElementBuildCache(e, self.cache).ok() }
+    }
+
+    fn next_sibling(&mut self, e: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+        // SAFETY: control-view walk using this thread's UIA client and cache.
+        unsafe { self.walker.GetNextSiblingElementBuildCache(e, self.cache).ok() }
     }
 }
 
@@ -210,22 +222,34 @@ impl Accessibility for WinAx {
             .map(|(hwnd, _)| (hwnd, probe::class_name(probe::hwnd(hwnd))))
             .collect();
         let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
-        for hwnd in winlist::ax_windows(&classes) {
+        let start_time = Instant::now();
+        let uia = &self.uia;
+        let cache = &self.cache;
+        let roots = winlist::ax_windows(&classes).into_iter().filter_map(|hwnd| {
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
             let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
             if pid != target.pid {
-                continue; // changed owner between the list and the read
+                return None; // changed owner between the list and the read
             }
             // SAFETY: a window of the target, checked just above.
-            let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
-                Ok(r) => r,
-                Err(_) => continue, // closed between the list and the read
-            };
-            let mut e = self.read(&root, false, 0)?;
-            map_rects(&mut e, region, frame);
-            self.last.push(e);
+            unsafe { uia.ElementFromHandleBuildCache(probe::hwnd(root), cache).ok() }
+        });
+        let mut win_walker = WinWalker {
+            walker: &self.walker,
+            cache: &self.cache,
+            store: &mut self.store,
+        };
+        let mut walked = uia::walk_windows(
+            roots,
+            &mut win_walker,
+            &mut || start_time.elapsed(),
+            DEFAULT_WALK_LIMITS,
+        )?;
+        for e in &mut walked {
+            map_rects(e, region, frame);
         }
+        self.last = walked;
         let start = probe::memo_start_time();
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
