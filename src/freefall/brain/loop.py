@@ -116,6 +116,25 @@ BACKGROUND_OPENED = (
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
 
 
+def verified_focus(observed: object) -> dict | None:
+    """The text input a client ack says has keyboard focus, as an element
+    dict for the safety gate, or None. Only an editable, non-secure input
+    the client checked itself counts (Drive mode reads AX focus after a
+    click and before typing). Untrusted app text: the name is capped."""
+    if not isinstance(observed, dict) or observed.get("focus_editable") != "true" or observed.get("focus_secure"):
+        return None
+    role = observed.get("focus_role")
+    if not isinstance(role, str) or not role or len(role) > 64:
+        return None
+    if role == "AXTextField" and observed.get("focus_subrole") == "AXSearchField":
+        role = "AXSearchField"  # a search field, as the client's focus reports name it
+    el: dict = {"role": role}
+    name = observed.get("focus_name")
+    if isinstance(name, str) and name.strip():
+        el["title"] = name.strip()[:80]
+    return el
+
+
 def moves_focus(cmd: Command) -> bool:
     """A line after which keyboard focus may be somewhere else: the client's
     last focus report no longer counts until a newer one arrives."""
@@ -441,6 +460,9 @@ class Brain:
         # held mouse button went down.
         self._pointer_at: tuple[int, int] | None = None
         self._focus: dict | None = None  # planned keyboard focus, None = unknown
+        # The text input the client verified has keyboard focus after the
+        # last line that moved focus (its ack), None = not verified.
+        self._verified_focus: dict | None = None
         self._client_stale = False  # a line planned this turn moves focus: the client's report is old
         self._planned_held: set[str] = set()  # keys held once the planned lines have run
         # Bundle id of the app in front when the turn began, until a planned
@@ -690,6 +712,7 @@ class Brain:
         planned at stream time as if it would: drop the focus it planned."""
         if moves_focus(cmd):
             self._focus = None
+            self._verified_focus = None
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
         self._not_run(cmd)
@@ -1398,7 +1421,8 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            verdict = self.gate.with_verified_focus(cmd, await assessment, self._verified_focus)
+            verdict = await self._finalize(cmd, verdict)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1476,6 +1500,9 @@ class Brain:
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
+            self._verified_focus = verified_focus(res.observed) if res.error is None else None
+            if cmd.verb in ("type", "el_type") and leaves_field_at(cmd.args["text"]) >= 0:
+                self._verified_focus = None  # a Tab or Escape may have moved focus after the check
         if res.error is None:
             await self._retarget(cmd)
         if mouse and res.error is None:
@@ -1497,6 +1524,10 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
+        if res.error is None and cmd.verb == "type" and (into := verified_focus(res.observed)):
+            # Where the text went, so the next turn sees a wrong field
+            # (Brave's address bar instead of the page's search box).
+            status += f", into {element_describe(into)}"
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
@@ -1733,6 +1764,7 @@ class Brain:
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
+        self._verified_focus = None  # the user may have moved focus between turns
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         table = self.table

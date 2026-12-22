@@ -1715,6 +1715,8 @@ FAST_VERBS = {"el_press", "el_type"}
 # focus, the client refuses the line with this error instead of clicking or
 # typing at the element's centre, and the brain checks it the normal way.
 AX_FOCUS_FAILED = "ax_focus_failed"
+# The floor for Space, Return or spaced text when nothing names the focus.
+UNKNOWN_FOCUS = "the focused element is unknown"
 # Names of fields that take credentials, payment, identity or recovery
 # details. Matched as substrings of every `readings()` copy of every name
 # (normalized, casefolded, marks stripped, lookalike letters as Latin), so a
@@ -2197,7 +2199,7 @@ class SafetyGate:
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
+                floor = UNKNOWN_FOCUS
             if not floor and presses_return(cmd):
                 # A known text field with focus is no reason to trust the
                 # score: Return in a chat composer sends, and a low score let
@@ -2214,7 +2216,7 @@ class SafetyGate:
             if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
                 # Tab moves focus mid-text; the space or line break after it
                 # presses whatever took focus.
-                floor = "the focused element is unknown"
+                floor = UNKNOWN_FOCUS
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".
@@ -2231,6 +2233,32 @@ class SafetyGate:
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
+
+    def with_verified_focus(self, cmd: Command, v: Verdict, focus: dict | None) -> Verdict:
+        """A verdict that asked only because the focus was unknown, once the
+        client verified it (the ack of the line just before reported an
+        editable, non-secure text input with keyboard focus). The risk score
+        is kept as assessed (with the task as context, so never lower than
+        with the field); the name floor now reads the field ("Send" asks);
+        Return in a text input where it may send asks ("where Return may
+        send"), as it does with a focus report; Tab then a space still asks.
+        Anything else is returned unchanged."""
+        if v.action != "confirm" or v.reason != UNKNOWN_FOCUS or not isinstance(focus, dict):
+            return v
+        if cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
+            return v
+        if v.risk is None or v.risk >= self.threshold:
+            return v
+        floor = self.floor(cmd, "", [focus])
+        if not floor and presses_return(cmd) and return_may_send(focus):
+            # The verified field is known, so Return there is judged as with a
+            # focus report: a text input whose Return can send or submit asks,
+            # a single-line search or address field does not. The app is not
+            # known here, so an editor's text area is not exempt and asks.
+            floor = f"the focused element is {element_describe(focus)}, where Return may send"
+        if floor:
+            return Verdict("confirm", floor, v.risk, v.decision_ms, v.backend)
+        return Verdict("allow", f"focus verified: {element_describe(focus)}", v.risk, v.decision_ms, v.backend)
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))

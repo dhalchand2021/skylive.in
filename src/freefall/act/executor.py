@@ -39,6 +39,9 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    # A remote client's AX read-back for the line (its ack's "observed"):
+    # untrusted app text, read only by the safety gate and the brain.
+    observed: dict | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
 

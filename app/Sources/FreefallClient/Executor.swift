@@ -196,6 +196,8 @@ public final class Executor {
     static let shortcutFlags = (Keys.modifierFlags["cmd"] ?? 0) | (Keys.modifierFlags["control"] ?? 0)
     /// Private Drive: the shared app's pid once keys went to it.
     private(set) var keyPID: pid_t?
+    static let modifierNames: Set<String> = ["cmd", "control", "option", "shift", "fn", "rightcmd", "rightcontrol",
+                                             "rightoption", "rightshift", "globe"]
     static func isKey(_ e: OSEvent) -> Bool { e.kind == .keyDown || e.kind == .keyUp || e.kind == .unicode }
     static let keysOffTarget = "target_not_front: the shared app is not in front; keys would reach another app"
     static let targetChanged = "target_changed: the shared app left the front while typing; stopped and released held keys"
@@ -206,6 +208,18 @@ public final class Executor {
     /// falling back to key events (which would otherwise insert a duplicate copy).
     public var axTypeSettleTimeout: Double = 0.2
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
+    /// Drive mode: how long 'type' waits for keyboard focus to settle on a
+    /// text input before it clicks the field again (InputFocus.swift).
+    public var focusSettle: Double = 0.6
+    /// Drive mode: how long the focused field's value may take to show typed text (0: not checked).
+    public var typeLandWait: Double = 0.6
+    /// Drive mode: how long a click waits to report the text input it focused.
+    public var clickFocusWait: Double = 0.2
+    var focusSleep: (useconds_t) -> Void = { usleep($0) }
+    /// Reads an app's keyboard focus. Replaceable in tests.
+    var readFocus: (pid_t) -> FocusRead = { Executor.readAXFocus($0) }
+    /// The drive-mode left click just before, for the focus check of the next 'type'.
+    var lastClickForFocus: PendingClick?
 
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
@@ -257,6 +271,10 @@ public final class Executor {
         defer { injected.end() }
         let selection = selectedAll
         selectedAll = nil
+        // The click just before, for the focus check of a 'type'. A wait (or
+        // anything that posts nothing) keeps it; any other input line drops it.
+        let priorClick = lastClickForFocus
+        if case .wait = cmd {} else if cmd.isMutating || cmd.element != nil { lastClickForFocus = nil }
         // Guide never acts: refused before planning, so nothing is posted or held.
         if mode == .guide && !cmd.isGuideSafe {
             return ExecOutcome(ok: false, error: Self.guideRefusal, via: "none")
@@ -346,6 +364,24 @@ public final class Executor {
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
             }
+            // Keys land in whatever has keyboard focus: type only into a
+            // verified text input (InputFocus.swift), else type nothing.
+            var typedInto: FocusedInput?
+            var valueBefore: String?
+            if case .type(let text) = cmd, Self.typesText(text), !planned.isEmpty {
+                let click = priorClick.flatMap { clock.now() - $0.time <= Self.pendingClickTTL ? $0 : nil }
+                let boundPID = keysTo != nil ? keyPID : nil
+                switch verifyInputFocus(pid: { [unowned self] in boundPID ?? self.frontmostPID() }, click: click) {
+                case .failed(let why):
+                    return ExecOutcome(ok: false, error: "\(Self.inputNotFocused): \(why); nothing was typed. Click inside "
+                        + "the text field itself (or use type #N), then type again", via: "none", planned: planned, cursor: cursor)
+                case .verified(let f):
+                    typedInto = f
+                    valueBefore = f.isSecure ? nil : f.readValue()
+                case .unverifiable:
+                    break
+                }
+            }
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
@@ -361,7 +397,25 @@ public final class Executor {
             // Keys posted to the shared app's process are not HID events.
             let via = planned.isEmpty ? "noop"
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
-            return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
+            var observed: [String: String] = [:]
+            if let f = typedInto {
+                observed = f.report
+                observed["focus_verified"] = "true"
+                // Never report success for text the field does not show.
+                if case .type(let text) = cmd, Self.checksLanding(text), textLanded(text, before: valueBefore, in: f) == false {
+                    return ExecOutcome(ok: false, error: "\(Self.typedTextNotSeen): the keys were sent but \(f.describe) does "
+                        + "not show the text; check the screen before typing again", via: via, postedAt: t, observed: observed,
+                        planned: planned, cursor: cursor)
+                }
+            }
+            if case .click(_, _, let button, let count) = cmd, button == .left, count == 1, let p = cursor, let m = mapping {
+                lastClickForFocus = PendingClick(command: cmd, mapping: m, at: p, time: clock.now())
+                observed.merge(focusAfterClick(at: p)) { a, _ in a }
+            } else if case .press(let keys) = cmd, !Set(keys).isSubset(of: Self.modifierNames) {
+                // A key that may move focus (Cmd+L, Tab): report where it went.
+                observed.merge(focusAfterClick(at: nil)) { a, _ in a }
+            }
+            return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
         case .background:
             return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
         }
@@ -903,6 +957,7 @@ public final class Executor {
         defer { injected.end() }
         let selection = selectedAll
         selectedAll = nil
+        lastClickForFocus = nil  // a click at the element's centre below sets it again
         func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
