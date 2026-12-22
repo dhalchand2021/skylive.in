@@ -1565,6 +1565,14 @@ def build_parser() -> argparse.ArgumentParser:
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
     serve.set_defaults(func=cmd_serve)
+    tr = sub.add_parser("transcribe", help="transcribe a short PCM16 WAV with an installed local model only")
+    tr.add_argument("wav", type=Path)
+    tr.add_argument(
+        "--model", required=True, choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"]
+    )
+    tr.add_argument("--json", action="store_true")
+    tr.set_defaults(func=cmd_transcribe)
+
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
@@ -1871,6 +1879,36 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_transcribe(args) -> int:
+    import wave
+
+    from .audio import local_speech, read_wav
+
+    try:
+        if not args.wav.is_file():
+            raise ValueError("expected a regular WAV file")
+        with wave.open(str(args.wav), "rb") as source:
+            if not 0 < source.getnframes() <= 30 * source.getframerate() or args.wav.stat().st_size > 32 << 20:
+                raise ValueError("expected a nonempty WAV up to 30 seconds and 32 MiB")
+        pcm, rate = read_wav(args.wav)
+    except (EOFError, OSError, ValueError, wave.Error) as exc:
+        print(f"cannot read WAV: {exc or 'incomplete header'}", file=sys.stderr)
+        return 1
+    try:
+        text = asyncio.run(local_speech.LocalTranscription(args.model).transcribe(pcm, rate))
+    except local_speech.LocalSpeechError as exc:
+        print(f"cannot transcribe: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"local transcription failed ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(dict(model=args.model, duration_ms=round(len(pcm) * 500 / rate), text=text)))
+    else:
+        print(text)
+    return 0
 
 
 def cmd_speech_model(args):
