@@ -43,7 +43,15 @@ from ..commands import (
 from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
-from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
+from ..providers.base import (
+    EmptyResponsesText,
+    Message,
+    Provider,
+    ProviderError,
+    blip_delay,
+    next_step,
+    unreadable_reply,
+)
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -2471,6 +2479,12 @@ class Brain:
                     # The failed call took the previous turn's feedback and
                     # extra pictures with it: the same turn gets them again.
                     self.feedback = feedback_before + [f for f in self.feedback if f not in feedback_before]
+                    if isinstance(exc, EmptyResponsesText):
+                        self.feedback.append(
+                            "No usable command was received. Return just one plain text command for the "
+                            "next safe step. Do not use tools or call functions. If the target is unclear, "
+                            'ask a short question with say "...".'
+                        )
                     self.extra_images = images_before + self.extra_images
                     turn -= 1  # the same turn again
                     continue

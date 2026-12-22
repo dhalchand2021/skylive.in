@@ -21,6 +21,7 @@ enum ApplicationNames {
         for key in keys {
             for tag in bundle.localizations {
                 let value: String?
+                #if compiler(>=6.1)
                 if #available(macOS 15.4, *), tag != "Base" {
                     value = bundle.localizedString(forKey: key, value: nil, table: "InfoPlist",
                                                    localizations: [Locale.Language(identifier: tag)])
@@ -28,6 +29,10 @@ enum ApplicationNames {
                     value = bundle.url(forResource: tag, withExtension: "lproj")
                         .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
                 }
+                #else
+                value = bundle.url(forResource: tag, withExtension: "lproj")
+                        .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
+                #endif
                 if value != key, equal(value) { return .localized }
             }
         }
