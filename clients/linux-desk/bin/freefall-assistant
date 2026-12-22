@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# freefall-assistant - launch the FreeFall desktop assistant on the owner's session.
+#
+# Derives the desktop session environment live, so the same launcher works from
+# a terminal, from the GNOME app grid, or over ssh. Native Wayland first, then
+# the GNOME Xwayland auth file, then plain DISPLAY. Never hardcodes a socket.
+#
+# usage: freefall-assistant [--selftest | --say TEXT | --listen | --config FILE]
+set -u
+
+APP_HOME=${FREEFALL_ASSISTANT_HOME:-/opt/freefall/app}
+SCRIPT="$APP_HOME/freefall-assistant.py"
+RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+
+export XDG_RUNTIME_DIR=$RUNTIME
+export XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
+export XDG_DATA_DIRS=${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$RUNTIME/bus" ]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNTIME/bus"
+fi
+
+backend=${FREEFALL_BACKEND:-}
+if [ -z "$backend" ]; then
+  if [ -S "$RUNTIME/${WAYLAND_DISPLAY:-wayland-0}" ]; then backend=wayland; else backend=x11; fi
+fi
+case $backend in
+  wayland)
+    export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+    export XDG_SESSION_TYPE=wayland
+    export GDK_BACKEND=wayland
+    ;;
+  x11)
+    unset WAYLAND_DISPLAY
+    unset WAYLAND_SOCKET
+    xauth=$(ls -1 "$RUNTIME"/.mutter-Xwaylandauth.* 2>/dev/null | head -n 1)
+    export DISPLAY=${DISPLAY:-:0}
+    if [ -n "$xauth" ] && [ -z "${XAUTHORITY:-}" ]; then
+      export XAUTHORITY=$xauth
+    fi
+    export XDG_SESSION_TYPE=x11
+    export GDK_BACKEND=x11
+    ;;
+  *)
+    echo "freefall-assistant: FREEFALL_BACKEND must be wayland or x11" >&2
+    exit 2
+    ;;
+esac
+
+if [ ! -f "$SCRIPT" ]; then
+  echo "freefall-assistant: missing $SCRIPT" >&2
+  exit 66
+fi
+if [ ! -s "$APP_HOME/assistant.json" ]; then
+  echo "freefall-assistant: missing $APP_HOME/assistant.json" >&2
+  exit 66
+fi
+
+exec python3 "$SCRIPT" "$@"

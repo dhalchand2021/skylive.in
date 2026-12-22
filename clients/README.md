@@ -36,6 +36,13 @@ the bound app), guide (explain, point and draw; the client refuses every
 acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
+## Linux desk (GNOME, Python)
+
+`linux-desk/` is a small floating window in which the agent works on a desktop
+of its own, shown live as picture in picture, while you keep using yours. Other
+agents can drive it over MCP. Its own README covers install, logins and safety:
+`linux-desk/README.md`. Tests: `pytest tests/linux_desk`.
+
 ## Linux client
 
 ```

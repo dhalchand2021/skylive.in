@@ -1,0 +1,292 @@
+#!/usr/bin/python3
+"""Capture PipeWire audio and measure its RMS and peak."""
+
+import argparse
+import array
+import json
+import math
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import subprocess
+import sys
+import time
+import wave
+
+
+RATE = 16000
+CHANNELS = 1
+SILENCE_FLOOR = 0.015
+MIN_ACTIVE_MS = 200
+DEFAULT_SECONDS = 3
+CHUNK_BYTES = 3200
+
+
+def fail(message, code):
+    print(f"ffs-hear: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def audio_status():
+    result = subprocess.run(
+        ["wpctl", "status"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=5,
+    )
+    if result.returncode != 0:
+        fail(f"wpctl status failed: {result.stderr.strip()}", 4)
+    lines = result.stdout.splitlines()
+    audio = []
+    in_audio = False
+    for line in lines:
+        if line.startswith("Audio"):
+            in_audio = True
+            audio.append(line)
+            continue
+        if in_audio and line.startswith("Video"):
+            break
+        if in_audio:
+            audio.append(line)
+    default_id = None
+    sources = []
+    in_sources = False
+    for line in audio:
+        if "├─ Sources:" in line or "└─ Sources:" in line:
+            in_sources = True
+            continue
+        if in_sources and ("├─ Filters:" in line or "└─ Filters:" in line or "├─ Streams:" in line or "└─ Streams:" in line):
+            break
+        if in_sources:
+            match = re.search(r"(\*?)\s+(\d+)\.\s+(.+?)\s+\[vol:", line)
+            if match:
+                marker, serial, description = match.groups()
+                sources.append((serial, description, marker == "*"))
+                if marker == "*":
+                    default_id = serial
+    return lines, audio, sources, default_id
+
+
+def default_source():
+    """Node name of the microphone to use, None without one.
+
+    The default source if it is a microphone. With none usable PipeWire names a speaker here and records what is
+    playing, so then: a connected Bluetooth headset, else nothing. (wpctl ids do not work as a pw-record target.)"""
+    shown = subprocess.run(["wpctl", "inspect", "@DEFAULT_AUDIO_SOURCE@"], capture_output=True, text=True, timeout=5)
+    props = dict(re.findall(r'([\w.]+) = "([^"]*)"', shown.stdout)) if shown.returncode == 0 else {}
+    if props.get("media.class") == "Audio/Source" and props.get("node.name"):
+        return props["node.name"]
+    dump = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5)
+    for item in json.loads(dump.stdout or "[]") if dump.returncode == 0 else []:
+        props = (item.get("info") or {}).get("props") or {}
+        if props.get("media.class") == "Audio/Source" and str(props.get("node.name")).startswith("bluez_input."):
+            return props["node.name"]
+    return None
+
+
+def write_wav(path, pcm):
+    with wave.open(str(path), "wb") as output:
+        output.setnchannels(CHANNELS)
+        output.setsampwidth(2)
+        output.setframerate(RATE)
+        output.writeframes(pcm)
+
+
+def measure(pcm):
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    count = len(samples)
+    if count:
+        squared = sum(sample * sample for sample in samples)
+        rms = math.sqrt(squared / count) / 32768.0
+        peak = max(abs(sample) for sample in samples) / 32768.0
+    else:
+        rms = 0.0
+        peak = 0.0
+    return {
+        "bytes": 44 + len(pcm),
+        "ms": round(count * 1000 / RATE),
+        "rms": round(rms, 6),
+        "peak": round(peak, 6),
+        "frames": count,
+    }
+
+
+SETTLE = 3  # first windows: a Bluetooth headset clicks while it switches to its microphone
+
+
+def speech_level(levels):
+    """Loudness that counts as speech for this microphone: three times its background, within sane limits."""
+    heard = sorted(levels[SETTLE:])
+    return min(SILENCE_FLOOR, max(0.007, 3 * heard[len(heard) // 5])) if heard else SILENCE_FLOOR
+
+
+def speech_ms(levels):
+    """Milliseconds of speech in 100 ms loudness windows."""
+    floor = speech_level(levels)
+    return 100 * sum(level > floor for level in levels[SETTLE:])
+
+
+def quiet_ms(levels):
+    """Milliseconds of silence at the end."""
+    floor, quiet = speech_level(levels), 0
+    for level in reversed(levels[SETTLE:]):
+        if level > floor:
+            break
+        quiet += 100
+    return quiet
+
+
+def stop_record(process):
+    if process.poll() is not None:
+        return process.returncode
+    process.terminate()
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=2)
+    return process.returncode
+
+
+def capture(seconds, maximum=None, silence_ms=None):
+    process = subprocess.Popen(
+        [
+            "pw-record",
+            "--rate",
+            str(RATE),
+            "--channels",
+            str(CHANNELS),
+            "--format",
+            "s16",
+            "--target",
+            DEFAULT_SOURCE,
+            "-",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    pcm = bytearray()
+    silence_need_ms = silence_ms if silence_ms is not None else 700
+    started = time.monotonic()
+    target_bytes = round(RATE * seconds * 2) if maximum is None else None
+    deadline = started + (maximum if maximum is not None else seconds)
+    levels, pending = [], bytearray()
+    returncode = None
+    try:
+        while True:
+            now = time.monotonic()
+            if maximum is not None and now - started >= maximum:
+                break
+            if target_bytes is not None and len(pcm) >= target_bytes:
+                break
+            timeout = deadline - now
+            if timeout <= 0:
+                break
+            ready, _, _ = select.select([process.stdout], [], [], timeout)
+            if not ready:
+                break
+            remaining = target_bytes - len(pcm) if target_bytes is not None else CHUNK_BYTES
+            data = process.stdout.read(min(CHUNK_BYTES, remaining))
+            if not data:
+                returncode = process.wait()
+                break
+            data = data[: len(data) & ~1]
+            pcm.extend(data)
+            pending.extend(data)
+            while len(pending) >= CHUNK_BYTES:
+                levels.append(measure(bytes(pending[:CHUNK_BYTES]))["rms"])
+                del pending[:CHUNK_BYTES]
+            if silence_ms is not None and speech_ms(levels) >= MIN_ACTIVE_MS and quiet_ms(levels) >= silence_need_ms:
+                break
+    finally:
+        returncode = stop_record(process)
+        process.stdout.close()
+    if target_bytes is not None and returncode not in (None, 0) and not pcm:
+        fail(f"pw-record exited {returncode}", 4)
+    if maximum is not None and returncode not in (None, 0) and not pcm:
+        fail(f"pw-record exited {returncode}", 4)
+    return bytes(pcm), speech_ms(levels)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="ffs-hear",
+        usage="ffs-hear [options]",
+        add_help=False,
+    )
+    parser.add_argument("--seconds", type=float)
+    parser.add_argument("--max", dest="maximum", type=float)
+    parser.add_argument("--silence-ms", type=float)
+    parser.add_argument("--out")
+    parser.add_argument("--list-devices", action="store_true")
+    parser.add_argument("-h", "--help", action="help")
+    try:
+        options = parser.parse_args(argv)
+    except SystemExit as error:
+        if error.code != 0:
+            raise SystemExit(2) from error
+        raise
+    if options.seconds is not None and options.maximum is not None:
+        parser.print_usage(sys.stderr)
+        raise SystemExit(2)
+    if options.seconds is not None and not 0.1 <= options.seconds <= 600:
+        parser.print_usage(sys.stderr)
+        raise SystemExit(2)
+    if options.maximum is not None and not 0.1 <= options.maximum <= 600:
+        parser.print_usage(sys.stderr)
+        raise SystemExit(2)
+    if options.maximum is not None and options.silence_ms is not None and not 50 <= options.silence_ms <= 5000:
+        parser.print_usage(sys.stderr)
+        raise SystemExit(2)
+    return options
+
+
+def main():
+    options = parse_args(sys.argv[1:])
+    if shutil.which("wpctl") is None:
+        fail("wpctl is not installed", 4)
+    if shutil.which("pw-record") is None:
+        fail("pw-record is not installed", 4)
+    _, _, sources, default_id = audio_status()
+    if options.list_devices:
+        for serial, description, is_default in sources:
+            print(f"{'*' if is_default else ' '} {serial:>3}. {description}")
+        return 0
+    default_id = default_source()
+    if default_id is None:
+        fail("no microphone connected", 4)
+    global DEFAULT_SOURCE
+    DEFAULT_SOURCE = default_id
+    seconds = options.seconds if options.seconds is not None else DEFAULT_SECONDS
+    pcm, spoken_ms = capture(seconds, options.maximum, options.silence_ms)
+    out = Path(os.path.abspath(options.out)).resolve() if options.out else Path("/tmp") / "ffs-hear.wav"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    write_wav(out, pcm)
+    measurements = measure(pcm)
+    result = {
+        "WAV": str(out),
+        "BYTES": measurements["bytes"],
+        "MS": measurements["ms"],
+        "RMS": measurements["rms"],
+        "PEAK": measurements["peak"],
+        "SOURCE": default_id,
+        "SILENCE_FLOOR": SILENCE_FLOOR,
+    }
+    print(
+        f"WAV={result['WAV']} BYTES={result['BYTES']} MS={result['MS']} "
+        f"RMS={result['RMS']:.6f} PEAK={result['PEAK']:.6f}"
+    )
+    if spoken_ms < MIN_ACTIVE_MS:
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except OSError as error:
+        fail(str(error), 4)

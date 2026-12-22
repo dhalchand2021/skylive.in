@@ -1,0 +1,7 @@
+{
+  "uuid": "freefall-windows",
+  "name": "FreeFall Windows",
+  "description": "Lets the FreeFall Assistant list, focus, minimize and close windows on GNOME Wayland over the session D-Bus (org.freefall.Windows).",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "version": 3
+}

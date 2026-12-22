@@ -1,0 +1,10 @@
+[Unit]
+Description=FreeFall's own desktop (headless GNOME Shell shown inside the FreeFall window)
+
+[Service]
+ExecStart=/usr/local/lib/freefall-desktop
+# Chrome first: it writes new sign-ins to disk when asked to close
+ExecStop=-/usr/bin/python3 /opt/freefall/app/ff_chrome.py --quit
+ExecStopPost=/bin/rm -f %t/wayland-7
+KillMode=control-group
+TimeoutStopSec=12

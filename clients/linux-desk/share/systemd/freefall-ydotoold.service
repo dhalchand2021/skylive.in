@@ -1,0 +1,12 @@
+[Unit]
+Description=ydotool daemon for FreeFall Assistant (keyboard input into the focused window on Wayland)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/ydotoold --socket-path=%t/.ydotool_socket --socket-perm=0600 --mouse-off
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

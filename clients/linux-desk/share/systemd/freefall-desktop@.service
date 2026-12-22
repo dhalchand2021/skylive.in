@@ -1,0 +1,16 @@
+[Unit]
+Description=FreeFall desktop %i, for one agent (headless GNOME Shell)
+
+[Service]
+Environment=FREEFALL_DESK_NO=%i
+# the owner's own programs come first
+CPUWeight=50
+MemoryHigh=5G
+MemoryMax=6G
+MemorySwapMax=1G
+ExecStart=/usr/local/lib/freefall-desktop
+# Chrome first: it writes new sign-ins to disk when asked to close
+ExecStop=-/usr/bin/python3 /opt/freefall/app/ff_chrome.py --quit
+ExecStopPost=/bin/rm -f %t/wayland-7%i
+KillMode=control-group
+TimeoutStopSec=12
