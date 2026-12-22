@@ -367,7 +367,7 @@ public final class ClientSession {
 
     /// How long the brain has to answer session.create.
     var createdTimeout: Double = 10
-    public static let noAnswer = "The brain did not answer in time, so nothing was sent to it."
+    public static var noAnswer: String { L10n.t("The brain did not answer in time, so nothing was sent to it.") }
 
     /// session.created arrived. The brain the app started must prove it holds
     /// the owner token first; anything else listening on its port gets no
@@ -376,7 +376,7 @@ public final class ClientSession {
         if let expected = expectedBrainProof {
             guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
-                overlay?.model.showError("Another program answered as the brain")
+                overlay?.model.showError(L10n.t("Another program answered as the brain"))
                 events.disconnected(Self.unverifiedBrain)
                 close()
                 return false
@@ -392,7 +392,7 @@ public final class ClientSession {
         return true
     }
 
-    public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it."
+    public static var unverifiedBrain: String { L10n.t("Another program is answering on the brain's port and could not prove it is the brain Freefall started. Nothing was sent to it.") }
 
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
@@ -419,7 +419,7 @@ public final class ClientSession {
                 self?.events.log(e)
                 if e.contains("target app exited") { self?.capturing = false }
                 if e == ScreenCapturer.needsAccessibility {
-                    self?.overlay?.model.showError("Allow Accessibility to share the screen")
+                    self?.overlay?.model.showError(L10n.t("Allow Accessibility to share the screen"))
                     self?.events.error(ErrorEvent(code: "accessibility", message: e))
                 }
             }
@@ -446,11 +446,11 @@ public final class ClientSession {
         let cause = error as NSError
         let message: String
         if !permitted {
-            message = "Check Screen Recording permission"
+            message = L10n.t("Check Screen Recording permission")
         } else if cause.domain == "Freefall", cause.code == 2 {
-            message = source.options.targetApp == nil ? "Choose an app to share" : "Show the shared app's window"
+            message = source.options.targetApp == nil ? L10n.t("Choose an app to share") : L10n.t("Show the shared app's window")
         } else {
-            message = "Screen capture failed. Try reconnecting."
+            message = L10n.t("Screen capture failed. Try reconnecting.")
         }
         events.log("capture failed: \(cause.domain) (\(cause.code))")
         // Launching any app can trigger a retry in Private mode.
@@ -629,7 +629,7 @@ public final class ClientSession {
     /// frontmost app, so there the shared app must be frontmost. Nil = allowed.
     static func insertRefusal(mode: InputMode, targetApp: String?, targetFrontmost: Bool) -> String? {
         guard let app = targetApp, !app.isEmpty, mode == .drive, !targetFrontmost else { return nil }
-        return "off_target_app: Private mode inserts only into \(app); switch to it and try again"
+        return L10n.f("off_target_app: Private mode inserts only into %@; switch to it and try again", app)
     }
 
     /// Start the always-on live session (voice + screen). Audio then goes to

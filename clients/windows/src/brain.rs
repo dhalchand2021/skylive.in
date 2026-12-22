@@ -150,7 +150,7 @@ impl StartedBrain {
     fn printed(&self) -> String {
         let lines = self.output.lock().unwrap_or_else(|e| e.into_inner());
         if lines.is_empty() {
-            return " It printed nothing.".into();
+            return format!(" {}", freefall_client_core::i18n::t("win.printed_nothing"));
         }
         let mut text = String::from(" Its output:");
         for line in lines.iter() {
@@ -243,7 +243,10 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             if let Some(note) = moved {
                 eprintln!("{note}");
             }
-            eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
+            eprintln!(
+                "{}",
+                freefall_client_core::i18n::tf("win.starting_brain", &[("addr", &addr.to_string())])
+            );
             let token = owner::random_hex()?;
             let started = StartedBrain::start(command(&python, addr, &token), addr, wait)?;
             Ok(Ensured {

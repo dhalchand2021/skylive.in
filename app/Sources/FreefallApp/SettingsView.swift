@@ -7,6 +7,9 @@ struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
         case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
+        /// The sidebar and title text in the app's language (rawValue stays
+        /// the stable identifier).
+        var title: String { L10n.t(rawValue) }
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
@@ -34,7 +37,7 @@ struct SettingsView: View {
         NavigationSplitView {
             List(Pane.allCases, selection: $pane) { p in
                 Label {
-                    Text(p.rawValue).font(T.body)
+                    Text(p.title).font(T.body)
                 } icon: {
                     Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 20, height: 20)
@@ -58,7 +61,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
             .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                Text((pane ?? .general).title).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.top, 14)
             }
@@ -87,6 +90,7 @@ struct SettingsView: View {
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
             }
+            languageSection
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -121,6 +125,21 @@ struct SettingsView: View {
         }
     }
 
+    /// Interface language: follow the Mac (the default) or pick one of the
+    /// shipped languages. A change is saved at once and the app restarts to
+    /// reload every window in that language.
+    var languageSection: some View {
+        Section(header: FormHeader("Language")) {
+            Picker("Interface language", selection: Binding(get: { state.appLanguage },
+                                                            set: { state.setAppLanguage($0) })) {
+                Text("System default").tag("")
+                ForEach(AppLanguage.all, id: \.code) { Text($0.name).tag($0.code) }
+            }
+            Text("Follows your Mac's language until you choose one. Freefall restarts to apply a new language.")
+                .font(T.callout).foregroundStyle(P.ink2)
+        }
+    }
+
     var safetySection: some View {
         Section(header: FormHeader("Safety")) {
             Toggle(isOn: $state.confirmRisky) {
@@ -147,7 +166,7 @@ struct SettingsView: View {
                     ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
+                Text(state.pointerTolerance.note + " " + L10n.t("Used in Drive and Dry-run.")).font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -178,7 +197,7 @@ struct SettingsView: View {
                         state.model = ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        ForEach(BrainLaunch.providers, id: \.name) { Text(L10n.t($0.name)).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
@@ -192,10 +211,10 @@ struct SettingsView: View {
     var statusDot: some View {
         let (text, color): (String, Color) = {
             switch state.status {
-            case .connected: return ("Connected", P.landed)
-            case .connecting: return ("Connecting", P.hold)
-            case .unreachable: return ("Not reachable", P.cutaway)
-            case .off: return ("Not connected", P.ink3)
+            case .connected: return (L10n.t("Connected"), P.landed)
+            case .connecting: return (L10n.t("Connecting"), P.hold)
+            case .unreachable: return (L10n.t("Not reachable"), P.cutaway)
+            case .off: return (L10n.t("Not connected"), P.ink3)
             }
         }()
         return HStack(spacing: 5) {
@@ -255,8 +274,8 @@ struct SettingsView: View {
                 }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
-                     : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
+                     ? L10n.t("Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using.")
+                     : L10n.t("Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only."))
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.memoryEnabled {
                     Text(state.shownRecipients.isEmpty ? Disclosure.memoryLocal : Disclosure.memorySent)
@@ -275,7 +294,7 @@ struct SettingsView: View {
             appNotesSection
             Section(header: FormHeader("Permissions")) {
                 let granted = state.currentPermissions()
-                permissionRow("Screen Recording", granted.screenRecordingWorks) {
+                permissionRow(L10n.t("Screen Recording"), granted.screenRecordingWorks) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
                 permissionRow(ControlPermission.name(), granted.accessibility) {
@@ -287,8 +306,8 @@ struct SettingsView: View {
                 if let stale = InputReadiness.staleGrantNote(granted) {
                     Text(stale).font(T.callout).foregroundStyle(P.ink2)
                 }
-                permissionRow("Microphone", mic.status == .authorized,
-                              button: mic.status == .notDetermined ? "Allow" : "Open") {
+                permissionRow(L10n.t("Microphone"), mic.status == .authorized,
+                              button: mic.status == .notDetermined ? L10n.t("Allow") : L10n.t("Open")) {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
@@ -307,7 +326,7 @@ struct SettingsView: View {
         return apps
     }
 
-    func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
+    func permissionRow(_ name: String, _ ok: Bool, button: String = L10n.t("Open"), action: @escaping () -> Void) -> some View {
         LabeledContent(name) {
             HStack {
                 Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
@@ -375,7 +394,7 @@ struct SettingsView: View {
                             .font(T.callout).foregroundStyle(P.ink2)
                         if let m = LocalSpeechModel.named(state.speechModel) {
                             // The model wins over this switch, so off here does not mean Live can start.
-                            Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                            Text(L10n.f("%@ is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.", m.name))
                                 .font(T.callout).foregroundStyle(P.ink2)
                         }
                     }
@@ -384,7 +403,7 @@ struct SettingsView: View {
                     state.voiceLanguage = code
                     state.brainSettingsChanged()
                 })) {
-                    ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
+                    ForEach(BrainLaunch.Voice.languages, id: \.code) { Text(L10n.t($0.name)).tag($0.code) }
                 }
                 Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
                     .font(T.callout).foregroundStyle(P.ink2)
@@ -428,10 +447,10 @@ struct SettingsView: View {
                 }
                 .disabled(!state.voiceOn)
                 Text(state.voiceEngine == .system
-                     ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
+                     ? L10n.t("Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once.")
                      : (KeychainStore.has(account: "OPENAI_API_KEY")
-                        ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                        ? L10n.t("Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once.")
+                        : L10n.t("Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac.")))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -531,7 +550,7 @@ struct SettingsView: View {
             if let why = appNotes.error { Text(why).font(T.callout).foregroundStyle(.red) }
         }
         .confirmationDialog(
-            "Remove all notes for \(removeNotesApp ?? "this app")?",
+            L10n.f("Remove all notes for %@?", removeNotesApp ?? L10n.t("this app")),
             isPresented: Binding(get: { removeNotesApp != nil }, set: { if !$0 { removeNotesApp = nil } }),
             titleVisibility: .visible
         ) {
@@ -556,13 +575,13 @@ struct SettingsView: View {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
                         Text("Freefall").font(T.title)
-                        Text("Version \(Freefall.version). Open source, model-agnostic.").font(T.callout).foregroundStyle(P.ink2)
+                        Text(L10n.f("Version %@. Open source, model-agnostic.", Freefall.version)).font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
             }
             Section(header: FormHeader("Something not working?")) {
                 HStack {
-                    Button("Copy a report") { reportNote = state.pasteboard.write(state.diagnosticReport()) ? "Copied" : "Could not copy" }
+                    Button("Copy a report") { reportNote = state.pasteboard.write(state.diagnosticReport()) ? L10n.t("Copied") : L10n.t("Could not copy") }
                     if let reportNote { Text(reportNote).font(T.caption).foregroundStyle(P.ink2) }
                 }
                 Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)

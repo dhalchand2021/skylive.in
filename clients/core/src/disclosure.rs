@@ -12,6 +12,7 @@
 
 use std::net::IpAddr;
 
+use crate::i18n;
 use crate::protocol::SessionCreated;
 
 /// Specs that send nothing anywhere, including the speech models the brain
@@ -91,10 +92,30 @@ fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Who `spec` sends data to; None when it stays on this computer.
+/// The strings written by the original clients are consent keys. Keep them
+/// independent of the language and of future edits to the English catalog.
+pub(crate) struct Recipient {
+    pub key: String,
+    pub label: String,
+}
+
+impl Recipient {
+    pub fn plain(key: String) -> Self {
+        Self {
+            label: key.clone(),
+            key,
+        }
+    }
+}
+
+/// The consent key for `spec`; None when it stays on this computer.
 /// `base_url`: a self-hosted vendor's address as the brain reads it (None:
 /// not known here).
 pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    resolve(spec, base_url).map(|r| r.key)
+}
+
+fn resolve(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Option<Recipient> {
     let spec = spec.trim();
     if spec.is_empty() {
         return None;
@@ -106,34 +127,53 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
         return None;
     }
     if vendor == "structured" {
-        return recipient(rest, base_url); // structured:<provider spec>
+        return resolve(rest, base_url); // structured:<provider spec>
     }
     if (vendor == "jev" || vendor == "typesafe") && rest.to_ascii_lowercase().starts_with("openrouter:") {
-        return Some("OpenRouter".into());
+        return Some(Recipient::plain("OpenRouter".into()));
     }
     if let Some(label) = self_hosted(&vendor) {
         return match base_url(&vendor).filter(|u| !u.trim().is_empty()) {
             Some(url) if is_loopback(host(url.trim())) => None,
-            Some(url) => Some(format!("the {label} server at {}", host(url.trim()))),
+            Some(url) => {
+                let host = host(url.trim());
+                Some(Recipient {
+                    key: format!("the {label} server at {host}"),
+                    label: i18n::tf("disclosure.server_at", &[("label", label), ("host", host)]),
+                })
+            }
             // Ollama, LM Studio, vLLM and Nemotron default to this computer.
             None if vendor != "openai-compatible" => None,
-            None => Some(format!("the {label} server set in the brain's config")),
+            None => Some(Recipient {
+                key: format!("the {label} server set in the brain's config"),
+                label: i18n::tf("disclosure.server_config", &[("label", label)]),
+            }),
         };
     }
     let Some(company) = company(&vendor) else {
-        return Some(vendor); // unknown here: say what the brain said
+        return Some(Recipient::plain(vendor)); // unknown here: say what the brain said
     };
     match model_company(rest) {
-        Some(routed) if routed != company => Some(format!("{company} ({routed} model)")),
-        _ => Some(company.into()),
+        Some(routed) if routed != company => Some(Recipient {
+            key: format!("{company} ({routed} model)"),
+            label: i18n::tf("disclosure.routed", &[("company", company), ("routed", routed)]),
+        }),
+        _ => Some(Recipient::plain(company.into())),
     }
 }
 
 /// The brain itself, when `brain_url` is not on this computer: the screen
 /// goes to that machine before any model sees it.
 pub fn brain_recipient(brain_url: &str) -> Option<String> {
+    remote_brain(brain_url).map(|r| r.key)
+}
+
+fn remote_brain(brain_url: &str) -> Option<Recipient> {
     let host = host(brain_url.trim());
-    (!host.is_empty() && !is_loopback(host)).then(|| format!("the brain at {host}"))
+    (!host.is_empty() && !is_loopback(host)).then(|| Recipient {
+        key: format!("the brain at {host}"),
+        label: i18n::tf("disclosure.brain_at", &[("host", host)]),
+    })
 }
 
 /// `FREEFALL_<VENDOR>_BASE_URL` from this environment: what a brain
@@ -151,7 +191,7 @@ pub fn env_base_url(vendor: &str) -> Option<String> {
 fn recipients_with_jobs(
     created: &SessionCreated,
     base_url: &dyn Fn(&str) -> Option<String>,
-) -> Vec<(String, Vec<&'static str>)> {
+) -> Vec<(Recipient, Vec<&'static str>)> {
     // A job the brain did not report (an older brain) may leave the computer:
     // it is named as unknown. Speech-to-text the brain keeps here is not a job.
     let stt = if created.voice_local == Some(true) {
@@ -164,16 +204,19 @@ fn recipients_with_jobs(
         ("safety check", created.decider.as_deref().map(Some)),
         ("speech-to-text", stt),
     ];
-    let mut to: Vec<(String, Vec<&'static str>)> = Vec::new();
+    let mut to: Vec<(Recipient, Vec<&'static str>)> = Vec::new();
     for (job, spec) in jobs {
         let name = match spec {
-            None => "an unknown service".to_string(),
-            Some(spec) => match spec.and_then(|s| recipient(s, base_url)) {
+            None => Recipient {
+                key: "an unknown service".into(),
+                label: i18n::t("disclosure.unknown"),
+            },
+            Some(spec) => match spec.and_then(|s| resolve(s, base_url)) {
                 Some(name) => name,
                 None => continue,
             },
         };
-        match to.iter_mut().find(|(n, _)| *n == name) {
+        match to.iter_mut().find(|(n, _)| n.key == name.key) {
             Some((_, js)) => js.push(job),
             None => to.push((name, vec![job])),
         }
@@ -181,27 +224,49 @@ fn recipients_with_jobs(
     to
 }
 
-/// The hosted services the brain sends to, as the consent step names them.
+/// Consent keys for the hosted services the brain sends to.
 /// Empty when everything stays on this computer.
 pub fn recipients(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
     recipients_with_jobs(created, base_url)
         .into_iter()
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.key)
         .collect()
+}
+
+/// A remote brain also receives the screen, before any of its providers.
+pub(crate) fn consent_recipients(created: &SessionCreated, brain_url: &str) -> Vec<Recipient> {
+    recipients_with_jobs(created, &env_base_url)
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain(remote_brain(brain_url))
+        .collect()
+}
+
+/// What a brain job is called in the recipients line.
+fn job_label(job: &str) -> String {
+    let key = match job {
+        "planner" => "disclosure.job_planner",
+        "safety check" => "disclosure.job_safety",
+        "speech-to-text" => "disclosure.job_stt",
+        _ => return job.to_string(),
+    };
+    i18n::t(key)
 }
 
 /// One line for the start of a run: who receives what.
 pub fn line(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> String {
     let to = recipients_with_jobs(created, base_url);
     if to.is_empty() {
-        return "hosted services: none, the brain's planner, safety check and speech-to-text stay on this computer"
-            .into();
+        return i18n::t("disclosure.none");
     }
-    let parts: Vec<String> = to.iter().map(|(n, js)| format!("{n} ({})", js.join(", "))).collect();
-    format!(
-        "hosted services the brain sends screen, text or audio to: {}",
-        parts.join("; ")
-    )
+    let parts: Vec<String> = to
+        .iter()
+        .map(|(n, js)| {
+            let jobs: Vec<String> = js.iter().map(|job| job_label(job)).collect();
+            i18n::tf("disclosure.item", &[("name", &n.label), ("jobs", &jobs.join(", "))])
+        })
+        .collect();
+    i18n::tf("disclosure.line", &[("list", &parts.join("; "))])
 }
 
 #[cfg(test)]

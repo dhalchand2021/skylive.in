@@ -243,24 +243,13 @@ fn refusal(name: &str) -> Option<String> {
     // Windows Terminal holds many tabs, each running its own program, so
     // binding it could show or type into the wrong tab (public #919).
     if exe_matches(name, TERMINAL) {
-        return Some(
-            "Private mode cannot share Windows Terminal: its tabs can hold other programs, so \
-             the agent could see or type into the wrong one. Start the shell in a console window \
-             of its own (for example conhost.exe powershell) and name the shell instead (--private \
-             powershell)"
-                .to_string(),
-        );
+        return Some(freefall_client_core::i18n::t("win.terminal_refused"));
     }
     // ApplicationFrameHost draws the frame of every Store app. A frame whose
     // app cannot be read (suspended, starting) stays with it, so binding it
     // could share another Store app's window (public #1240).
     if exe_matches(name, FRAME_HOST_IMAGE) {
-        return Some(
-            "Private mode cannot share ApplicationFrameHost: it draws the frame of every Store \
-             app, so the agent could see another app. Name the Store app itself instead (for \
-             example Notepad or CalculatorApp)"
-                .to_string(),
-        );
+        return Some(freefall_client_core::i18n::t("win.framehost_refused"));
     }
     None
 }

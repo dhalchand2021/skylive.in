@@ -6,8 +6,9 @@ import Foundation
 /// told so in plain words, with a one-click way to a model that works.
 public enum ModelChoice {
     /// Shown wherever the Demo model is selected.
-    public static let demoNotice =
-        "This is the Demo model. It is a scripted demo: it shows a plan and where it would act, but it never clicks or types. Pick a real model to get work done."
+    public static var demoNotice: String {
+        L10n.t("This is the Demo model. It is a scripted demo: it shows a plan and where it would act, but it never clicks or types. Pick a real model to get work done.")
+    }
 
     /// What the popover offers when the selected model cannot do real work.
     public struct Offer: Equatable, Sendable {
@@ -40,17 +41,17 @@ public enum ModelChoice {
                              keySaved: (String) -> Bool) -> Offer? {
         guard needsRealModel(provider: name, keySaved: keySaved) else { return nil }
         let p = BrainLaunch.provider(named: name)
-        let why = p.scripted ? demoNotice : "\(p.name) needs a key before it can work."
+        let why = p.scripted ? demoNotice : L10n.f("%@ needs a key before it can work.", p.name)
         if chatgpt.usable {
-            return Offer(provider: ChatGPTPlan.providerName, title: "Use my ChatGPT plan",
-                         note: why + " You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key.")
+            return Offer(provider: ChatGPTPlan.providerName, title: L10n.t("Use my ChatGPT plan"),
+                         note: why + " " + L10n.t("You are signed in to ChatGPT in the Codex CLI, so Freefall can use that plan with no API key."))
         }
         if let ready = BrainLaunch.providers.first(where: { q in q.keyAccount.map(keySaved) ?? false }) {
-            return Offer(provider: ready.name, title: "Use \(ready.name)",
-                         note: why + " Your \(ready.name) key is already saved.")
+            return Offer(provider: ready.name, title: L10n.f("Use %@", ready.name),
+                         note: why + " " + L10n.f("Your %@ key is already saved.", ready.name))
         }
-        return Offer(provider: nil, title: "Pick a real model",
-                     note: why + (p.scripted ? "" : " Paste it in Settings > Models, or pick another model."))
+        return Offer(provider: nil, title: L10n.t("Pick a real model"),
+                     note: why + (p.scripted ? "" : " " + L10n.t("Paste it in Settings > Models, or pick another model.")))
     }
 
     /// Saving a key while the Demo model is selected selects that key's

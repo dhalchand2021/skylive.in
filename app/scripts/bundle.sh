@@ -118,6 +118,11 @@ make_app() {
     # The benchmark's model picks (best overall, best value, best local per
     # provider), read by the app for its defaults and the Models page.
     cp ../src/freefall/model_picks.json "$app/Contents/Resources/model_picks.json"
+    # Interface translations: Bundle.main loads <code>.lproj/Localizable.strings
+    # from Contents/Resources (AppLanguage.bootstrap picks the language).
+    if [ -d Resources/locales ]; then
+      cp -R Resources/locales/*.lproj "$app/Contents/Resources/"
+    fi
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then

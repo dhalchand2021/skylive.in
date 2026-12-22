@@ -47,17 +47,26 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
+        let mut value = || {
+            it.next()
+                .cloned()
+                .ok_or(crate::i18n::tf("runner.needs_value", &[("flag", flag.as_str())]))
+        };
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
-            "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
+            "--mode" => a.mode = Mode::parse(&value()?).ok_or(crate::i18n::t("runner.bad_mode"))?,
             "--private" => a.private = Some(value()?),
-            "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--seconds" => a.seconds = value()?.parse().map_err(|_| crate::i18n::t("runner.bad_seconds"))?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
-            "--help" | "-h" => return Err(USAGE.into()),
-            other => return Err(format!("unknown argument {other}\n{USAGE}")),
+            "--help" | "-h" => return Err(crate::i18n::t("runner.usage")),
+            other => {
+                return Err(crate::i18n::tf(
+                    "runner.unknown_arg",
+                    &[("other", other), ("usage", &crate::i18n::t("runner.usage"))],
+                ));
+            }
         }
     }
     // TODO(drive): drive stays refused until (1) a consent flow exists and
@@ -69,15 +78,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // refused outside the target in Private mode (keys::require_on_target).
     // All are built and tested with fakes; none has run on Windows yet.
     if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+        return Err(crate::i18n::t("runner.drive_consent"));
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
     if a.mode == Mode::Background && a.private.is_none() {
-        return Err("background mode acts on one app: add --private APP, for example --private notepad".into());
+        return Err(crate::i18n::t("runner.background_private"));
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
-        return Err("--text needs a non-empty request".into());
+        return Err(crate::i18n::t("runner.text_empty"));
     }
     Ok(a)
 }
@@ -89,6 +98,7 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
     pid: 4242,
     start_time: 1,
 };
+#[cfg(test)]
 const TASK_TIMEOUT: &str = "timed out before the task ended";
 /// Brain errors that refuse the request itself: the model has no key, a
 /// scripted demo model was asked to act outside dry-run, or the model spec
@@ -108,7 +118,7 @@ pub fn exit_code(result: Result<(), String>) -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("{}", crate::i18n::tf("runner.error", &[("error", e.as_str())]));
             if e.starts_with(ANOTHER_FREEFALL) {
                 ANOTHER_FREEFALL_EXIT
             } else {
@@ -208,7 +218,7 @@ pub fn run_with_output(
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
-        return Err(TASK_TIMEOUT.into());
+        return Err(crate::i18n::t("runner.timeout"));
     }
     let mut cfg = ClientConfig::new(client_name);
     // A brain this launch started proves its token before anything is sent
@@ -220,10 +230,10 @@ pub fn run_with_output(
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
             match backends.capture.displays().as_slice() {
-                [] => return Err("no display".into()),
+                [] => return Err(crate::i18n::t("runner.no_display")),
                 [only] => only.id,
                 displays => private_display(hooks.target, displays, &backends.capture.windows())
-                    .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
+                    .ok_or_else(|| crate::i18n::tf("runner.no_window", &[("name", &format!("{name:?}"))]))?,
             }
         } else {
             1
@@ -238,11 +248,14 @@ pub fn run_with_output(
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
-    output(format!("session {} with {}", created.session, created.brain));
+    output(crate::i18n::tf(
+        "runner.session",
+        &[("session", created.session.as_str()), ("brain", created.brain.as_str())],
+    ));
     if verified {
-        output("brain verified: it is the brain this launch started".into());
+        output(crate::i18n::t("runner.verified"));
     } else {
-        output(format!("{NOT_VERIFIED} at {}", a.brain));
+        output(crate::i18n::tf("runner.not_verified_at", &[("url", a.brain.as_str())]));
     }
     output(disclosure::line(&created, &disclosure::env_base_url));
     // No request, no frame: a bare launch (the Linux menu entry, the Windows
@@ -250,15 +263,12 @@ pub fn run_with_output(
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
     let Some(text) = &a.text else {
-        output(NO_SCREEN_SENT.into());
+        output(crate::i18n::t("runner.no_screen"));
         return Ok(());
     };
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
-        // A brain on another machine receives the screen itself.
-        let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
-        recipients.extend(disclosure::brain_recipient(&a.brain));
-        gate.check(&recipients, &mut output)?;
+        gate.check_named(&disclosure::consent_recipients(&created, &a.brain), &mut output)?;
     }
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
@@ -267,7 +277,7 @@ pub fn run_with_output(
     if !sent {
         // A refused first capture (Private-mode plan or guard) used to leave
         // no trace: the run exited 0 with nothing on screen (#793).
-        output("first capture sent no frame".into());
+        output(crate::i18n::t("runner.first_frame_none"));
     }
     c.send_text(text)?;
     let start = Instant::now();
@@ -284,13 +294,13 @@ pub fn run_with_output(
         ));
     }
     for s in &c.said {
-        output(format!("say: {s}"));
+        output(crate::i18n::tf("runner.say", &[("text", s.as_str())]));
     }
     if c.stopped() {
-        output("stopped: Esc pressed twice".into());
+        output(crate::i18n::t("runner.stopped_esc"));
     }
     if !released.is_empty() {
-        output(format!("released: {}", released.join(", ")));
+        output(crate::i18n::tf("runner.released", &[("list", &released.join(", "))]));
     }
     // Windows Background input refusals, one hint per command (public #900).
     for hint in c.refusal_hints() {
@@ -349,7 +359,7 @@ fn wait_for_task<T: Transport>(
         match event {
             Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
-                "stopped" => return Err("task stopped".into()),
+                "stopped" => return Err(crate::i18n::t("runner.task_stopped")),
                 _ => {}
             },
             // The brain refused the request before any task existed: no task
@@ -368,7 +378,7 @@ fn wait_for_task<T: Transport>(
             last_frame = elapsed();
         }
     }
-    Err(TASK_TIMEOUT.into())
+    Err(crate::i18n::t("runner.timeout"))
 }
 
 #[cfg(test)]

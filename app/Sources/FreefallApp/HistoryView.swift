@@ -1,5 +1,6 @@
 import FreefallClient
 import SwiftUI
+import FreefallCore
 
 /// History: tasks by day, each action with its six clocks
 /// (See, Send, Think, Act, App, Check). 780 x 520.
@@ -39,7 +40,7 @@ struct HistoryView: View {
         NavigationSplitView {
             List(selection: $selection) {
                 ForEach(groups, id: \.0) { g in
-                    Section(g.0) {
+                    Section(L10n.t(g.0)) {
                         ForEach(g.1) { t in row(t).tag(t.id) }
                     }
                 }
@@ -50,7 +51,7 @@ struct HistoryView: View {
             if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
                 detail(t)
             } else {
-                Text(Self.searchTerm(query).isEmpty ? "No tasks yet" : "No tasks match your search").font(T.body).foregroundStyle(P.ink2)
+                Text(Self.searchTerm(query).isEmpty ? L10n.t("No tasks yet") : L10n.t("No tasks match your search")).font(T.body).foregroundStyle(P.ink2)
             }
         }
         .tint(P.canopy)
@@ -115,10 +116,12 @@ struct HistoryView: View {
 
     func meta(_ t: TaskRecord, waited: Double) -> String {
         let cal = Calendar.current
-        let day = cal.isDateInToday(t.started) ? "Today" : cal.isDateInYesterday(t.started) ? "Yesterday"
+        let day = cal.isDateInToday(t.started) ? L10n.t("Today") : cal.isDateInYesterday(t.started) ? L10n.t("Yesterday")
             : t.started.formatted(.dateTime.day().month(.abbreviated))
-        var s = "\(day) \(t.started.formatted(date: .omitted, time: .shortened)) · \(t.mode.capitalized) · \(t.steps.count) actions · \(String(format: "%.1f s", t.duration))"
-        if waited > 0 { s += String(format: ", %.1f s of it waiting for you", waited / 1000) }
+        var s = L10n.f("%@ %@ · %@ · %@ · %@", day, t.started.formatted(date: .omitted, time: .shortened),
+                       L10n.t(t.mode.capitalized), String(format: L10n.plural(t.steps.count, "%d action", "%d actions"), t.steps.count),
+                       L10n.f("%.1f s", t.duration))
+        if waited > 0 { s += L10n.f(", %.1f s of it waiting for you", waited / 1000) }
         return s
     }
 
@@ -130,7 +133,7 @@ struct HistoryView: View {
             ForEach(0..<6) { i in
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 2).fill(Self.clockColors[i]).frame(width: 8, height: 8)
-                    Text(Self.clockNames[i]).font(T.caption).foregroundStyle(P.ink2)
+                    Text(L10n.t(Self.clockNames[i])).font(T.caption).foregroundStyle(P.ink2)
                 }
             }
             HStack(spacing: 4) {
@@ -171,17 +174,17 @@ struct HistoryView: View {
                 }
                 .frame(width: width, height: 10, alignment: .leading)
                 if let waited = s.waitedMs, waited > 0 {
-                    Text(String(format: "waited %.1f s for you", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.hold)
+                    Text(L10n.f("waited %.1f s for you", waited / 1000)).font(.system(size: 9.5)).foregroundStyle(P.hold)
                 }
             }
-            .help(zip(Self.clockNames, values).map { "\($0) \(Int($1)) ms" }.joined(separator: "  "))
+            .help(zip(Self.clockNames, values).map { L10n.f("%@ %d ms", L10n.t($0), Int($1)) }.joined(separator: "  "))
             Spacer()
             Text(String(format: "%.2f s", s.totalMs / 1000)).font(T.monoStrong.monospacedDigit()).foregroundStyle(P.ink)
                 .fixedSize().frame(width: 58, alignment: .trailing)
         }
         .padding(.vertical, 9)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Action \(n), \(s.text), \(String(format: "%.1f", s.totalMs / 1000)) seconds: think \(Int(s.think ?? 0)) milliseconds, act \(Int(s.act ?? 0))")
+        .accessibilityLabel(L10n.f("Action %d, %@, %.1f seconds: think %d milliseconds, act %d", n, s.text, s.totalMs / 1000, Int(s.think ?? 0), Int(s.act ?? 0)))
     }
 }
 

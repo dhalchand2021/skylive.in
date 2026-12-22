@@ -3,6 +3,20 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct DisclosureTests {
+    @Test func recipientKeysMatchExistingConsentAcrossPlannerAndBrainReports() {
+        let recipients = Disclosure.destinations(
+            provider: "OpenRouter", model: "google/demo", liveProvider: nil, openAIKey: false,
+            brainSpecs: ["openrouter:google/demo", "structured:vllm:demo", Disclosure.unknownSpeechSpec],
+            baseURL: { _ in "http://gpu.lan:8080/v1" })
+        let original = ["OpenRouter (Google model)", "the vLLM server at gpu.lan", "an unknown speech-to-text service"]
+        #expect(recipients.map(\.key) == original)
+        let saved = Disclosure.Consent(accepted: Set(original))
+        #expect(saved.covers(recipients.map(\.key)))
+        let changed = Disclosure.destinations(provider: "OpenRouter", model: "anthropic/demo",
+                                              liveProvider: nil, openAIKey: false)
+        #expect(!saved.covers(changed.map(\.key)))
+    }
+
     @Test func firstRunTextNamesTheProvider() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"])
             == "Freefall sends your screen, your voice and the text of the app you are using to OpenAI, while it is running.")

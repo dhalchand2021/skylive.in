@@ -239,20 +239,20 @@ public enum DrawWords {
     public static func done(_ d: DrawSpec) -> String {
         let what: String
         switch d.shape {
-        case .box, .highlight: what = "Highlighted"
-        case .circle, .ellipse: what = "Circled"
-        case .line: what = "Drew a line"
-        case .arrow: what = "Drew an arrow"
-        case .stroke, .pen: what = "Drew"
-        case .marker: what = "Marked"
-        case .step: what = "Showed step \(d.step ?? 1)"
-        case .label, .text: what = "Labelled"
-        case .card: what = "Showed a note"
-        case .erase: return "Erased a drawing"
-        case .answer: return "Answered"
+        case .box, .highlight: what = L10n.t("Highlighted")
+        case .circle, .ellipse: what = L10n.t("Circled")
+        case .line: what = L10n.t("Drew a line")
+        case .arrow: what = L10n.t("Drew an arrow")
+        case .stroke, .pen: what = L10n.t("Drew")
+        case .marker: what = L10n.t("Marked")
+        case .step: what = L10n.f("Showed step %d", d.step ?? 1)
+        case .label, .text: what = L10n.t("Labelled")
+        case .card: what = L10n.t("Showed a note")
+        case .erase: return L10n.t("Erased a drawing")
+        case .answer: return L10n.t("Answered")
         }
         guard let t = d.text, !t.isEmpty, d.shape != .card else { return what }
-        return "\(what) \"\(t.prefix(40))\""
+        return L10n.f("%@ \"%@\"", what, String(t.prefix(40)))
     }
 }
 

@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::disclosure::Recipient;
+use crate::i18n;
+
 /// The file the accepted recipients live in, under `~/.freefall`.
 pub const FILE: &str = "client-consent.json";
 
@@ -71,48 +74,64 @@ impl Gate {
     fn remember(&self, accepted: BTreeSet<String>) -> Result<(), String> {
         let Some(path) = &self.path else { return Ok(()) };
         if let Some(dir) = path.parent() {
-            create_private_dir(dir).map_err(|e| format!("cannot keep the consent in {}: {e}", dir.display()))?;
+            create_private_dir(dir).map_err(|e| {
+                i18n::tf(
+                    "consent.cannot_store",
+                    &[("path", &dir.display().to_string()), ("error", &e.to_string())],
+                )
+            })?;
         }
         let text = serde_json::to_string_pretty(&Stored { accepted }).expect("a set of strings serializes");
-        std::fs::write(path, text).map_err(|e| format!("cannot keep the consent in {}: {e}", path.display()))
+        std::fs::write(path, text).map_err(|e| {
+            i18n::tf(
+                "consent.cannot_store",
+                &[("path", &path.display().to_string()), ("error", &e.to_string())],
+            )
+        })
     }
 
     /// Ok once the user accepted every name in `recipients` (now or on an
     /// earlier run); an error, and no frame, otherwise. `output` gets the
     /// line that says which way it went.
     pub fn check(&mut self, recipients: &[String], output: &mut dyn FnMut(String)) -> Result<(), String> {
+        let names: Vec<_> = recipients.iter().cloned().map(Recipient::plain).collect();
+        self.check_named(&names, output)
+    }
+
+    pub(crate) fn check_named(
+        &mut self,
+        recipients: &[Recipient],
+        output: &mut dyn FnMut(String),
+    ) -> Result<(), String> {
         let before = self.accepted();
-        let new: Vec<&String> = recipients
+        let new: Vec<&str> = recipients
             .iter()
-            .filter(|r| !before.as_ref().is_some_and(|a| a.contains(*r)))
+            .filter(|r| !before.as_ref().is_some_and(|a| a.contains(&r.key)))
+            .map(|r| r.label.as_str())
             .collect();
         if before.is_some() && new.is_empty() {
-            output("consent: accepted on an earlier run for these recipients".into());
+            output(i18n::t("consent.accepted_earlier"));
             output_sharing(&self.sharing, output);
             return Ok(());
         }
         let whom = if recipients.is_empty() {
-            "the brain on this computer; it names no hosted service".to_string()
+            i18n::t("consent.this_computer")
         } else {
-            recipients.join(", ")
+            recipients
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         if self.yes {
-            output(format!("consent: accepted with --yes for {whom}"));
+            output(i18n::tf("consent.accepted_yes", &[("whom", &whom)]));
         } else {
             let changed = if before.is_some() {
-                let names: Vec<&str> = new.iter().map(|s| s.as_str()).collect();
-                format!(
-                    " The recipients changed since you last accepted: {} is new.",
-                    names.join(", ")
-                )
+                i18n::tf("consent.changed", &[("names", &new.join(", "))])
             } else {
                 String::new()
             };
-            let question = format!(
-                "Freefall sends your screen, the text you type and the text of the app you use to {whom}, \
-                 while this run lasts.{changed} No screen is sent before you accept. \
-                 Press Enter to accept, or type n and Enter to stop: "
-            );
+            let question = i18n::tf("consent.question", &[("whom", &whom), ("changed", &changed)]);
             let answer = (self.ask)(&question);
             let yes = answer.as_deref().is_some_and(|a| {
                 let a = a.trim().to_ascii_lowercase();
@@ -120,17 +139,14 @@ impl Gate {
             });
             if !yes {
                 return Err(match answer {
-                    None => "no screen sent: Freefall needs your yes before the first frame, and no one could \
-                             answer (no terminal). Run it in a terminal, or add --yes to accept the recipients \
-                             it names."
-                        .into(),
-                    Some(_) => "no screen sent: you did not accept".into(),
+                    None => i18n::t("consent.no_terminal"),
+                    Some(_) => i18n::t("consent.not_accepted"),
                 });
             }
-            output(format!("consent: accepted for {whom}"));
+            output(i18n::tf("consent.accepted", &[("whom", &whom)]));
         }
         let mut accepted = before.unwrap_or_default();
-        accepted.extend(recipients.iter().cloned());
+        accepted.extend(recipients.iter().map(|r| r.key.clone()));
         self.remember(accepted)?;
         output_sharing(&self.sharing, output);
         Ok(())
@@ -216,6 +232,31 @@ mod tests {
             answers.pop().flatten()
         });
         (Gate::new(Some(path.to_path_buf()), yes, ask), asked)
+    }
+
+    #[test]
+    fn a_new_label_is_not_a_new_recipient_and_a_matching_label_is_not_consent() {
+        let d = dir("translated");
+        let path = d.join(FILE);
+        let original = "OpenRouter (Google model)";
+        let label = "OpenRouter (модель Google)";
+        let (mut g, asked) = gate(&path, false, &[Some("yes"), None]);
+        let mut recipient = Recipient {
+            key: original.into(),
+            label: label.into(),
+        };
+        g.check_named(std::slice::from_ref(&recipient), &mut |_| {}).unwrap();
+        assert!(asked.borrow()[0].contains(label));
+        assert_eq!(g.accepted().unwrap(), BTreeSet::from([original.to_string()]));
+        g.check(&names(&[original]), &mut |_| {}).unwrap();
+        assert_eq!(asked.borrow().len(), 1);
+
+        // Even an identical translation must not authorize a different route.
+        recipient.key = "OpenRouter (Anthropic model)".into();
+        assert!(g.check_named(&[recipient], &mut |_| {}).is_err());
+        assert_eq!(asked.borrow().len(), 2);
+        assert_eq!(g.accepted().unwrap(), BTreeSet::from([original.to_string()]));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

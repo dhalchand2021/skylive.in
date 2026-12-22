@@ -1,0 +1,6 @@
+/* Freefall — InfoPlist */
+"NSScreenCaptureUsageDescription" = "Freefall はご質問の内容を確認し、自分の作業を点検するために画面を見ます。";
+"NSMicrophoneUsageDescription" = "通話キーを押している間、Freefall はマイクで聞き取り、音声で依頼できます。";
+"NSSpeechRecognitionUsageDescription" = "音声設定が押して話す内容を文字起こしできない場合、Freefall はこの Mac で Apple の音声認識を使用します。そのために送信されるものはありません。";
+"NSAppleEventsUsageDescription" = "Freefall はあなたの依頼で Mac のアプリを操作するとき、Apple イベントを使用します。";
+"NSAccessibilityUsageDescription" = "Freefall はアクセシビリティを使ってボタンの押下やアプリへの文字入力を代行し、マウスやキーボードに触れた瞬間に停止します。";

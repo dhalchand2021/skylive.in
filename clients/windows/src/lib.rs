@@ -33,6 +33,7 @@ pub mod win;
 
 use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
+use freefall_client_core::i18n;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 
 pub const CLIENT_NAME: &str = concat!(
@@ -45,21 +46,16 @@ pub const CLIENT_NAME: &str = concat!(
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
-        Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        Some(name) => i18n::tf("what.private", &[("name", name.as_str())]),
+        None => i18n::t("what.screen"),
     };
-    format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
-         Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
-         Esc twice may not reach Freefall while a window running as administrator has focus; \
-         click another window first, or close this terminal to stop.",
-        a.brain
-    )
+    i18n::tf("win.disclosure", &[("what", &what), ("brain", a.brain.as_str())])
 }
 
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
+    detect_language();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
@@ -79,6 +75,24 @@ pub fn main() -> i32 {
     };
     runner::exit_code(result)
 }
+
+/// Picks the UI language from the Windows display language
+/// (`GetUserDefaultLocaleName`), for example "zh-CN" -> Simplified Chinese.
+/// `FREEFALL_LANG` still wins when set.
+#[cfg(windows)]
+fn detect_language() {
+    use windows::Win32::Globalization::GetUserDefaultLocaleName;
+    let mut buf = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+    // SAFETY: `buf` is a valid writable buffer of 85 UTF-16 code units.
+    let len = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    if len > 1 {
+        let tag = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+        i18n::set_language(&tag);
+    }
+}
+
+#[cfg(not(windows))]
+fn detect_language() {}
 
 /// A real run, with the bundled brain started first when none listens
 /// (public #1213), before anything is shared.
@@ -124,7 +138,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
 /// one. Only for a brain this run did not start.
 pub fn explain(error: String) -> String {
     if error.starts_with("cannot reach the brain:") {
-        format!("{error}\n{}", brain::START_HINT)
+        format!("{error}\n{}", i18n::t("win.start_hint"))
     } else {
         error
     }
@@ -156,7 +170,7 @@ fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<
         consent: Some(Gate::terminal(a.yes)),
         owner_token,
     };
-    Err("the real Windows backends run on Windows only; use --fake here".into())
+    Err(i18n::t("win.fake_only"))
 }
 
 #[cfg(test)]

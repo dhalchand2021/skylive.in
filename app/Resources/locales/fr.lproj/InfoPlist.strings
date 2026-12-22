@@ -1,0 +1,6 @@
+/* Freefall — InfoPlist */
+"NSScreenCaptureUsageDescription" = "Freefall regarde votre écran pour voir ce sur quoi vous l’interrogez et vérifier son propre travail.";
+"NSMicrophoneUsageDescription" = "Freefall écoute par le microphone tant que vous maintenez la touche de parole, pour que vous puissiez demander des choses à la voix.";
+"NSSpeechRecognitionUsageDescription" = "Quand votre réglage vocal ne peut pas transcrire un appuyer-pour-parler, Freefall utilise la reconnaissance vocale d’Apple sur ce Mac. Rien n’est envoyé pour cela.";
+"NSAppleEventsUsageDescription" = "Freefall utilise les événements Apple pour contrôler des apps de votre Mac quand vous le lui demandez.";
+"NSAccessibilityUsageDescription" = "Freefall utilise l’accessibilité pour appuyer sur des boutons et saisir du texte dans les apps à votre place, et pour s’arrêter dès que vous touchez la souris ou le clavier.";
