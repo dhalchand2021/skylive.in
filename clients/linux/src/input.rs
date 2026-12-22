@@ -8,7 +8,7 @@
 
 use freefall_client_core::backend::Input;
 use freefall_client_core::lines::Button;
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 
@@ -76,6 +76,53 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
         }
     }
     Ok(out)
+}
+
+/// Emit `events` one `PlannedEvent` at a time while tracking held keys and buttons.
+/// If any operation fails mid-batch, releases everything currently held before failing.
+pub fn post_events(
+    held: &mut Held,
+    events: &[PlannedEvent],
+    mut emit: impl FnMut(&Op) -> Result<(), String>,
+) -> Result<(), String> {
+    for event in events {
+        for op in ops(std::slice::from_ref(event))? {
+            if let Err(err) = emit(&op) {
+                for rel in held.let_go_events() {
+                    if let Ok(rel_ops) = ops(std::slice::from_ref(&rel)) {
+                        for rop in &rel_ops {
+                            let _ = emit(rop);
+                        }
+                    }
+                }
+                held.clear();
+                return Err(err);
+            }
+        }
+        held.apply(event);
+    }
+    Ok(())
+}
+
+/// Release every key and button currently tracked in `held`.
+pub fn release_held(
+    held: &mut Held,
+    let_go: bool,
+    mut emit: impl FnMut(&Op) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let names = held.names();
+    if names.is_empty() {
+        return Ok(names);
+    }
+    let events = if let_go {
+        held.let_go_events()
+    } else {
+        held.release_events()
+    };
+    let res = post_events(&mut Held::default(), &events, &mut emit);
+    held.clear();
+    res?;
+    Ok(names)
 }
 
 pub const BACKGROUND_REFUSAL: &str = "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys need drive mode";
@@ -191,5 +238,35 @@ mod tests {
         let r = i.post(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }], Mode::Background, None);
         assert_eq!(r, Err(BACKGROUND_REFUSAL.into()));
         assert!(i.post(&[], Mode::Guide, None).is_err());
+    }
+
+    #[test]
+    fn post_events_tracks_and_releases_held_keys_and_buttons() {
+        let mut held = Held::default();
+        let mut emitted = Vec::new();
+        post_events(
+            &mut held,
+            &[
+                PlannedEvent::MouseMove { x: 10.0, y: 20.0 },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::KeyDown { key: "ctrl".into() },
+                PlannedEvent::MouseMove { x: 50.0, y: 60.0 },
+            ],
+            |op| {
+                emitted.push(op.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(held.names(), vec!["ctrl", "mouse_left"]);
+        let mut released_ops = Vec::new();
+        let released = release_held(&mut held, true, |op| {
+            released_ops.push(op.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(released, vec!["ctrl", "mouse_left"]);
+        assert!(held.is_empty());
+        assert!(matches!(released_ops.first(), Some(Op::Motion { x, y }) if *x == 10.0 && *y == 20.0));
     }
 }
