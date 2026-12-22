@@ -69,6 +69,20 @@ impl Portal {
     where
         B: serde::Serialize + zbus::zvariant::DynamicType,
     {
+        self.request_with_timeout(iface, method, token, body, RESPONSE_TIMEOUT)
+    }
+
+    fn request_with_timeout<B>(
+        &self,
+        iface: &str,
+        method: &str,
+        token: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<HashMap<String, OwnedValue>, String>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
         let unique = self
             .conn
             .unique_name()
@@ -98,13 +112,16 @@ impl Portal {
         self.conn
             .call_method(Some(DESTINATION), OBJECT, Some(iface), method, body)
             .map_err(e)?;
-        let msg = match answered.recv_timeout(RESPONSE_TIMEOUT) {
+        let msg = match answered.recv_timeout(timeout) {
             Ok(Some(msg)) => msg,
             Ok(None) => return Err("the portal went away".into()),
             Err(_) => {
+                // The response iterator owns a connection clone. Close it to
+                // release the blocked waiter when the portal never responds.
+                let _ = self.conn.clone().close();
                 return Err(format!(
                     "the portal did not answer {method} within {} s",
-                    RESPONSE_TIMEOUT.as_secs()
+                    timeout.as_secs_f64()
                 ));
             }
         };
@@ -549,6 +566,52 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SilentPortal;
+
+    #[zbus::interface(name = "org.freedesktop.portal.ScreenCast")]
+    impl SilentPortal {
+        fn create_session(&self) -> OwnedObjectPath {
+            OwnedObjectPath::try_from("/org/freedesktop/portal/desktop/request/test/test").unwrap()
+        }
+    }
+
+    #[test]
+    #[ignore = "starts a private dbus-daemon"]
+    fn timed_out_request_releases_its_bus_connection() {
+        use zbus::blocking::fdo::DBusProxy;
+
+        let bus = crate::test_bus::TestBus::start();
+        let connect = || bus.connection().method_timeout(CALL_TIMEOUT).build().unwrap();
+        let service = connect();
+        service.request_name(DESTINATION).unwrap();
+        service.object_server().at(OBJECT, SilentPortal).unwrap();
+        let client = Portal {
+            conn: connect(),
+            tokens: 0,
+        };
+        let name = client.conn.unique_name().unwrap().to_owned();
+        let dbus = DBusProxy::new(&service).unwrap();
+        assert!(dbus.name_has_owner(name.clone().into()).unwrap());
+        let error = client
+            .request_with_timeout(
+                "org.freedesktop.portal.ScreenCast",
+                "CreateSession",
+                "test",
+                &(),
+                Duration::from_millis(30),
+            )
+            .unwrap_err();
+        assert!(error.contains("did not answer CreateSession within 0.03 s"), "{error}");
+        drop(client);
+        for _ in 0..100 {
+            if !dbus.name_has_owner(name.clone().into()).unwrap() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed-out request kept its bus connection alive");
+    }
 
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
         parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))
