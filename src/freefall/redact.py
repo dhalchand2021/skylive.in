@@ -158,17 +158,20 @@ def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     if not text:
         return text
     text = text[:MAX_SCAN]
-    # Longest first across ALL sources: replacing a short prefix value first
-    # would leave the tail of a longer secret it prefixes visible.
-    candidates = (*proxy_passwords(), *extra)
-    values = sorted(
-        {*configured_secrets(), *(v for v in candidates if v and len(v) >= _MIN_SECRET_LEN)}, key=len, reverse=True
-    )
-    for value in values:
-        if value in text:
-            text = text.replace(value, MARK)
     if "://" in text:
         text = _TOKEN.sub(_scrub_url_credentials, text)
+    # Longest first across ALL sources: replacing a short prefix value first
+    # would leave the tail of a longer secret it prefixes visible. Configured
+    # env vars keep the _MIN_SECRET_LEN floor (configured_secrets), while proxy
+    # passwords and caller-provided `extra` values are known credentials and
+    # are scrubbed at any non-empty length (public #2074). A single-pass regex
+    # that includes MARK prevents short secrets (e.g. "red") from rewriting
+    # already-inserted "[redacted]" markers.
+    candidates = (*proxy_passwords(), *extra)
+    values = sorted({*configured_secrets(), *(v for v in candidates if v)}, key=len, reverse=True)
+    if values:
+        tokens = sorted({MARK, *values}, key=len, reverse=True)
+        text = re.compile("|".join(re.escape(v) for v in tokens)).sub(lambda _: MARK, text)
     for pattern, repl in _PATTERNS:
         text = pattern.sub(repl, text)
     return text
