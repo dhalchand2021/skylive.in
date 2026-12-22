@@ -32,6 +32,41 @@ def context_with(app_notes):
 
 
 # ------------------------------------------------------------------ store
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("ΦΩΣ", "φως"),
+        ("ΦΩΣ.app", "φως"),
+        ("ΦΩΣ.EXE", "φως"),
+        (" ΦΩΣ.app ", "φως"),
+        ("Mail", "mail"),
+        ("mail.app", "mail"),
+        ("Mail.exe", "mail"),
+        (" Mail.APP ", "mail"),
+        ("Mail .app", "mail"),
+        (".app", ""),
+        ("Mailspring", "mailspring"),
+        ("Straße", "straße"),
+        ("Strasse", "strasse"),
+    ],
+)
+def test_app_key(name, expected):
+    assert app_key(name) == expected
+
+
+def test_suffix_only_is_invalid(store):
+    with pytest.raises(AppNotesError):
+        store.add(".app", "one")
+
+
+def test_final_sigma_notes(store):
+    store.add("ΦΩΣ", "one")
+    assert store.for_app("ΦΩΣ.app") == store.for_app("ΦΩΣ.EXE") == ("ΦΩΣ", ["one"])
+    assert store.add("ΦΩΣ.app", "two") == ("ΦΩΣ", ["one", "two"])
+    store.remove("ΦΩΣ")
+    assert store.all() == {}
+
+
 def test_notes_are_saved_per_app_and_found_by_name(store):
     assert store.add("Mail", MAIL_NOTE) == ("Mail", [MAIL_NOTE])
     assert store.add("mail.app", "Never send without asking")[0] == "Mail"  # same app, stored name
