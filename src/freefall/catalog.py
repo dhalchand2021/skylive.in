@@ -151,15 +151,31 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
         trust_env=False,
         headers={"user-agent": USER_AGENT, "accept": "application/json"},
     ) as c:
-        resp = c.get(url)
-        if resp.status_code >= 400:
-            raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
-        if len(resp.content) > MAX_BYTES:
-            raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
-        try:
-            return resp.json()
-        except ValueError:
-            raise CatalogError(f"catalog from {httpx.URL(url).host} is not JSON") from None
+        with c.stream("GET", url) as resp:
+            if resp.status_code >= 400:
+                raise CatalogError(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
+            # A declared length over the cap is refused before any of the body is
+            # read. The streaming cap below stays, because a header can be absent
+            # or can understate what the endpoint sends.
+            declared = resp.headers.get("content-length", "").strip()
+            if declared.isdigit() and int(declared) > MAX_BYTES:
+                raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
+            # Read with the cap in place: checking the size of a body that is
+            # already in memory means a broken or hostile endpoint can make the
+            # app hold any amount of it before the check runs.
+            body = bytearray()
+            for chunk in resp.iter_bytes():
+                # The room is checked before the chunk is taken, not after: the
+                # buffer then never holds more than the cap, where extending
+                # first would hold one whole chunk past it, and a single chunk
+                # is as large as the endpoint cares to send.
+                if len(body) + len(chunk) > MAX_BYTES:
+                    raise CatalogError(f"catalog from {httpx.URL(url).host} is larger than {MAX_BYTES // 2**20} MB")
+                body += chunk
+            try:
+                return json.loads(body)
+            except ValueError:
+                raise CatalogError(f"catalog from {httpx.URL(url).host} is not JSON") from None
 
 
 def cache_path(cfg: Config, vendor: str) -> Path:
@@ -239,6 +255,11 @@ def load(
     else:
         try:
             models = parse(vendor, fetch(url, transport))
+            if not models:
+                # An answer with no models is a hiccup, not a catalog: saving it
+                # would hide every model from the picker for the next 24 hours,
+                # and a stale copy is a better answer than nothing.
+                raise CatalogError(f"the {vendor} catalog came back with no models")
         except (CatalogError, httpx.HTTPError) as exc:
             reason = str(exc) if isinstance(exc, CatalogError) else type(exc).__name__
             if not cached:
