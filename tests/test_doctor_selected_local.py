@@ -69,6 +69,7 @@ BROKEN = {
     "http 503": httpx.Response(503, text="Service Unavailable"),
     "no models": httpx.Response(200, json={"object": "list", "data": []}),
     "null models": httpx.Response(200, json={"object": "list", "data": None}),
+    "invalid model rows": httpx.Response(200, json={"data": [None, {}, {"id": 42}, {"id": "   "}]}),
     "not json": httpx.Response(200, text="<html>not a model server</html>"),
 }
 
@@ -86,6 +87,15 @@ def test_doctor_flags_selected_local_provider_that_cannot_serve(monkeypatch, cap
 def test_doctor_all_good_when_selected_local_provider_lists_models(monkeypatch, capsys, tmp_path, vendor):
     out = _doctor(monkeypatch, capsys, tmp_path, f"{vendor}:fixture", lambda request: httpx.Response(200, json=MODELS))
     assert "All good" in out
+
+
+@pytest.mark.parametrize("vendor", sorted(PORTS))
+def test_doctor_counts_only_usable_rows_in_a_mixed_local_model_list(monkeypatch, capsys, tmp_path, vendor):
+    # Include the configured `fixture` model so this stays green when the #488
+    # membership check lands too (its branch checks the usable ID list).
+    mixed = {"data": [None, {}, {"id": 42}, {"id": "   "}, {"id": "m1"}, {"id": " m2 "}, {"id": "fixture"}]}
+    out = _doctor(monkeypatch, capsys, tmp_path, f"{vendor}:fixture", lambda request: httpx.Response(200, json=mixed))
+    assert "All good" in out and "(3 models)" in out
 
 
 def test_doctor_fix_names_the_server_and_another_local_one(monkeypatch):

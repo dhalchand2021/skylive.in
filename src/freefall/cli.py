@@ -334,7 +334,10 @@ def _local_server_status(r, url: str) -> str:
         return f"reachable at {url} (0 models)"
     if not isinstance(data, list):
         return f"unexpected response ({url})"
-    return f"reachable at {url} ({len(data)} models)"
+    # Count only model rows with a usable string id ("data" may contain
+    # nulls, placeholders or nameless rows); a blank list is zero models.
+    usable = sum(1 for row in data if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].strip())
+    return f"reachable at {url} ({usable} models)"
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
