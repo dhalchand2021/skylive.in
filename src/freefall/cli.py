@@ -660,6 +660,58 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     return line + ". Frames flow only from a client with a target app.", None
 
 
+def browser_check(cfg: Config, probe=None) -> tuple[str, str | None]:
+    """(status line, fix or None) for the browser lane (#135). Probes the
+    debugging port's tab list only; reads no page content."""
+    from .act.browser import BrowserLaneError, get_client, lane_host_port
+
+    spec = getattr(cfg, "browser_lane", "") or ""
+    if not spec.strip() or spec.strip().lower() in ("off", "none"):
+        return "off (optional: FREEFALL_BROWSER_LANE=127.0.0.1:9222 with your own Chromium profile)", None
+    try:
+        host, port = lane_host_port(spec)
+    except BrowserLaneError as exc:
+        return (
+            f"MISCONFIGURED: {exc}",
+            f"The browser lane is on but {exc}. Use 127.0.0.1:<port> or unset FREEFALL_BROWSER_LANE.",
+        )
+    viewport = (getattr(cfg, "browser_viewport", "") or "").strip()
+    view_note = ""
+    viewport_fix = None
+    if viewport:
+        try:
+            x0, y0, x1, y1 = (int(v) for v in viewport.split(","))
+            if x0 >= 0 and y0 >= 0 and x1 > x0 and y1 > y0:
+                view_note = f", viewport {x0},{y0}-{x1},{y1}"
+            else:
+                view_note = ", viewport invalid"
+        except ValueError:
+            view_note = ", viewport invalid"
+        if view_note.endswith("invalid"):
+            viewport_fix = (
+                f"FREEFALL_BROWSER_VIEWPORT={viewport!r} is not x0,y0,x1,y1 with x1>x0, y1>y0, "
+                "x0/y0 >= 0 — page rows will not merge. Fix it or unset it."
+            )
+    else:
+        view_note = " (set FREEFALL_BROWSER_VIEWPORT=x0,y0,x1,y1 in frame px to merge page rows)"
+    client = get_client(spec, cfg)
+    assert client is not None  # lane_host_port above already validated it
+
+    async def _probe(c):
+        target = await c.active_target()
+        return f"tab open: {str(target.get('title') or 'page')[:60]}"
+
+    try:
+        status = asyncio.run((probe or _probe)(client))
+    except Exception as exc:
+        return f"NOT REACHABLE: {exc}", (
+            f"The browser lane is on but no debugging browser answers at {client.http_base}. "
+            "Start Chromium yourself with --remote-debugging-port=<port> on a profile made for "
+            "Freefall (Freefall never launches a browser), or unset FREEFALL_BROWSER_LANE."
+        )
+    return f"{client.http_base} ok, {status}{view_note}. Page rows merge only with a verified viewport.", viewport_fix
+
+
 LOCAL_STT_START = (
     "whisper-server --host 127.0.0.1 --port 8178 --inference-path /v1/audio/transcriptions -l auto -m <model.bin>"
 )
@@ -840,6 +892,8 @@ def cmd_doctor(args) -> int:
                 failed_pings.append(spec)
     point_line, point_fix = pointer_check(cfg)
     print_report(f"Pointer lane: {point_line}", rest="  ")
+    browser_line, browser_fix = browser_check(cfg)
+    print_report(f"Browser lane: {browser_line}", rest="  ")
     voice_line, voice_fix = voice_check(cfg)
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
@@ -860,6 +914,8 @@ def cmd_doctor(args) -> int:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:
         fixes.append(point_fix)
+    if browser_fix:
+        fixes.append(browser_fix)
     if voice_fix:
         fixes.append(voice_fix)
     if plan_fix:
