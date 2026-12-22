@@ -54,7 +54,8 @@ class Decision(BaseModel):
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, *, require_app: bool = False):
+        self.require_app = require_app
         self.local = None
 
     async def close(self):
@@ -100,12 +101,14 @@ class Bridge:
             finally:
                 writer.close()
             if token is not None and response.get("error") == "unauthorized":
-                response = {}  # endpoint file from an older run: use the local session
+                response = {}  # endpoint file from an older run
             if "error" in response:
                 raise ValueError(response["error"])
             if "value" in response:
                 await self.close()
                 return response["value"]
+        if self.require_app:
+            raise ValueError("MCP started with --require-app. Connect the Freefall app and try again.")
         if not self.local:
             self.local = Session(load_config())
         return await self.local.call(op, **args)
@@ -149,8 +152,9 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         provider: str | None = None,
         decider: str | None = None,
     ) -> dict:
-        """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
+        """Start a task in `mode` or the app's current mode (Background by default). Without the app,
+        runs are dry-run only or refused with --require-app. Poll freefall_task_status with task_id.
+        Drive needs explicit app consent."""
         return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
 
     @m.tool()
@@ -206,16 +210,16 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     return m
 
 
-def run(http):
+def run(http: str | None, *, require_app: bool = False):
+    bridge = Bridge(require_app=require_app)
     if not http:
-        return build().run()
+        return build(bridge).run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
-        bridge = Bridge()
         try:
             await build(bridge, host, int(port), http=True).run_streamable_http_async()
         finally:
