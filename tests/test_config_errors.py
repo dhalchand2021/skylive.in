@@ -105,3 +105,37 @@ def test_cli_reports_invalid_env_var_cleanly(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     payload = json.loads(captured.out)
     assert "FREEFALL_MAX_TURNS" in payload["error"]
+
+
+@pytest.mark.parametrize("bad_value", ["enabled", "2", "", "tru", "y es"])
+def test_unrecognised_boolean_env_raises_config_error(bad_value, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", bad_value)
+    with pytest.raises(config.ConfigError, match="FREEFALL_CONFIRMATIONS must be true or false"):
+        config.load_config()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("1 ", True),
+        (" true", True),
+        ("YES", True),
+        ("on\n", True),
+        ("0", False),
+        ("False", False),
+        (" no ", False),
+        ("off", False),
+    ],
+)
+def test_boolean_env_spellings_ignore_case_and_spaces(value, expected, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", value)
+    assert config.load_config().confirmations is expected
+
+
+def test_cli_exits_2_on_invalid_boolean_env(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
+    monkeypatch.setenv("FREEFALL_DRY_RUN", "maybe")
+    assert main(["doctor"]) == 2
+    assert "error: FREEFALL_DRY_RUN must be true or false" in capsys.readouterr().err

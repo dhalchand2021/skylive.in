@@ -438,9 +438,20 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
     return applied
 
 
+_TRUE_WORDS = {"1", "true", "yes", "on"}
+_FALSE_WORDS = {"0", "false", "no", "off"}
+
+
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        # Strict, like numbers: a typo must not quietly turn a safety check off.
+        word = raw.strip().lower()
+        if word in _TRUE_WORDS:
+            return True
+        if word in _FALSE_WORDS:
+            return False
+        name = env or "value"
+        raise ConfigError(f"{name} must be true or false (or 1/0, yes/no, on/off), got {raw!r}")
     if isinstance(current, int):
         try:
             return int(raw)
