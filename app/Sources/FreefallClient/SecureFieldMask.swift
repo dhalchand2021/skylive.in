@@ -671,11 +671,48 @@ public final class SecureFieldMask: @unchecked Sendable {
         pages[identity(page)] = page
     }
 
+    static var ownPID: pid_t { ProcessInfo.processInfo.processIdentifier }
+
+    static func isOwn(_ el: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(el, &pid) == .success && pid == ownPID
+    }
+
+    /// For our own PID, macOS short-circuits Mach IPC and calls AppKit and
+    /// SwiftUI `AccessibilityNode` directly on the calling thread, which races
+    /// SwiftUI layout (`UpdateGroup` / `swift_beginAccess`) if run off the main
+    /// thread. Hop to main with a hard deadline; return `fallback` (fail
+    /// closed) on timeout so a busy main thread never stalls capture.
+    private final class ResultBox<T>: @unchecked Sendable {
+        var value: T
+        init(_ v: T) { value = v }
+    }
+
+    static func onMain<T: Sendable>(limit: Double, fallback: T, isMain: Bool = Thread.isMainThread,
+                                    dispatch: (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+                                    _ work: @escaping @Sendable () -> T) -> T {
+        if isMain { return work() }
+        let box = ResultBox(fallback)
+        let done = DispatchSemaphore(value: 0)
+        let deadline = ProcessInfo.processInfo.systemUptime + limit
+        dispatch {
+            if ProcessInfo.processInfo.systemUptime < deadline {
+                box.value = work()
+            }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + limit) == .success else { return fallback }
+        return box.value
+    }
+
     static func checkRememberedPage(_ id: Int) -> PageCheck {
         pagesLock.lock()
         let page = pages[id]
         pagesLock.unlock()
         guard let page else { return .failed }
+        if isOwn(page), !Thread.isMainThread {
+            return onMain(limit: 0.3, fallback: .failed) { checkPage(page, liveAX) }
+        }
         return checkPage(page, liveAX)
     }
 
@@ -752,6 +789,11 @@ public final class SecureFieldMask: @unchecked Sendable {
     }
 
     static func scanSecure(pid: pid_t, maxNodes: Int = 1500, deadline: Double = 0.3) -> Scan {
+        if pid == ownPID, !Thread.isMainThread {
+            return onMain(limit: deadline, fallback: Scan(rects: [], capped: true)) {
+                scanSecure(pid: pid, maxNodes: maxNodes, deadline: deadline)
+            }
+        }
         // Our native windows need no Chromium flag, and main (where our own
         // scan runs, #1280) stays off the lock held while setting it.
         if pid != getpid() { enableManualAccessibility(pid: pid) }
@@ -797,6 +839,12 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     private static let manualLock = NSLock()
     nonisolated(unsafe) private static var manual = ManualLedger()
+    /// Snapshot for tests (the ledger itself stays private).
+    static var manualFlipped: [ProcessIdentity] {
+        manualLock.lock()
+        defer { manualLock.unlock() }
+        return manual.flipped
+    }
     /// Writes the flipped list in order, off the probe's lock.
     private static let saveQueue = DispatchQueue(label: "freefall.manual-accessibility-save")
     /// Where the flipped list is kept, so a crash or a forced quit cannot
@@ -877,6 +925,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// (AXEnhancedUserInterface is never set: it changes window behaviour.)
     /// `force`: whatever the app (its focused page showed no content).
     static func enableManualAccessibility(pid: pid_t, force: Bool = false) {
+        guard pid != ownPID else { return }
         manualLock.lock()
         defer { manualLock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime

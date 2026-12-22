@@ -484,6 +484,11 @@ final class BlockMenuItem: NSMenuItem {
 /// nothing is drawn over one.
 public enum SecureFields {
     public static func rects(pid: pid_t, maxNodes: Int = 3000) -> [CGRect] {
+        if pid == SecureFieldMask.ownPID, !Thread.isMainThread {
+            return SecureFieldMask.onMain(limit: 0.3, fallback: []) {
+                rects(pid: pid, maxNodes: maxNodes)
+            }
+        }
         var out: [CGRect] = []
         var seen = 0
         var stack = AXNode.application(pid: pid).windows

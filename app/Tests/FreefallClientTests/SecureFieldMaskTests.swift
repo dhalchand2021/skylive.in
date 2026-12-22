@@ -328,4 +328,59 @@ import Testing
         }
         #expect(answered == .secure(Self.secureField))
     }
+
+    // MARK: Own PID (in-process AppKit / SwiftUI thread safety)
+
+    @Test func ownProcessReadsHopToMainAndFailClosedOnTimeout() {
+        // Already on main: runs directly without queueing.
+        var queued = 0
+        let direct = SecureFieldMask.onMain(limit: 0.1, fallback: "fallback", isMain: true,
+                                            dispatch: { _ in queued += 1 }) { "direct" }
+        #expect(direct == "direct" && queued == 0)
+
+        // Off main: hops onto the main queue and returns its answer.
+        let worker = DispatchQueue(label: "test.fake-main")
+        final class ThreadFlag: @unchecked Sendable { var ranOnWorker = false }
+        let flag = ThreadFlag()
+        let key = DispatchSpecificKey<Bool>()
+        worker.setSpecific(key: key, value: true)
+        let hopped = SecureFieldMask.onMain(limit: 0.5, fallback: "fallback", isMain: false,
+                                            dispatch: { worker.async(execute: $0) }) {
+            flag.ranOnWorker = DispatchQueue.getSpecific(key: key) == true
+            return "hopped"
+        }
+        #expect(hopped == "hopped" && flag.ranOnWorker)
+
+        // Busy main thread: returns fallback within the deadline and skips late work.
+        final class LateFlag: @unchecked Sendable { var ran = false }
+        let late = LateFlag()
+        var savedBlock: (@Sendable () -> Void)?
+        let start = Date()
+        let timedOut = SecureFieldMask.onMain(limit: 0.05, fallback: SecureFieldMask.FocusedField.unknown, isMain: false,
+                                              dispatch: { savedBlock = $0 }) {
+            late.ran = true
+            return .none
+        }
+        #expect(timedOut == .unknown)
+        #expect(Date().timeIntervalSince(start) < 0.5)
+        savedBlock?()
+        #expect(!late.ran)
+    }
+
+    @Test func ownProcessNeverFlipsManualAccessibilityOrScansOffMain() async {
+        let own = ProcessInfo.processInfo.processIdentifier
+        SecureFieldMask.enableManualAccessibility(pid: own, force: true)
+        #expect(!SecureFieldMask.manualFlipped.contains { $0.pid == own })
+
+        // Calling scanSecure and SecureFields.rects for ownPID from a background
+        // queue must route to the main thread rather than touching AppKit /
+        // SwiftUI AccessibilityNode off main.
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                _ = SecureFieldMask.scanSecure(pid: own, maxNodes: 32, deadline: 0.1)
+                _ = SecureFields.rects(pid: own, maxNodes: 32)
+                c.resume()
+            }
+        }
+    }
 }
