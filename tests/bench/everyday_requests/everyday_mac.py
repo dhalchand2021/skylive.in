@@ -3,7 +3,7 @@
 It stands where the Freefall app's client would: it takes the brain's
 `computer.commands`, changes its own state the way the Mac client would
 (Background: `open` launches without coming to the front, and keys go to the
-app last opened or clicked; Drive: `open` brings the app forward), answers
+app last opened or targeted; Drive: `open` brings the app forward), answers
 each command, and sends a new screen frame whose picture is a function of that
 state. A command that changes nothing sends the same picture again (a
 heartbeat), so the brain's "did the screen move" checks see what a real
@@ -20,6 +20,8 @@ from io import BytesIO
 
 from PIL import Image
 
+from freefall.act.keys import parse_combo
+
 APPS = ("Finder", "Safari", "Calculator", "Mail", "TextEdit", "Notes")
 FOLDERS = ("Downloads", "Documents", "Desktop")
 
@@ -27,8 +29,9 @@ FOLDERS = ("Downloads", "Documents", "Desktop")
 def _calculate(keys: str) -> str | None:
     """What Calculator shows after `keys` then `=`: left to right, like its
     basic mode. None when the keys are not a sum."""
-    parts = re.findall(r"\d+(?:\.\d+)?|[+\-*/x]", keys.replace(" ", ""))
-    if not parts or "".join(parts) != keys.replace(" ", "") or not parts[0][0].isdigit():
+    # Splitting at each operator leaves an empty operand for 2++4 or 2+2+.
+    parts = re.split(r"([+\-*/x])", keys.replace(" ", ""))
+    if not all(re.fullmatch(r"\d+(?:\.\d+)?", num) for num in parts[::2]):
         return None
     value = float(parts[0])
     for op, num in zip(parts[1::2], parts[2::2]):
@@ -53,8 +56,9 @@ class FakeMac:
     running: set[str] = field(default_factory=lambda: {"Finder"})
     # The app keys go to in Background mode (the Mac client's lastPID).
     key_app: str | None = None
-    # Calculator: keys since the last result, and what the display shows.
+    # A pending operand and an evaluated result can look identical on screen.
     calc_input: str = ""
+    calc_last: str = ""
     calc_display: str = "0"
     # Safari's page: how far it is scrolled, its tab, its zoom, reloads.
     page_y: int = 0
@@ -98,16 +102,20 @@ class FakeMac:
                 return app
         return None
 
-    def _keys_to(self) -> str:
+    @property
+    def key_target(self) -> str:
         return self.key_app if self.mode == "background" and self.key_app else self.front
 
     def _calc_key(self, key: str) -> None:
         if key in ("=", "return", "enter"):
-            self.calc_display = _calculate(self.calc_input) or self.calc_display
-            self.calc_input = ""
+            if self.calc_input:
+                result = _calculate(self.calc_input)
+                self.calc_last = self.calc_input if result is not None else ""
+                self.calc_display = result or self.calc_display
+                self.calc_input = ""
             return
         if key in ("escape", "c"):
-            self.calc_input, self.calc_display = "", "0"
+            self.calc_input, self.calc_last, self.calc_display = "", "", "0"
             return
         if re.fullmatch(r"[0-9+\-*/.x]", key):
             self.calc_input += key
@@ -144,16 +152,30 @@ class FakeMac:
                 return True, None, {"via": "workspace", "open": "app", "opened_app": app}
             self.key_app = app  # Background: keys go to the app just opened
             return True, None, {"via": "workspace", "open": "app"}
+        # The simulated screen has one window. Pointer and element actions
+        # target that window even when a scroll cannot move its contents.
+        element = verb in ("press", "type", "focus") and rest.startswith("#")
+        if element or verb in ("click", "double", "move", "drag", "scroll"):
+            if self.mode == "background":
+                self.key_app = self.front
+            if verb == "scroll":
+                _, _, _, dy = (int(v) for v in rest.split()[:4])
+                if self.front == "Safari" and self.page_scrolls:
+                    self.page_y = max(0, self.page_y + dy)
+            elif verb == "type":
+                self._text(self.front, shlex.split(rest)[1])
+            return True, None, observed
         if verb == "type":
-            self._text(self._keys_to(), shlex.split(rest)[0])
+            self._text(self.key_target, shlex.split(rest)[0])
             return True, None, observed
         if verb == "press":
-            app = self._keys_to()
+            app = self.key_target
+            keys = parse_combo(rest)
+            if keys is None:
+                return False, "unknown_key", {}
             self.pressed.append((app, rest))
-            keys = rest.split("+")
             if app == "Calculator" and len(keys) == 1:
-                for k in keys:
-                    self._calc_key(k)
+                self._calc_key(keys[0])
             elif app == "Safari":
                 if rest in ("control+tab",):
                     self.tab += 1
@@ -167,14 +189,6 @@ class FakeMac:
                     self.reloads += 1
             elif app == "TextEdit" and rest == "return":
                 self._text(app, "\n")
-            return True, None, observed
-        if verb == "scroll":
-            _, _, _, dy = (int(v) for v in rest.split()[:4])
-            if self.front == "Safari" and self.page_scrolls:
-                self.page_y = max(0, self.page_y + dy)
-            return True, None, observed
-        if verb in ("click", "double"):
-            self.key_app = self.front
             return True, None, observed
         # say, done, note, wait, answer: nothing on screen changes here.
         return True, None, {"via": "noop"}
