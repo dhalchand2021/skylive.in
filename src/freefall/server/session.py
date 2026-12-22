@@ -1751,6 +1751,20 @@ class Session:
                 )
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
+            case "status":
+                # MCP freefall_status: what a caller needs before it acts, without
+                # a screenshot (observe captures and sends one). Spec names only,
+                # never keys; the same names egress.check lists when it refuses.
+                return dict(
+                    mode=self.mode,
+                    label=self.status,
+                    busy=bool(self.turn_busy()),
+                    screen_held=self.frames_held is not None,
+                    provider=self.cfg.provider,
+                    decider=self.cfg.decider,
+                    providers=egress.configured("provider", self.cfg),
+                    deciders=egress.configured("decider", self.cfg),
+                )
             case "task_status":
                 t = self.tasks.get(args["id"])
                 if t is None:

@@ -22,6 +22,8 @@ BAD_CALLS = [
     ("freefall_act", {"lines": []}),
     ("freefall_act", {"lines": ["bogus"]}),
     ("freefall_task_status", {"id": 999}),
+    ("freefall_wait_task", {"id": 999}),
+    ("freefall_wait_task", {"id": 1, "timeout_s": "soon"}),
     ("freefall_point", {"instruction": ""}),
     ("freefall_decide", {"questions": [{"name": "q"}]}),
     ("freefall_set_mode", {"mode": "drive"}),

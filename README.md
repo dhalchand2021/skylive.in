@@ -373,6 +373,8 @@ Tools:
 | `freefall_observe` | Latest screen frame plus label, mode and tasks |
 | `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
 | `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
+| `freefall_wait_task` | Wait until a task ends (or `timeout_s`, up to 120 s), instead of polling |
+| `freefall_status` | Mode, label, whether a task runs, and the models a task may name; no screenshot. With the app connected, update its brain too (v0.3.0 has no status) |
 | `freefall_act` | Send command lines, validated and passed through the safety gate |
 | `freefall_decide` | Ask the decision model typed questions about the current frame |
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |

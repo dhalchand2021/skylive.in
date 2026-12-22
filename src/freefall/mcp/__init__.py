@@ -20,6 +20,10 @@ from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
 
+# freefall_wait_task: how often it asks the brain, and the longest one call waits.
+WAIT_POLL_S = 0.5
+WAIT_MAX_S = 120.0
+
 
 class LocalHTTP(FastMCP):
     def streamable_http_app(self):
@@ -78,6 +82,13 @@ class Bridge:
         return reader, writer, token
 
     async def call(self, op, **args):
+        return (await self.call_from(op, **args))[1]
+
+    async def call_from(self, op, **args):
+        """(backend, value): "app" when the running brain answered, else the
+        local Session object that did. A local session that closed and was
+        made again is a new backend, and its task ids start over (#1159), so
+        freefall_wait_task uses this to keep to the task it started on."""
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
         conn = None
         if sys.platform == "win32":
@@ -105,10 +116,11 @@ class Bridge:
                 raise ValueError(response["error"])
             if "value" in response:
                 await self.close()
-                return response["value"]
+                return "app", response["value"]
         if not self.local:
             self.local = Session(load_config())
-        return await self.local.call(op, **args)
+        local = self.local
+        return local, await local.call(op, **args)
 
 
 def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
@@ -162,6 +174,61 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         what actually happened before submitting the task again. An unknown id never answers
         for another task."""
         return await bridge.call("task_status", id=id)
+
+    @m.tool()
+    async def freefall_wait_task(id: int, timeout_s: float = 30.0) -> dict:
+        """Wait until the task `id` from freefall_run_task ends, then return its status, as
+        freefall_task_status does, plus `timed_out`. It checks about every half second for
+        `timeout_s` seconds (1 to 120, default 30). If the task ends by the last check, which can
+        come up to half a second after `timeout_s`, you get its result with `timed_out: false`;
+        otherwise its current status with `timed_out: true`, and you can call it again on the
+        same id to keep waiting. If the session that ran the task closes while waiting, the
+        result is an unknown task error, never another task's result: check what happened
+        before submitting it again."""
+        if not isinstance(timeout_s, (int, float)) or timeout_s != timeout_s:
+            raise ValueError("timeout_s must be a number of seconds, 1 to 120")
+        deadline = asyncio.get_running_loop().time() + min(max(float(timeout_s), 1.0), WAIT_MAX_S)
+        call_from = getattr(bridge, "call_from", None)
+        pinned = None
+        while True:
+            if call_from is None:  # a Session handed in directly: one backend
+                status = await bridge.call("task_status", id=id)
+            else:
+                backend, status = await call_from("task_status", id=id)
+                if pinned is None:
+                    pinned = backend
+                elif backend is not pinned:
+                    # The app or a new local session answered: its task with this
+                    # id is not the one this call started waiting on (#1159).
+                    raise ValueError("unknown task: the session that ran it closed while waiting")
+            if status.get("outcome") is not None:
+                return {**status, "timed_out": False}
+            if "outcome" not in status and status.get("state") in ("done", "stopped"):
+                return {**status, "timed_out": False}  # an older brain: no outcome field
+            if asyncio.get_running_loop().time() >= deadline:
+                return {**status, "timed_out": True}
+            await asyncio.sleep(WAIT_POLL_S)
+
+    @m.tool()
+    async def freefall_status() -> dict:
+        """Return the mode, the menu bar label, whether a task is running, whether the app is
+        holding the screen back, and the model specs in use, plus the `providers` and `deciders`
+        freefall_run_task accepts. No screenshot is taken or sent: use it before acting, and
+        freefall_observe when you need the screen. With the app connected, the app's brain
+        answers, so it must be new enough to have this tool too (v0.3.0 is not); an older one
+        gives an error that says to update it."""
+        try:
+            return await bridge.call("status")
+        except ValueError as exc:
+            if str(exc) != "unknown operation":
+                raise
+            # An older brain with the app connected (public #1941): its answer is
+            # the only true one, so no local fallback, which would describe
+            # another session. The other tools still work with it.
+            raise ValueError(
+                "the running Freefall brain is older than this MCP server and has no status: "
+                "update the app or the brain to the same version, or use freefall_observe"
+            ) from None
 
     @m.tool()
     async def freefall_tasks() -> list[dict]:
