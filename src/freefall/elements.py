@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from .commands import element_name, element_role, quote
+from .commands import element_describe, element_name, element_role, quote
 
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
@@ -140,6 +140,85 @@ class ElementTable:
                 s += f" = {quote(value[:PROMPT_VALUE_CHARS])}"
             parts.append(s)
         return "; ".join(parts)
+
+
+def _by_identity(table: ElementTable) -> dict[tuple, list[dict]]:
+    """Elements by role and name (an unnamed one by its value), because the
+    numbers are given out again on every read."""
+    out: dict[tuple, list[dict]] = {}
+    for el in table.elements.values():
+        name = element_name(el)
+        out.setdefault((el["role"], name, "" if name else el.get("value")), []).append(el)
+    return out
+
+
+def _value_change(was: str, now: str) -> str:
+    """`"Not sent" -> "Sent"`; long texts from just before they differ."""
+    if max(len(was), len(now)) > PROMPT_VALUE_CHARS:
+        same = next((i for i, (x, y) in enumerate(zip(was, now)) if x != y), min(len(was), len(now)))
+        start = max(0, same - 15)
+        was, now = (
+            ("..." if start else "")
+            + v[start : start + PROMPT_VALUE_CHARS]
+            + ("..." if v[start + PROMPT_VALUE_CHARS :] else "")
+            for v in (was, now)
+        )
+    return f"{quote(was)} -> {quote(now)}"
+
+
+def table_changes(before: ElementTable, after: ElementTable, limit: int = 6) -> list[str]:
+    """What differs between two reads, as short lines for the planner:
+    `statictext "Status" "Not sent" -> "Sent"`, `now listed: link "Result 1"`.
+    App text, untrusted like the table itself. An empty list does not mean
+    nothing happened: clients cut long values and lists, and some do not send
+    a checkbox's state."""
+    old, new = _by_identity(before), _by_identity(after)
+    changed, came, went = [], [], []
+    for key in old | new:
+        a, b = list(old.get(key, [])), list(new.get(key, []))
+        single = len(a) == len(b) == 1
+        for same in (_state, lambda el: el.get("value") or ""):  # twins may have moved: unchanged ones first
+            for x in list(a):
+                y = next((y for y in b if same(x) == same(y)), None)
+                if y is not None:
+                    a.remove(x)
+                    b.remove(y)
+                    if _state(x) != _state(y):
+                        changed.append(_switched(y))
+        if single and a:
+            changed.append(
+                f"{element_describe(b[0])} {_value_change(a[0].get('value') or '', b[0].get('value') or '')}"
+            )
+            if _state(a[0])[1] is not _state(b[0])[1]:
+                changed.append(_switched(b[0]))
+        else:
+            went += filter(None, map(_with_value, a))
+            came += filter(None, map(_with_value, b))
+    out = changed[:limit]
+    if len(changed) > limit:
+        out.append(f"and {len(changed) - limit} more changes")
+    if not (before.truncated or after.truncated):  # a cut list says nothing about what came or went
+        for word, group in (("now listed", came), ("no longer listed", went)):
+            if group:
+                more = f" and {len(group) - limit} more" if len(group) > limit else ""
+                out.append(f"{word}: {', '.join(group[:limit])}{more}")
+    return out
+
+
+def _state(el: dict) -> tuple[str, bool]:
+    return el.get("value") or "", el.get("enabled") is not False
+
+
+def _switched(el: dict) -> str:
+    return f"{element_describe(el)} is now {'enabled' if _state(el)[1] else 'disabled'}"
+
+
+def _with_value(el: dict) -> str:
+    """`button "Send"`, `statictext "row" = "A"`; "" when it has neither."""
+    value = el.get("value")
+    if not (element_name(el) or value):
+        return ""
+    return element_describe(el) + (f" = {quote(value[:PROMPT_VALUE_CHARS])}" if value else "")
 
 
 def parse_table(data: dict) -> ElementTable:

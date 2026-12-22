@@ -34,6 +34,7 @@ from ..commands import (
     Command,
     LineParser,
     Rejected,
+    command_element,
     coordinate_space,
     element_name,
     element_describe,
@@ -42,6 +43,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..elements import ElementTable, table_changes
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
@@ -524,6 +526,12 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # What each acting turn changed, read from the element tables around it.
+        self._acted: list[str] = []
+        self._effects: list[str] = []
+        # The actions of the newest line, the table before them, and whether a difference was seen.
+        self._watched: tuple[list[str], ElementTable | None, bool] | None = None
+        self._table_fresh = False
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -1498,6 +1506,13 @@ class Brain:
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
+        if res.error is None and cmd.verb in MUTATING and not self.cfg.dry_run:
+            el = command_element(cmd)
+            # Typed text is not repeated here: Confirmed commands has it.
+            wrote = "type" if cmd.verb in ("type", "el_type") else cmd.as_written[:80]
+            self._acted.append(
+                f"{wrote} {'into' if wrote == 'type' else 'was'} {element_describe(el)}" if el else wrote
+            )
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
@@ -1729,7 +1744,9 @@ class Brain:
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
+        planned = self.table
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        self._note_effects(planned, frame)
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1776,6 +1793,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            effects=self._effects,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -2007,6 +2025,33 @@ class Brain:
         # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.
         return n_cmds, stopped or self.killswitch.stopped
+
+    def _note_effects(self, planned: ElementTable | None, frame: Frame) -> None:
+        """Name what the last actions touched, since #5 is another element in
+        the next table, and what differs now. Actions stay in one line until a
+        difference shows, so a slow app's reaction to the first is never put
+        down to the second."""
+        fresh, now = self._table_fresh, self.table
+        # A table older than the frame may predate the action.
+        self._table_fresh = now is not None and now.frame_seq >= frame.seq
+        if planned is None and now is None and self._watched is None:
+            self._acted = []  # no tables: nothing to name or compare
+        if self._acted:
+            if self._watched is None or self._watched[2]:
+                self._watched = ([], planned if fresh else None, False)
+                self._effects = (self._effects + [""])[-4:]
+            did, before, _ = self._watched
+            did = did + self._acted
+            self._watched = (did if len(did) <= 6 else ["earlier actions", *did[-6:]], before, False)
+            self._acted = []
+        elif not self._table_fresh:
+            return  # keep what was already read
+        if self._watched is None:
+            return
+        did, before, _ = self._watched
+        changes = table_changes(before, now) if before is not None and self._table_fresh else []
+        self._watched = (did, before, before is None or bool(changes))
+        self._effects[-1] = "; ".join(did) + (f" => {'; '.join(changes)}" if changes else "")
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
@@ -2385,6 +2430,7 @@ class Brain:
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
+                self._acted, self._watched = [], None  # what differs now may not be from these actions
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
