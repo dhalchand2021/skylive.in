@@ -404,7 +404,9 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 lines.append(c["line"])
                 if c["line"] == "press #2":
-                    await ws.send(frame(18, "red"))  # the search ran: a press that changes nothing is not done
+                    # The search ran: a press that changes nothing is not done. Sent
+                    # after the press was posted (at=1), as a client stamps it.
+                    await ws.send(frame(18, "red", ts=1.2))
                 await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
             await until(ws, "task.updated", state="done")
             assert lines == ['type #1 "Jev"', "press #2", 'done "searched"']

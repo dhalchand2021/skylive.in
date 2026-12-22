@@ -22,6 +22,7 @@ from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..capture.ring import meta_sent_before
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -2208,19 +2209,30 @@ class Brain:
         With the client's post time (the same client clock as each frame's
         `captured`, as in ring.shows_after), a changed frame captured before
         the input does not count, even when it arrived after the input was
-        sent; one captured at the input's own time does."""
+        sent; one captured at the input's own time does. Nor does one the
+        client sent before the input, before its `captured` has arrived
+        (ring.sent_before). A changed frame that newer frames pushed out of
+        the ring is judged by its metadata all the same (public #2082)."""
         c0 = self._changes_at_mutation
         changes = getattr(self.ring, "changes", 0)
         if c0 is None or changes <= c0:
             return False
         if client_t is None or self._seq_at_mutation is None:
             return True
-        new = [f for f in self.ring.latest(1 << 16) if f.changed and f.seq > self._seq_at_mutation]
+        seq0 = self._seq_at_mutation
+        log = getattr(self.ring, "changed_meta_after", None)
+        if log is not None:
+            new = log(seq0)
+        else:
+            new = [f.meta for f in self.ring.latest(1 << 16) if f.changed and f.seq > seq0]
         if len(new) < changes - c0:
-            return True  # some fell out of the ring: their capture time is unknown
-        for f in new:
-            cap = f.meta.get("captured")
-            if not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap >= client_t:
+            return True  # some left even the ring's record: their capture time is unknown
+        for meta in new:
+            cap = meta.get("captured")
+            if isinstance(cap, (int, float)) and not isinstance(cap, bool):
+                if cap >= client_t:
+                    return True
+            elif not meta_sent_before(meta, client_t):  # sent before the input: captured before it too
                 return True
         return False
 

@@ -244,6 +244,173 @@ def test_ring_metadata_without_captured_or_no_metadata_keeps_the_ack_rule():
     asyncio.run(go())
 
 
+def test_shows_after_a_frame_sent_before_the_input_never_counts():
+    # public #2082: `captured` is never later than the frame's own ts, so a
+    # frame sent before the input was captured before it, metadata or not.
+    def f(t, ts, captured=None):
+        meta = {"client_ts": ts} if captured is None else {"client_ts": ts, "captured": captured}
+        return Frame(b"", 1, 1, t, meta=meta)
+
+    ack_t, at = 10.0, 1.5
+    assert not shows_after(f(10.5, 1.45), ack_t, at)  # sent before the input, arrived late
+    assert shows_after(f(10.5, 1.5), ack_t, at)  # the input's own reading: a coarse clock
+    assert shows_after(f(10.5, 1.75), ack_t, at)  # sent after: the ack rule until `captured` comes
+    assert not shows_after(f(10.5, 1.75, captured=1.4), ack_t, at)
+    assert shows_after(f(10.5, 1.45), ack_t, None)  # no `at`: the ack rule
+    assert shows_after(f(10.5, True), ack_t, at)  # not a time
+
+
+def test_ring_takes_no_frame_sent_before_the_input_even_without_metadata():
+    async def go():
+        ring = FrameRing(4)
+        ring.push(Frame(b"", 1, 1, 10.5, changed=True, meta={"client_ts": 1.45}))  # never gets meta
+        assert await ring.wait_change_after(10.0, 0.2, client_t=1.5) is None
+        ring = FrameRing(4)
+        ring.push(Frame(b"", 1, 1, 10.5, changed=True, meta={"client_ts": 1.5}))  # equal: not before
+        assert await ring.wait_change_after(10.0, 0.2, client_t=1.5) is not None
+
+    asyncio.run(go())
+
+
+def test_ring_waits_for_late_metadata_once_the_client_sends_metadata():
+    """public #2082: the metadata lags its JPEG by more than META_GRACE_S. A
+    client known to send metadata is waited for, so a frame sent after the
+    input but captured before it is not taken by its arrival time."""
+
+    async def go(captured):
+        loop = asyncio.get_running_loop()
+        ring = FrameRing(4)
+        ring.sends_meta = True
+        late = ring.push(Frame(b"", 1, 1, 10.5, changed=True, meta={"client_ts": 1.75}))
+
+        async def meta():
+            await asyncio.sleep(0.15)
+            late.meta.update(captured=captured, meta_received=True)
+            ring.notify()
+
+        task = asyncio.create_task(meta())
+        t0 = loop.time()
+        found = await ring.wait_change_after(10.0, 0.38, client_t=1.5)
+        took, landed = loop.time() - t0, task.done()
+        await task
+        return found, took, landed
+
+    found, _, _ = asyncio.run(go(1.4))
+    assert found is None  # captured before the input
+    found, took, landed = asyncio.run(go(1.6))
+    # Captured after: taken only once its meta landed. Not timed from below:
+    # Windows' coarse loop clock can read 140 ms for a 150 ms sleep.
+    assert found is not None and landed and took < 0.38
+
+
+def test_ring_without_metadata_from_the_client_keeps_the_bounded_grace():
+    async def go():
+        loop = asyncio.get_running_loop()
+        ring = FrameRing(4)  # a client that never sent metadata
+        ring.push(Frame(b"", 1, 1, 10.5, changed=True, meta={"client_ts": 1.75}))
+        t0 = loop.time()
+        assert await ring.wait_change_after(10.0, 1.0, client_t=1.5) is not None
+        assert META_GRACE_S <= loop.time() - t0 < 0.5  # the grace, not the timeout
+
+    asyncio.run(go())
+
+
+def test_every_changed_frame_gets_its_own_grace(monkeypatch):
+    """#2082: the grace was keyed by id(frame). Frame 18 starts its grace, its
+    pre-input `captured` arrives, the grace ends and eight unchanged frames
+    push it out. CPython can give the next frame, 27, the freed id, and with
+    it 18's spent grace: the wait took 27 before its own (pre-input)
+    metadata. That reuse is up to the allocator, so every frame is given the
+    same id here: each changed frame must still wait its own grace."""
+    import builtins
+
+    import freefall.capture.ring as ring_module
+
+    monkeypatch.setattr(ring_module, "id", lambda o: 1 if isinstance(o, Frame) else builtins.id(o), raising=False)
+
+    def push(ring, seq, ts, changed=True):
+        return ring.push(Frame(b"", 1, 1, 10.0 + seq / 100, changed=changed, meta={"client_ts": ts}), seq=seq)
+
+    async def go():
+        ring = FrameRing(8)  # sends_meta stays False: the grace applies
+        waiter = asyncio.create_task(ring.wait_change_after(10.0, 1.0, client_t=1.5))
+        await asyncio.sleep(0)
+        push(ring, 18, 1.75)
+        await asyncio.sleep(0.01)
+        ring.latest(1)[0].meta.update(captured=1.4, meta_received=True)  # before the input
+        ring.notify()
+        await asyncio.sleep(META_GRACE_S + 0.01)  # 18's grace has ended
+        for seq in range(19, 27):
+            push(ring, seq, 1.8, changed=False)  # 18 leaves the ring
+            await asyncio.sleep(0)  # the reader rescans, as between real frames
+        push(ring, 27, 1.8)
+        await asyncio.sleep(0.01)
+        ring.latest(1)[0].meta.update(captured=1.49, meta_received=True)  # before the input too
+        ring.notify()
+        push(ring, 28, 1.9).meta.update(captured=1.6, meta_received=True)
+        ring.notify()
+        found = await waiter
+        return found and found.seq
+
+    assert asyncio.run(go()) == 28
+
+
+def test_ring_keeps_the_metadata_of_changed_frames_it_dropped():
+    from freefall.capture.ring import CHANGE_LOG
+
+    ring = FrameRing(1)
+    early = ring.push(Frame(b"a", 1, 1, 1.0, changed=True, meta={"client_ts": 1.45}))
+    ring.push(Frame(b"a", 1, 1, 2.0, changed=False))  # pushes `early` out of the ring
+    early.meta["captured"] = 1.4  # metadata that lands later still shows
+    assert ring.latest(8)[0].seq == 2
+    assert ring.changed_meta_after(0) == [{"client_ts": 1.45, "captured": 1.4}]
+    assert ring.changed_meta_after(1) == []
+    for i in range(CHANGE_LOG):  # the record is bounded too
+        ring.push(Frame(b"", 1, 1, 3.0 + i, changed=True))
+    assert len(ring.changed_meta_after(0)) == CHANGE_LOG and ring.changes == CHANGE_LOG + 1
+
+
+def test_ring_finds_the_kept_metadata_of_a_dropped_change():
+    ring = FrameRing(1)
+    ring.push(Frame(b"a", 1, 1, 1.0, changed=True, meta={"client_ts": 1.75}))
+    ring.push(Frame(b"a", 1, 1, 2.0, changed=False))  # unchanged frames are not kept
+    assert ring.changed_meta(1) == {"client_ts": 1.75}
+    assert ring.changed_meta(2) is None and ring.changed_meta(9) is None
+
+
+def test_session_fills_only_a_valid_capture_time_for_a_dropped_change(monkeypatch):
+    async def go():
+        async with client("background", platform="macos") as (ws, s):
+            s.cfg.ring_size, s.ring = 1, FrameRing(1)
+            out = []
+            for seq, captured in ((18, 1.4), (20, 9.0)):  # 9.0 is after the frame's own ts
+                await ws.send(HEADER.pack(1, 1.75, seq) + jpeg("black" if seq == 18 else "white"))
+                await ws.send(HEADER.pack(1, 1.8, seq + 1) + jpeg("black" if seq == 18 else "white"))
+                await until_frame(s, seq + 1)
+                await send(ws, "media.frame.meta", seq=seq, display=3, captured=captured)
+                await asyncio.sleep(0.05)
+                out.append(dict(s.ring.changed_meta(seq)))
+            return out
+
+    kept, bad = asyncio.run(go())
+    assert kept["captured"] == 1.4 and kept["display"] != 3  # only the capture time
+    assert "captured" not in bad
+
+
+def test_session_marks_a_client_that_sends_metadata(monkeypatch):
+    async def go():
+        async with client("background", platform="macos") as (ws, s):
+            s.ring.sends_meta = False  # as before this client's first metadata
+            await ws.send(HEADER.pack(1, 2.0, 18) + jpeg("black"))
+            await until_frame(s, 18)
+            jpeg_only = s.ring.sends_meta
+            await send(ws, "media.frame.meta", seq=18, display=7)
+            await asyncio.sleep(0.1)
+            return jpeg_only, s.ring.sends_meta
+
+    assert asyncio.run(go()) == (False, True)
+
+
 def click_then_failed_type_brain(captured, failed_at):
     """#263: `click; type; done`, where the click succeeds (posted at 1.5 on
     the client clock) and the type is posted and then fails, its ack carrying

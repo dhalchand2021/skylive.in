@@ -469,6 +469,208 @@ def test_scroll_down_is_done_only_when_the_screen_moves(monkeypatch, mode):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize("ts", [1.45, 1.75])  # sent before the input / after it
+@pytest.mark.parametrize("meta_delay", [0.015, 0.15])  # within META_GRACE_S / after it
+def test_a_scroll_is_not_done_on_a_frame_captured_before_it(monkeypatch, mode, ts, meta_delay):
+    """Public #2082: the one changed frame after the scroll was captured (1.4)
+    before the client posted the scroll (1.5). Its metadata lagged the JPEG by
+    more than META_GRACE_S, and the scroll was reported done in that gap."""
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode) as (ws, s):
+            s.cfg.app_response_timeout_s = 0.38
+            await send(ws, "input.text.append", text="scroll down")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1.5, ok=True)])
+            await asyncio.sleep(0.042)
+            await ws.send(frame(18, color="black", ts=ts))
+            await asyncio.sleep(meta_delay)
+            await send(ws, "media.frame.meta", seq=18, display=7, captured=1.4)
+            err = await until(ws, "error", code="instant")
+            assert "nothing on screen moved" in err["message"]
+            await asyncio.wait_for(s.job, 2)
+            assert s.stopped
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("meta_delay", [0.015, 0.15])
+def test_a_scroll_is_done_on_a_frame_captured_after_it_whose_metadata_lags(monkeypatch, meta_delay):
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.app_response_timeout_s = 0.38
+            await send(ws, "input.text.append", text="scroll down")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1.5, ok=True)])
+            await asyncio.sleep(0.042)
+            await ws.send(frame(18, color="black", ts=1.75))
+            await asyncio.sleep(meta_delay)
+            await send(ws, "media.frame.meta", seq=18, display=7, captured=1.6)
+            await until(ws, "task.updated", title="scroll down", state="done")
+            await asyncio.wait_for(s.job, 2)
+            assert not s.stopped
+
+    asyncio.run(run())
+
+
+def scroll_outcome(mode, frames, timeout=0.38, legacy=False, waited=None, **cfg):
+    """`scroll down`, posted at 1.5 on the client clock, then `frames`: one
+    (seq, color, ts, meta, meta_delay, gap) each, where meta is None for no
+    media.frame.meta at all and gap the wait before the frame. "done" or
+    "stopped". `legacy`: a client that never sent metadata before. `waited`:
+    a list that gets the seq of the frame each ring wait returned (None when
+    it returned none and the fallback decided)."""
+
+    async def run():
+        async with client(mode, **cfg) as (ws, s):
+            s.cfg.app_response_timeout_s = timeout
+            if legacy:
+                s.ring.sends_meta = False
+            if waited is not None:
+                wait = s.ring.wait_change_after
+
+                async def recorded(*a, **kw):
+                    found = await wait(*a, **kw)
+                    waited.append(found and found.seq)
+                    return found
+
+                s.ring.wait_change_after = recorded
+            await send(ws, "input.text.append", text="scroll down")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1.5, ok=True)])
+            for seq, color, ts, meta, meta_delay, gap in frames:
+                await asyncio.sleep(gap)
+                await ws.send(frame(seq, color=color, ts=ts))
+                if meta is not None:
+                    await asyncio.sleep(meta_delay)
+                    await send(ws, "media.frame.meta", seq=seq, display=7, **meta)
+            await asyncio.wait_for(s.job, timeout + 2)
+            return "stopped" if s.stopped else "done"
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize(
+    "meta, legacy, expected",
+    [
+        (None, False, "stopped"),  # no metadata for this frame
+        (None, True, "stopped"),  # a client that never sends metadata
+        ({}, False, "stopped"),  # metadata without `captured`
+        ({"captured": 1.4}, False, "stopped"),
+    ],
+)
+def test_a_scroll_is_not_done_on_a_frame_sent_before_it_whatever_its_metadata(
+    monkeypatch, mode, meta, legacy, expected
+):
+    """#2082: frame 18 is stamped (ts 1.45) before the scroll was posted (1.5),
+    so it was captured before it. The frame wait and the fallback after it
+    (_moved_since_mutation) both leave it out."""
+    NoNetwork(monkeypatch)
+    assert scroll_outcome(mode, [(18, "black", 1.45, meta, 0, 0.042)], legacy=legacy) == expected
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_scroll_is_done_on_a_frame_stamped_at_its_own_time(monkeypatch, mode, legacy):
+    # A coarse clock can give the frame the scroll's own reading: equal is not before.
+    NoNetwork(monkeypatch)
+    meta = None if legacy else {"captured": 1.5}
+    assert scroll_outcome(mode, [(18, "black", 1.5, meta, 0, 0.042)], legacy=legacy) == "done"
+
+
+def test_a_legacy_client_scroll_is_still_done_by_a_later_frame(monkeypatch):
+    # No metadata ever: a changed frame sent after the scroll counts, after the
+    # bounded META_GRACE_S wait, as before.
+    NoNetwork(monkeypatch)
+    assert scroll_outcome("background", [(18, "black", 1.75, None, 0, 0.042)], legacy=True) == "done"
+
+
+def evicted_pre_input_change(ts, still):
+    """Frame 18, changed and captured (1.4, on time) before the scroll (1.5),
+    then `still` identical frames 110 ms apart that push it out of the ring."""
+    frames = [(18, "black", ts, {"captured": 1.4}, 0, 0.042)]
+    return frames + [(19 + i, "black", 1.6 + 0.11 * i, {"captured": 1.55 + 0.11 * i}, 0, 0.11) for i in range(still)]
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize("ts", [1.45, 1.75])  # sent before the scroll / after it, captured before
+@pytest.mark.parametrize(
+    "ring_size, still",
+    [
+        (1, 1),  # the pre-input change leaves the ring at the next frame
+        (8, 8),  # eight identical frames push it out of the default ring
+        (9, 8),  # the control: a ninth slot keeps it in the ring
+    ],
+)
+def test_a_pre_input_change_that_left_the_ring_still_does_not_count(monkeypatch, mode, ts, ring_size, still):
+    """#2082: identical frames push frame 18 out of the ring before the wait
+    ends. The wait returns no frame, and the fallback used to count every
+    change it could no longer see as a move, though 18's capture time was
+    known. A ts after the input shows the envelope check alone is not enough."""
+    NoNetwork(monkeypatch)
+    waited = []
+    frames = evicted_pre_input_change(ts, still)
+    assert scroll_outcome(mode, frames, timeout=1.0, waited=waited, ring_size=ring_size) == "stopped"
+    assert waited[-1] is None
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_a_real_change_after_the_evicted_one_still_counts(monkeypatch, mode):
+    # The control: a later changed frame 27, captured after the scroll, is
+    # what the wait returns; the evicted pre-input change plays no part.
+    NoNetwork(monkeypatch)
+    waited = []
+    frames = evicted_pre_input_change(1.45, 8) + [(27, "red", 2.5, {"captured": 2.4}, 0, 0.11)]
+    assert scroll_outcome(mode, frames, timeout=1.5, waited=waited) == "done"
+    assert waited[-1] == 27
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize("ring_size", [1, 8])
+@pytest.mark.parametrize("captured, expected", [(1.4, "stopped"), (1.6, "done")])
+def test_metadata_that_comes_after_its_frame_left_the_ring_still_counts(
+    monkeypatch, mode, ring_size, captured, expected
+):
+    """#2082 review: changed JPEG 18 (ts 1.75, after the scroll at 1.5) is
+    pushed out of the ring by identical frames before its media.frame.meta
+    arrives. The session matched metadata only against the live ring, so a
+    pre-input `captured` was dropped and the change counted as a move. The
+    bundled clients send each JPEG and its metadata back to back; this
+    ordering is synthetic."""
+    NoNetwork(monkeypatch)
+
+    async def run():
+        async with client(mode, ring_size=ring_size) as (ws, s):
+            s.cfg.app_response_timeout_s = 1.0
+            await send(ws, "input.text.append", text="scroll down")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1.5, ok=True)])
+            await asyncio.sleep(0.042)
+            await ws.send(frame(18, color="black", ts=1.75))
+            for seq in range(19, 19 + ring_size):
+                await ws.send(frame(seq, color="black", ts=1.8 + seq / 100))
+            await until_frame(s, 18 + ring_size)
+            assert all(f.seq != 18 for f in s.ring.latest(8))  # 18 has left the ring
+            await send(ws, "media.frame.meta", seq=18, display=7, captured=captured)
+            await asyncio.wait_for(s.job, 3)
+            return "stopped" if s.stopped else "done"
+
+    assert asyncio.run(run()) == expected
+
+
+async def until_frame(s, seq):
+    for _ in range(200):
+        if any(f.seq == seq for f in s.ring.latest(8)):
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError(f"frame {seq} never reached the ring")
+
+
 def test_dry_run_scroll_does_not_wait_for_the_screen(monkeypatch):
     NoNetwork(monkeypatch)
 

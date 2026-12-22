@@ -27,10 +27,10 @@ from freefall.commands import parse_line
 DELETE = "press cmd+delete"
 
 
-def frame(seq=17, color="white"):
+def frame(seq=17, color="white", ts=0.5):
     buf = BytesIO()
     Image.new("RGB", (128, 96), color).save(buf, "JPEG")
-    return HEADER.pack(1, 0.5, seq) + buf.getvalue()
+    return HEADER.pack(1, ts, seq) + buf.getvalue()
 
 
 async def send(ws, kind, **data):
