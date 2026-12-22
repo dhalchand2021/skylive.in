@@ -206,9 +206,14 @@ public final class VoicePlayer {
 
     public init() {}
 
-    public func play(_ pcm: Data) {
+    public func play(_ pcm: Data) { play(pcm, diagnostics: nil) }
+
+    func play(_ pcm: Data, diagnostics: LivePlaybackDiagnostics?) {
         let n = pcm.count / 2
-        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else { return }
+        guard n > 0, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)) else {
+            diagnostics?.drop()
+            return
+        }
         buf.frameLength = AVAudioFrameCount(n)
         var samples = [Int16](repeating: 0, count: n)
         _ = samples.withUnsafeMutableBytes { pcm.copyBytes(to: $0) }
@@ -218,11 +223,21 @@ public final class VoicePlayer {
         if !started {
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
+            do { try engine.start() } catch {
+                diagnostics?.drop(startFailed: true)
+                return
+            }
             node.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        guard let diagnostics,
+              let generation = diagnostics.scheduled(engineRunning: engine.isRunning, nodePlaying: node.isPlaying) else {
+            node.scheduleBuffer(buf)
+            return
+        }
+        node.scheduleBuffer(buf, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak diagnostics] type in
+            if type == .dataPlayedBack { diagnostics?.playedBack(generation) }
+        }
     }
 
     /// Barge-in: drop whatever is still queued.

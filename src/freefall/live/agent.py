@@ -19,6 +19,7 @@ import json
 import re
 import sys
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
@@ -126,6 +127,16 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+
+
+@dataclass
+class _AudioCounts:
+    transcript_out_chunks: int = 0
+    audio_out_chunks: int = 0
+    audio_out_bytes: int = 0
+    sent_chunks: int = 0
+    sent_bytes: int = 0
+    send_errors: int = 0
 
 
 @dataclass
@@ -282,6 +293,9 @@ class LiveAgent:
         # Spoken replies are opt-in: the model's voice goes to the client only
         # when it asked for it (live.start speak: true); transcripts always do.
         self.speak = speak
+        # A benchmark can attach its own telemetry without opting into session logs.
+        log_sessions = getattr(getattr(session, "cfg", None), "log_sessions", False)
+        self._audio_counts = _AudioCounts() if log_sessions else None
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
@@ -332,7 +346,20 @@ class LiveAgent:
         for t in others:
             t.cancel()
         await asyncio.gather(*others, return_exceptions=True)
+        self._log_audio("close")
         await self.backend.close()
+
+    def _log_audio(self, reason: str) -> None:
+        """One local record per reply or interruption. Never log PCM or transcript text."""
+        counts = self._audio_counts
+        if counts is None:
+            return
+        if reason in ("close", "turn_complete") and not (counts.audio_out_chunks or counts.transcript_out_chunks):
+            return
+        self._audio_counts = _AudioCounts()
+        if self.s.telemetry is not None:
+            with suppress(OSError):  # A full disk must not interrupt a reply.
+                self.s.telemetry.event("live_audio", reason=reason, speak=self.speak, **vars(counts))
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
@@ -492,15 +519,29 @@ class LiveAgent:
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
+            if self._audio_counts is not None:
+                self._audio_counts.transcript_out_chunks += 1
             if self.heard_stop:
                 return
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
+            counts = self._audio_counts
+            if counts is not None:
+                counts.audio_out_chunks += 1
+                counts.audio_out_bytes += len(ev.audio)
             if self.speak and not self.heard_stop:
                 now = s.clock.now()
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
-                await s.emit_media(3, ev.audio)
+                try:
+                    sent = await s.emit_media(3, ev.audio)
+                except Exception:
+                    if counts is not None:
+                        counts.send_errors += 1
+                    raise
+                if sent and counts is not None:
+                    counts.sent_chunks += 1
+                    counts.sent_bytes += len(ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
@@ -511,12 +552,14 @@ class LiveAgent:
                     await self._barge_in()
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
+            self._log_audio("interrupted")
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
             self.playing_until = NOT_PLAYING
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            self._log_audio("turn_complete")
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
@@ -541,6 +584,7 @@ class LiveAgent:
             self.playing_until = NOT_PLAYING
             self.agent_text = ""
             self.metrics.interrupts += 1
+            self._log_audio("barge_in")
             self.trace.append({"t": round(s.clock.now(), 3), "barge_in": True})
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
 
@@ -552,6 +596,7 @@ class LiveAgent:
         self.heard_stop = True
         self.playing_until = NOT_PLAYING
         self.agent_text = ""
+        self._log_audio("spoken_stop")
         self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})
         await s.emit("live.activity", who="agent", active=False, interrupted=True)
         await s.stop()

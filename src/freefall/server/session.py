@@ -407,11 +407,13 @@ class Session:
                 )
             )
 
-    async def emit_media(self, kind, payload):
-        """Binary frame to the client (kind 3 = agent voice, PCM16 24 kHz)."""
+    async def emit_media(self, kind, payload) -> bool:
+        """True when the binary send completed (kind 3 = agent voice, PCM16 24 kHz)."""
         if self.ws is not None and payload:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
+            return True
+        return False
 
     async def label(self, value):
         if value in ("Paused", "Listening"):

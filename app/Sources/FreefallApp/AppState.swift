@@ -419,7 +419,13 @@ final class AppState: ObservableObject {
     var quietSessions = false
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
-    var session: ClientSession?
+    // Keep the last counts available when a connection drops before the user copies a report.
+    private(set) var lastLivePlayback: DiagnosticReport.LivePlayback?
+    var session: ClientSession? {
+        didSet {
+            if let playback = oldValue?.livePlayback { lastLivePlayback = playback }
+        }
+    }
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
