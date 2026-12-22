@@ -103,8 +103,10 @@ INTERACTIVE = (
 
 
 def words(text: str) -> list[str]:
+    # [^\W_] keeps accented and CJK names whole so "保存 button" can match 保存 instead of
+    # degrading to a role-only pick that lands on whichever same-role candidate sits higher.
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
+    for w in re.findall(r"[^\W_]+", text.lower()):
         out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
     return out
 

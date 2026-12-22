@@ -93,3 +93,20 @@ def test_ok_in_a_popover_of_a_delete_dialog_asks(monkeypatch):
 def test_ok_in_a_popover_without_a_dialog_runs(monkeypatch):
     el, v = _verdict(monkeypatch)
     assert "dialog" not in el and v.action != "confirm"
+
+
+def test_match_ax_uses_unicode_names_not_only_roles():
+    # Two buttons differ only by a CJK title; the role word alone must not pick by position.
+    save = dict(role="AXButton", title="保存", x=10, y=40, w=50, h=20)
+    cancel = dict(role="AXButton", title="取消", x=10, y=0, w=50, h=20)
+    found = match_ax("保存 button", [cancel, save])
+    assert found is not None and found[0]["title"] == "保存"
+    found = match_ax("取消 button", [cancel, save])
+    assert found is not None and found[0]["title"] == "取消"
+
+
+def test_match_ax_without_a_readable_name_still_matches_by_role():
+    unnamed = dict(role="AXButton", x=10, y=0, w=50, h=20)
+    text = dict(role="AXStaticText", value="Save", x=10, y=40, w=50, h=20)
+    found = match_ax("button", [text, unnamed])
+    assert found is not None and found[0]["role"] == "AXButton"
