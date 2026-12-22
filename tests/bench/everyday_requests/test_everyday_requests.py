@@ -119,7 +119,10 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
                     try:
                         raw = await asyncio.wait_for(ws.recv(), 0.05)
                     except TimeoutError:
-                        if s.job.done():
+                        # The job publishes its terminal task.updated before
+                        # its coroutine becomes done. Keep receiving until that
+                        # event is observed instead of racing the websocket.
+                        if s.job.done() and state in {"done", "stopped"}:
                             return
                         continue
                     if isinstance(raw, bytes):

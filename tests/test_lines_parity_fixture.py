@@ -18,6 +18,7 @@ import types
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from brain_host import as_brain_host
 
@@ -138,6 +139,16 @@ def _link_template(template: str) -> bool:
     return template.startswith('open "') and ("://" in template or "mailto:" in template)
 
 
+def _url_fixture_matches_runtime() -> bool:
+    # The fixture was generated with a Python whose urllib.parse accepted this
+    # bracketed host. Other maintained Python releases reject non-IP literals.
+    try:
+        urlsplit("https://[V1.x]/")
+    except ValueError:
+        return False
+    return True
+
+
 def _fixture_category(f: dict, cp: int) -> str | None:
     offset = 0
     for start, end in f["domain"]:
@@ -174,9 +185,9 @@ def test_code_point_sweeps_are_unchanged(monkeypatch):
     t = elements_of(SAMPLE)
     for s in f["sweeps"]:
         w = s["width"]
-        # urllib.parse changed within 3.13 (open links): only the generator's
-        # Python reads the link templates as the fixture does.
-        if _link_template(s["template"]) and sys.version_info >= (3, 13, 15):
+        # urllib.parse bracket validation varies by Python build, independently
+        # of sys.version_info; skip this fixture domain only when behavior differs.
+        if _link_template(s["template"]) and not _url_fixture_matches_runtime():
             continue
         for i, cp in checked:
             idx = 0

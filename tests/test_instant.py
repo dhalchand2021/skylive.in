@@ -477,6 +477,7 @@ def test_scroll_down_is_done_only_when_the_screen_moves(monkeypatch, mode):
             await scroll(ws, s, "gray")
             err = await until(ws, "error", code="instant")
             assert "nothing on screen moved" in err["message"]
+            assert err["message"].startswith("“scroll down”:")
             await asyncio.wait_for(s.job, 2)
             assert s.stopped
             # No new frame at all: it cannot say it scrolled either.
