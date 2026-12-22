@@ -493,6 +493,7 @@ class Brain:
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
+        self._copied_this_turn = False
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
@@ -1483,12 +1484,15 @@ class Brain:
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
             self._held_at = None
         if cmd.verb in MUTATING:
-            # The settle wait is for the last line sent, failed or not; the
-            # no-change check is for the last line that succeeded (#263): its
+            # Wait for the last dispatch, including any clipboard preview.
+            # The no-change check tracks the last successful app input (#263): its
             # post time, seq and change count always describe that one line.
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                self._copied_this_turn |= cmd.verb == "copy" and not self.cfg.dry_run
+            # A clipboard write cannot confirm an earlier click.
+            if res.error is None and cmd.verb != "copy":
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -2404,6 +2408,7 @@ class Brain:
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
+            self._copied_this_turn = False
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
@@ -2508,12 +2513,17 @@ class Brain:
                 break
             if self._done_summary is not None:
                 summary = self._done_summary
-                acted = self._last_mutating_cmd is not None
+                acted = self._last_mutating_cmd is not None or self._copied_this_turn
                 if (self.cfg.verify_done or acted) and await self._settle():
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
                     self._log("done_check", ok=False, reason="no visible change after the last action")
+                    if self._copied_this_turn:
+                        # A retry could write the clipboard again, in either command order.
+                        result.status, result.summary = "unverified", summary
+                        result.error = "the picture was copied, but the last input changed nothing on screen"
+                        break
                     self.feedback.append(
                         "You wrote done, but your last action changed nothing on screen, so it did not take "
                         "effect. If the task was already complete before it, reply with done alone; "
@@ -2540,6 +2550,10 @@ class Brain:
                     )
                     break
                 if p is not None and p < self.cfg.done_threshold:
+                    if self._copied_this_turn:
+                        result.status, result.summary = "unverified", summary
+                        result.error = "the picture was copied, but the task could not be verified"
+                        break
                     # Verification already waited for the screen. Count this
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):

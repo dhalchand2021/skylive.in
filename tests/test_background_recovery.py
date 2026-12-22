@@ -23,7 +23,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
 from brain_host import as_brain_host
-from test_server import ack, client, send, until
+from test_server import ack, client, frame, send, until
 
 import base64
 from io import BytesIO
@@ -359,6 +359,48 @@ def test_copy_sends_the_region_of_the_frame_as_a_picture(monkeypatch):
 
     asyncio.run(run())
     assert "copy X Y W H" in seen[0][0]
+
+
+@pytest.mark.parametrize(
+    ("actions", "captured", "score", "status"),
+    [
+        ("click copy", None, 0.95, "unverified"),
+        ("copy click", None, 0.62, "unverified"),
+        ("copy click", None, 0.95, "unverified"),
+        ("click copy", 1.5, 0.95, "done"),  # the click took effect before the copy acknowledgement
+        ("copy click", 2.5, 0.95, "done"),
+        ("copy", None, 0.2, "unverified"),  # a low score must not repeat the write either
+    ],
+)
+def test_copy_neither_confirms_a_click_nor_runs_again_on_failed_done(monkeypatch, actions, captured, score, status):
+    as_brain_host(monkeypatch, "macos")
+    commands = {"click": "click 10 10", "copy": "copy 10 20 50 40"}
+    lines = [commands[a] for a in actions.split()] + ['done "finished"']
+    seen, sent = [], []
+    planner(monkeypatch, [lines], seen)  # an unwanted retry would send the same commands again
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: FakeDecider({"risk": 0, "step_done": score}))
+
+    async def run():
+        async with client("background", platform="macos") as (_, s):
+
+            async def request(key, kind, timeout, *, cmds):
+                sent.append(cmds[0]["line"])
+                if captured is not None and len(sent) == 2:
+                    s.media(frame(18, color="black"))
+                    s.ring.newest().meta.update(client_ts=captured + 0.25, captured=captured, meta_received=True)
+                return {"ok": True, "at": len(sent)}
+
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.max_turns = 3
+            s.cfg.app_response_timeout_s = 0.01
+            monkeypatch.setattr(s, "request", request)
+            return await s.brain(planning=True).run("copy the board")
+
+    result = asyncio.run(run())
+    assert sent == lines and len(seen) == 1
+    assert result.status == status
+    if status == "unverified":
+        assert "copied" in result.error
 
 
 def test_copy_grammar():
