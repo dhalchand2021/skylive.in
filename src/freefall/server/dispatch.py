@@ -3,8 +3,9 @@
 import base64
 import math
 import os
+import unicodedata
 import uuid
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from io import BytesIO
 
 from PIL import Image
@@ -15,10 +16,10 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
-from ..elements import _clean_text
+from ..elements import MAX_TEXT, ElementTable, _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import AX_FOCUS_FAILED, MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
 
 
@@ -259,6 +260,42 @@ def scripted(spec: str | None) -> bool:
     return (spec or "").partition(":")[0].strip().lower() in SCRIPTED_VENDORS
 
 
+def _field_id(field: dict) -> str | None:
+    """Match the table's identifier cleaning. An id at the cap may be truncated."""
+    raw = field.get("id")
+    if not isinstance(raw, str) or len(raw) >= MAX_TEXT or not raw.isprintable():
+        return None
+    name = _clean_text(raw)
+    return unicodedata.normalize("NFC", name) if name else None
+
+
+def _type_source(cmd: Command, table: ElementTable | None) -> ElementTable | None:
+    """A reused table id cannot bind a missing or replaced field."""
+    if table is None or table.truncated or table.table != cmd.args["table"]:
+        return None
+    target = table.get(cmd.args["el"])
+    return table if target is not None and target is cmd.args["element"] else None
+
+
+def _wrong_typed_field(cmd: Command, table: ElementTable | None, observed: object) -> bool:
+    """Only a native AX setter identifies the field it wrote. Never compare values."""
+    if table is None:
+        return False
+    if not isinstance(observed, dict) or observed.get("via") not in ("ax-insert", "ax-value"):
+        return False
+    target = cmd.args["element"]
+    role = target["role"]
+    if role not in ("AXTextField", "AXSearchField", "AXTextArea") or observed.get("role") != role:
+        return False
+    if observed.get("subrole") or observed.get("truncated"):
+        return False
+    expected, actual = _field_id(target), _field_id(observed)
+    if not expected or not actual or expected == actual:
+        return False
+    ids = [_field_id(el) for el in table.elements.values() if el["role"] == role]
+    return ids.count(expected) == ids.count(actual) == 1
+
+
 class WireSink(Executor):
     def __init__(self, session, scripted=False):
         super().__init__(DryRunBackend(), session.clock)
@@ -266,6 +303,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        self._type_retry: tuple[str, int, ElementTable] | None = None
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -273,6 +311,10 @@ class WireSink(Executor):
 
     async def execute(self, cmd, frame):
         s = self.s
+        # Only a Background field write can use the proof. Even a refused line expires it.
+        check_field = cmd.verb == "el_type" and s.mode == "background" and bool(s.target_app)
+        retry = self._type_retry if check_field else None
+        self._type_retry = None
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
@@ -318,6 +360,16 @@ class WireSink(Executor):
                 # The line took the gate's fast path: no click or keys at the
                 # element's centre if AX focus fails (ax_focus_failed).
                 item["ax_only"] = True
+        # A new table can arrive before the acknowledgement. Only the one
+        # that supplied this command's element can identify a different field.
+        typed_table = None
+        if check_field:
+            # The AX-only attempt is a shallow copy of the command. Its
+            # fallback may have a new wire id but uses the same source element.
+            if retry and not item.get("ax_only") and retry[:2] == (s.target_app, frame.seq):
+                typed_table = _type_source(cmd, retry[2])
+            if typed_table is None:
+                typed_table = _type_source(cmd, s.elements.for_frame(frame.width, frame.height))
         decided = s.clock.now()
         await s.label("Working")
         if self.stopping():
@@ -330,7 +382,14 @@ class WireSink(Executor):
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
-            return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+            error = (reply or {}).get("error") or "no acknowledgement"
+            if typed_table and item.get("ax_only") and isinstance(error, str) and error.startswith(AX_FOCUS_FAILED):
+                self._type_retry = (s.target_app, frame.seq, typed_table)
+            return ExecResult(cmd, error=error)
+        observed = reply.get("observed")
+        if _wrong_typed_field(cmd, typed_table, observed):
+            # Text may already have landed elsewhere. Never retry as a stale target.
+            return ExecResult(cmd, error="type_target_mismatch")
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -354,7 +413,6 @@ class WireSink(Executor):
             float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
-        observed = reply.get("observed")
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -422,6 +480,15 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    @contextmanager
+    def _line_receipts(self):
+        """The slow check can decline, stop or raise without resending the line."""
+        try:
+            yield
+        finally:
+            if isinstance(self.executor, WireSink):
+                self.executor._type_retry = None
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -534,7 +601,8 @@ class SessionBrain(Brain):
         else:
             await s.emit("computer.safety.started", cmd_id=cmd_id)
         try:
-            await super()._dispatch(cmd, timing, frame, assessment, plan)
+            with self._line_receipts():
+                await super()._dispatch(cmd, timing, frame, assessment, plan)
         finally:
             if preview and s.sent_cmd_id != cmd_id:
                 # It showed where it would act but never went out (blocked,
@@ -564,6 +632,8 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif error == "type_target_mismatch":
+                self.killswitch.trigger("the client reported typing into another field")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
