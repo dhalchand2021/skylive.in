@@ -959,6 +959,88 @@ import Testing
         #expect(b.expired(at: 20))
     }
 
+    @Test func liveSayBubbleContinuesTypeOnWithoutReplaying() {
+        let m = BuddyModel()
+        var now = 10.0
+        m.clock = { now }
+
+        // First chunk starts typing from 0.
+        m.sayLive("Opening ")
+        let b1 = m.bubble!
+        #expect(b1.style == .say)
+        #expect(b1.revealed == 0)
+        #expect(b1.visible(at: now) == 0)
+
+        // Mid-way through typing the first chunk, a longer cumulative snapshot arrives:
+        // it must keep the already-visible characters and animate only the rest.
+        now = 10.088  // 4 chars at 22ms/char
+        let shownBeforeUpdate = b1.visible(at: now)
+        #expect(shownBeforeUpdate > 0 && shownBeforeUpdate < "Opening ".count)
+
+        m.sayLive("Opening the search field")
+        let b2 = m.bubble!
+        #expect(Int(b2.revealed) == shownBeforeUpdate)
+        #expect(b2.visible(at: now) == shownBeforeUpdate)
+        #expect(b2.visible(at: now + 0.1) > shownBeforeUpdate)
+        #expect(b2.visible(at: now + 1.0) == "Opening the search field".count)
+
+        // Final snapshot repeating the exact same text keeps full visibility and does not replay.
+        now = 11.2
+        m.sayLive("Opening the search field")
+        let b3 = m.bubble!
+        #expect(b3.revealed == Double("Opening the search field".count))
+        #expect(b3.visible(at: now) == "Opening the search field".count)
+        #expect(!b3.expired(at: now + 2.5))
+        #expect(b3.expired(at: now + 10.0))
+
+        // A brand-new sentence starts typing from 0 again.
+        now = 12.0
+        m.sayLive("Done.")
+        let b4 = m.bubble!
+        #expect(b4.revealed == 0)
+        #expect(b4.visible(at: now) == 0)
+
+        // Sliding 400-char window keeps the overlapping tail visible.
+        let head = String(repeating: "a", count: 10)
+        let mid = String(repeating: "b", count: 390)
+        let tail = "0123456789"
+        now = 20.0
+        m.sayLive(head + mid)
+        now = 21.5  // fully revealed (400 chars)
+        m.sayLive(mid + tail)
+        let b5 = m.bubble!
+        #expect(b5.revealed == 390)
+        #expect(b5.visible(at: now) == 390)
+        #expect(b5.visible(at: now + 1.0) == 400)
+    }
+
+    @Test func liveSayBubbleAdvancesAcrossRapidUpdatesAndUnicodeScalarWindow() {
+        let m = BuddyModel()
+        var now = 10.0
+        m.clock = { now }
+
+        // Cumulative snapshots arriving every 10 ms (< 22 ms per char) must accumulate
+        // fractional progress instead of starving at 0 visible characters.
+        let full = "abcdefghijklmnopqrst"
+        for i in 1...full.count {
+            m.sayLive(String(full.prefix(i)))
+            if i < full.count { now += 0.010 }
+        }
+        let b1 = m.bubble!
+        #expect(b1.visible(at: now + 0.009) == 9)
+
+        // A 400-scalar window with combining marks has fewer than 400 Swift Characters,
+        // and must still use the sliding-overlap path instead of replaying from 0.
+        let combining = String(repeating: "a", count: 389) + String(repeating: "e\u{301}", count: 5)
+        now = 30.0
+        m.sayLive("x" + combining)
+        now = 32.0  // fully revealed (395 Characters, 400 Unicode scalars)
+        m.sayLive(combining + "z")
+        let b2 = m.bubble!
+        #expect(b2.visible(at: now) == 394)
+        #expect(b2.visible(at: now + 1.0) == 395)
+    }
+
     @Test func keyboardLayoutResolvesNamedKeysToFixedCodes() {
         #expect(KeyboardLayout.shared.resolve("return") == 36)
         #expect(KeyboardLayout.shared.resolve("escape") == 53)

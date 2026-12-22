@@ -30,23 +30,38 @@ public final class BuddyModel: ObservableObject {
         public var text: String
         public var style: Style
         public var start: Double
+        /// Fractional characters already revealed when a streaming snapshot
+        /// extends the current bubble, so rapid updates (< 22 ms apart) keep
+        /// advancing instead of truncating progress back to 0.
+        public var revealed: Double = 0
+        /// Fractional characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
+        func progress(at time: Double) -> Double {
+            let total = Double(text.count)
+            guard style == .say else { return total }
+            let base = min(total, max(0, revealed))
+            let remaining = total - base
+            guard remaining > 0 else { return total }
+            let per = min(0.022, 0.9 / remaining)
+            return min(total, base + max(0, (time - start) / per))
+        }
         /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
         public func visible(at time: Double) -> Int {
-            guard style == .say else { return text.count }
-            let per = min(0.022, 0.9 / Double(max(1, text.count)))
-            return min(text.count, max(0, Int((time - start) / per)))
+            Int(progress(at: time))
+        }
+        private var typedDuration: Double {
+            let total = Double(text.count)
+            let remaining = max(0, total - min(total, max(0, revealed)))
+            return min(0.9, 0.022 * remaining)
         }
         public func expired(at time: Double) -> Bool {
             guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
-            return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
+            return time > start + typedDuration + 3 + 0.04 * words + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
             guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
-            let fadeStart = start + typed + 3 + 0.04 * words
+            let fadeStart = start + typedDuration + 3 + 0.04 * words
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
         }
     }
@@ -155,8 +170,38 @@ public final class BuddyModel: ObservableObject {
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
 
-    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
-    public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
+    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: clock()) }
+    /// Streaming agent reply (`live.transcript`): extends the current `.say`
+    /// bubble seamlessly by continuing the type-on animation from the already
+    /// visible character count instead of replaying from 0.
+    public func sayLive(_ text: String) {
+        let now = clock()
+        if let old = bubble, old.style == .say, !old.expired(at: now), !old.text.isEmpty {
+            if text.hasPrefix(old.text) {
+                bubble = Bubble(text: text, style: .say, start: now, revealed: old.progress(at: now))
+                return
+            }
+            if old.text.unicodeScalars.count >= 400, let overlap = Self.slidingOverlap(old: old.text, new: text) {
+                let already = max(0, old.progress(at: now) - Double(old.text.count - overlap))
+                bubble = Bubble(text: text, style: .say, start: now, revealed: already)
+                return
+            }
+        }
+        bubble = Bubble(text: text, style: .say, start: now)
+    }
+    public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: clock()) }
+
+    /// Longest suffix of `old` (at least 8 chars) matching a prefix of `new`,
+    /// used when `live.transcript` slides past the brain's 400-char window.
+    static func slidingOverlap(old: String, new: String) -> Int? {
+        let a = Array(old), b = Array(new)
+        let limit = min(a.count, b.count)
+        guard limit >= 8 else { return nil }
+        for len in stride(from: limit, through: 8, by: -1) {
+            if a[(a.count - len)...].elementsEqual(b[..<len]) { return len }
+        }
+        return nil
+    }
 
     /// Who answered the confirmation pill; logged with every approval.
     public enum ConfirmSource: String, Sendable {
