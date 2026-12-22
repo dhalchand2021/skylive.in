@@ -104,6 +104,37 @@ public enum UpdateInstall {
         return .accept(note: adhocNote)
     }
 
+    // MARK: - Install location
+
+    public static let translocated = "macOS is running Freefall from a temporary copy. Move Freefall to Applications, "
+        + "open it from there, then check again."
+
+    public static let readOnlyVolume = "Freefall is running from a read-only volume. Move Freefall to Applications, "
+        + "open it from there, then check again."
+
+    /// Returns why `runningApp` cannot be updated in place, or nil when it can:
+    /// App Translocation, a read-only volume (e.g. a mounted DMG), or a parent
+    /// folder the current user cannot write to.
+    public static func locationProblem(
+        for runningApp: URL,
+        fileManager: FileManager = .default,
+        isReadOnlyVolume: ((URL) -> Bool)? = nil
+    ) -> String? {
+        let app = runningApp.standardizedFileURL
+        if app.path.contains("/AppTranslocation/") { return translocated }
+        let parent = app.deletingLastPathComponent()
+        let readOnly = isReadOnlyVolume?(parent)
+            ?? ((try? parent.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true)
+        if readOnly { return readOnlyVolume }
+        guard fileManager.isWritableFile(atPath: parent.path) else {
+            let hint = parent.path == "/Applications"
+                ? "Install the update from the releases page, or move Freefall to ~/Applications and try again."
+                : "Move Freefall to Applications, open it from there, then check again."
+            return "Freefall cannot be replaced in \(parent.path) because that folder is not writable. \(hint)"
+        }
+        return nil
+    }
+
     // MARK: - Disk images
 
     public protocol DiskImageMounting {
@@ -224,6 +255,9 @@ public final class UpdateInstaller {
     /// app as .Freefall-update.app, detach, then check the copy: same bundle
     /// id, the version the manifest promised, a signature we trust.
     public func stage(dmg: URL, runningApp: URL, expectedVersion: String, manifestTeamID: String?) throws -> Staged {
+        if let why = UpdateInstall.locationProblem(for: runningApp, fileManager: fm) {
+            throw UpdateInstall.Failure(why)
+        }
         try prepareProfile()
         let mount = updatesDir.appendingPathComponent("mount-\(UUID().uuidString.prefix(8))")
         try fm.createDirectory(at: mount, withIntermediateDirectories: true)

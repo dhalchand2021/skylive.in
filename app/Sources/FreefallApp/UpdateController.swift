@@ -166,6 +166,11 @@ final class UpdateController: NSObject {
 
     func askToDownload(_ o: UpdateCheck.Offer) {
         state.updateNote = nil
+        if let why = UpdateInstall.locationProblem(for: appURL) {
+            phase = .idle
+            return fail("Freefall \(o.version) is available, but it cannot update in place. \(why)",
+                        releases: o.releasesURL)
+        }
         let a = alert("Freefall \(o.version) is available (you have \(o.current)). Download?",
                       "\(ByteCountFormatter.string(fromByteCount: o.asset.size, countStyle: .file)) from GitHub. "
                       + "Freefall checks its signature before anything is installed.",
@@ -178,6 +183,10 @@ final class UpdateController: NSObject {
     }
 
     func download(_ o: UpdateCheck.Offer) {
+        if let why = UpdateInstall.locationProblem(for: appURL) {
+            phase = .idle
+            return fail(why, releases: o.releasesURL)
+        }
         guard let r = runner() else { return fail(BrainLaunch.notInstalledMessage, releases: nil) }
         phase = .downloading(o, percent: 0)
         let dir = installer.updatesDir.path, current = self.current, app = appURL, installer = self.installer
@@ -229,9 +238,10 @@ final class UpdateController: NSObject {
     }
 
     func install(_ s: UpdateInstaller.Staged) {
-        guard !appURL.path.contains("/AppTranslocation/") else {
-            return fail("macOS is running Freefall from a temporary copy. Move Freefall to Applications, open it "
-                        + "from there, then check again.", releases: nil)
+        if let why = UpdateInstall.locationProblem(for: appURL) {
+            installer.cleanDownloads(runningApp: appURL)
+            phase = .idle
+            return fail(why, releases: nil)
         }
         phase = .installing
         state.session?.close()

@@ -307,4 +307,63 @@ import Testing
         #expect(UpdateInstall.Hdiutil.wholeDisk(plist: Data(plist.utf8)) == "/dev/disk7")
         #expect(UpdateInstall.Hdiutil.wholeDisk(plist: Data("junk".utf8)) == nil)
     }
+
+    // MARK: install location
+
+    final class CountingMounter: UpdateInstall.DiskImageMounting {
+        var attachCalls = 0
+        func attach(_ dmg: URL, at mountPoint: URL) throws -> String? {
+            attachCalls += 1
+            return nil
+        }
+        func detach(_ mountPoint: URL, device: String?) {}
+    }
+
+    @Test func locationProblemChecksWritableTranslocatedReadOnlyAndPermissions() throws {
+        defer { cleanup() }
+        #expect(UpdateInstall.locationProblem(for: running) == nil)
+
+        let translocated = URL(fileURLWithPath: "/private/var/folders/xx/yy/T/AppTranslocation/1234/d/Freefall.app")
+        #expect(UpdateInstall.locationProblem(for: translocated) == UpdateInstall.translocated)
+        #expect(UpdateInstall.locationProblem(for: translocated, isReadOnlyVolume: { _ in true }) == UpdateInstall.translocated)
+
+        #expect(UpdateInstall.locationProblem(for: running, isReadOnlyVolume: { _ in true }) == UpdateInstall.readOnlyVolume)
+
+        let locked = root.appendingPathComponent("Locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        let why = UpdateInstall.locationProblem(for: locked.appendingPathComponent("Freefall.app"))
+        #expect(why?.contains(locked.standardizedFileURL.path) == true, "\(why ?? "nil")")
+        #expect(why?.contains("not writable") == true, "\(why ?? "nil")")
+    }
+
+    @Test func stageRefusesUnupdatableLocationsBeforeMounting() throws {
+        defer { cleanup() }
+        let image = try dmg(version: "0.3.0", sig: "valid adhoc")
+        let mounter = CountingMounter()
+        let i = UpdateInstaller(profile: profile, signatures: FileSigner(), mounter: mounter)
+
+        let translocated = URL(fileURLWithPath: "/private/var/folders/xx/yy/T/AppTranslocation/1234/d/Freefall.app")
+        do {
+            _ = try i.stage(dmg: image, runningApp: translocated, expectedVersion: "0.3.0", manifestTeamID: nil)
+            Issue.record("staged a translocated app")
+        } catch let f as UpdateInstall.Failure {
+            #expect(f.message == UpdateInstall.translocated, "\(f.message)")
+        }
+
+        let locked = root.appendingPathComponent("Locked")
+        let lockedApp = try Self.makeApp(at: locked.appendingPathComponent("Freefall.app"), version: "0.2.0", sig: "valid adhoc")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        do {
+            _ = try i.stage(dmg: image, runningApp: lockedApp, expectedVersion: "0.3.0", manifestTeamID: nil)
+            Issue.record("staged an app in a non-writable folder")
+        } catch let f as UpdateInstall.Failure {
+            #expect(f.message.contains("not writable"), "\(f.message)")
+        }
+
+        #expect(mounter.attachCalls == 0)
+        #expect(!FileManager.default.fileExists(atPath: i.updatesDir.path))
+    }
 }
