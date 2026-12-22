@@ -187,6 +187,24 @@ def element_text(cmd: "Command") -> str:
     return element_describe(el) if el else ""
 
 
+def action_key(cmd: "Command") -> str:
+    """What a command does, with the wording taken out: the verb and the
+    arguments it parsed to (#2306). Two lines with the same key perform the
+    same action, however they were written.
+
+    Volatile accessibility bookkeeping (`table` id and live row `value`) is
+    omitted; element targets keep their `(role, element_name)` identity.
+    """
+    args: dict[str, Any] = {}
+    for k, v in cmd.args.items():
+        if k == "table":
+            continue
+        if k == "element" and isinstance(v, dict):
+            v = (v.get("role"), element_name(v))
+        args[k] = v
+    return f"{cmd.verb} {sorted((k, repr(v)) for k, v in args.items())!r}"
+
+
 def describe_command(cmd: "Command") -> str:
     """The line plus what an element id stands for, for the confirmation pill
     and logs: `press #12 (button "Send")`."""

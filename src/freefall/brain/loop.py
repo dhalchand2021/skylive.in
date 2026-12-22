@@ -16,7 +16,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, Iterable, Protocol, TextIO
+from typing import Any, Callable, Iterable, Protocol, TextIO
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult
@@ -34,6 +34,7 @@ from ..commands import (
     Command,
     LineParser,
     Rejected,
+    action_key,
     coordinate_space,
     element_name,
     element_describe,
@@ -192,6 +193,25 @@ ADOPT_NEVER = frozenset(
     }
 )
 RETARGET_POLL_S = 0.05
+
+# A repeated click whose screen changed after it only where the screen was
+# also seen changing on its own, before an action of the task (a clock, a
+# spinner, an animated badge), away from where it landed and in an area
+# smaller than replan_min_area of the frame, still counts as a repeat (#2607 / #95).
+REPEAT_NEAR_PX = 48
+REPEAT_CHANGE_LEVEL = 8
+REPEAT_AREA_SLACK_PX = 16
+REPEAT_QUIET_TURNS = 4
+# Told when an inspect asks for the box of the last inspect and the box still
+# shows the same picture (#2230).
+INSPECT_REPEATED = (
+    "inspect {box} shows the same picture as your last inspect of this region: nothing changed there, and "
+    "another inspect of it will show nothing new. Do not inspect it again. Use what you already saw to take "
+    "the next step this mode allows, or say what is still unclear."
+)
+# Mean grey-level difference (0-255, on a 32 x 32 thumbnail) under which two
+# zooms of one box count as the same picture.
+INSPECT_SAME_DIFF = 2.0
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -541,14 +561,23 @@ def _osc_keys_match(a: list[str], b: list[str], *, tol: int = 4) -> bool:
 
 
 def _repeat_key(cmd: Command) -> str:
-    """Normalized repeat-guard key for a mutating command."""
+    """Normalized repeat-guard key for a mutating command (#2306 + alias normalization)."""
     if cmd.verb == "open":
         return f"open:{_canonical_open_target(cmd.args['text'])}"
     if cmd.verb == "type":
         return f"type:{cmd.args['text']}"
     if cmd.verb == "el_type":
-        return f"el_type:{cmd.args.get('el')}:{cmd.args['text']}"
-    return cmd.as_written
+        el = cmd.args.get("element")
+        target = (el.get("role"), element_name(el)) if isinstance(el, dict) else cmd.args.get("el")
+        return f"el_type:{target!r}:{cmd.args['text']}"
+    if (
+        cmd.verb in ("click", "double")
+        and isinstance(cmd.args.get("x"), (int, float))
+        and isinstance(cmd.args.get("y"), (int, float))
+    ):
+        btn = cmd.args.get("button", "left")
+        return f"{cmd.verb} {int(round(cmd.args['x']))} {int(round(cmd.args['y']))} {btn}"
+    return action_key(cmd)
 
 
 def _same_named_app(target: str, front: str) -> bool:
@@ -795,6 +824,16 @@ class Brain:
         # turn that acted, their canonical keys (normalizing app aliases), and
         # how many turns in a row repeated them.
         self._turn_actions: list[str] = []
+        self._turn_points: list[tuple[float, float] | None] = []  # where each action landed, None: unknown
+        # Frames kept during this turn, from the newest when it began, for the
+        # repeat check; the last one looked at, and whether any were missed (#2607).
+        self._turn_frames: list[Frame] = []
+        self._turn_anchor: Frame | None = None
+        self._turn_gap = False
+        self._turn_acted = 0  # index in _turn_frames of the first frame after the turn's first action
+        # (newest when a turn began, newest at its first action) of recent
+        # turns: what changed there changed while nothing of ours was sent.
+        self._quiet_looks: list[tuple[Frame, Frame]] = []
         self._prev_actions: list[str] = []
         self._turn_keys: list[str] = []
         self._prev_keys: list[str] = []
@@ -806,6 +845,10 @@ class Brain:
         self._turn_opened: set[str] = set()
         self._task_opened: set[str] = set()
         self._repeat_streak = 0
+        # Repeated-inspect guard (#2230): the last inspected box, a thumbnail of
+        # what it showed, and how many times in a row it came back unchanged.
+        self._last_inspect: tuple[tuple, bytes] | None = None
+        self._inspect_streak = 0
         self._early_done_failed = False
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
@@ -1465,6 +1508,8 @@ class Brain:
             self._turn_actions.pop()  # _repeats recorded a line that never ran
             if len(self._turn_keys) == len(self._turn_actions) + 1:
                 self._turn_keys.pop()
+            if len(self._turn_points) == len(self._turn_actions) + 1:
+                self._turn_points.pop()
             if len(self._turn_action_labels) == len(self._turn_actions) + 1:
                 self._turn_action_labels.pop()
         if cmd.verb in draw.ALL_DRAW_VERBS:
@@ -2081,9 +2126,24 @@ class Brain:
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
-            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+            if self._same_inspect(box, crop, frame):
+                # A planner that cannot decide asks for the same zoom until the
+                # turn limit (#2230). Say that it shows nothing new; from the
+                # second repeat send no picture, so the turn stops looking the same.
+                self._inspect_streak += 1
+                self.feedback.append(INSPECT_REPEATED.format(box=box))
+                if self._inspect_streak >= 2:
+                    return
+            else:
+                self._inspect_streak = 0
+            # Magnify thin strips (taskbars, ribbons, tab bars) by their short
+            # edge while keeping the long edge within the frame width (#2083),
+            # and never shrink crops that are already large and legible.
+            short = max(1, min(crop.width, crop.height))
+            long_ = max(1, max(crop.width, crop.height))
+            scale = min(4.0, max(640 / long_, 160 / short), frame.width / long_)
+            if scale > 1.0:
+                crop = crop.resize((max(1, int(crop.width * scale)), max(1, int(crop.height * scale))))
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
             self.extra_images.append(
@@ -2101,6 +2161,19 @@ class Brain:
                 chain = []
             if chain:
                 self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
+
+    def _same_inspect(self, box: tuple[int, int, int, int], crop: Any, frame: Frame | None = None) -> bool:
+        """Record this inspect; True when the last one asked for the same box
+        of the same display and the box still shows the same picture (#2230)."""
+        where: tuple = (box,)
+        if frame is not None:
+            shown = frame.display.display_id if frame.display is not None else frame.meta.get("display")
+            where = (box, shown, frame.width, frame.height)
+        thumb = crop.convert("L").resize((32, 32)).tobytes()
+        last, self._last_inspect = self._last_inspect, (where, thumb)
+        if last is None or last[0] != where:
+            return False
+        return sum(abs(a - b) for a, b in zip(last[1], thumb)) / len(thumb) < INSPECT_SAME_DIFF
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -2646,6 +2719,14 @@ class Brain:
         self._turn_actions.append(cmd.as_written)
         self._turn_keys.append(key)
         self._turn_action_labels.append(_redacted_action(cmd))
+        a = cmd.args
+        point = (
+            cmd.verb in ("click", "double")
+            and isinstance(a.get("x"), (int, float))
+            and isinstance(a.get("y"), (int, float))
+        )
+        self._turn_points.append((a["x"], a["y"]) if point else None)
+        self._watch_turn()
         prev_keys = self._prev_keys if len(self._prev_keys) == len(self._prev_actions) else self._prev_actions
         cur_keys = self._turn_keys if len(self._prev_keys) == len(self._prev_actions) else self._turn_actions
         if self._repeat_streak >= 1 and cur_keys == prev_keys[: i + 1]:
@@ -2669,6 +2750,8 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        if moved and keys == prev_keys and self._changed_only_elsewhere():
+            moved = False
         # Repeating the exact same `open "..."` (including aliases like Edge/msedge)
         # or verbatim `type "..."` / `write "..."` turn after turn is never forward
         # progress, even when launching a window or typing duplicate characters changes pixels.
@@ -2728,6 +2811,118 @@ class Brain:
                 "or use a keyboard shortcut. Repeating this loop again will be skipped."
             )
         return False
+
+    def _watch_turn(self) -> None:
+        """Keep the frames the ring kept since the last look (#2607)."""
+        if self._turn_gap:
+            return
+        try:
+            kept = self.ring.latest(1 << 20)
+        except Exception:
+            kept = []
+        if not kept:
+            self._turn_gap = True
+            return
+        first = self._turn_anchor is None
+        if first:
+            new = kept[-1:]
+        else:
+            at = next((i for i in range(len(kept) - 1, -1, -1) if kept[i] is self._turn_anchor), None)
+            if at is None:
+                self._turn_gap = True
+                return
+            new = kept[at + 1 :]
+        self._turn_frames += [f for f in new if not any(f is g for g in self._turn_frames)]
+        self._turn_anchor = kept[-1]
+        if first:
+            self._turn_acted = len(self._turn_frames)
+            if len(self._turn_frames) == 2:
+                self._quiet_looks = (self._quiet_looks + [(self._turn_frames[0], self._turn_frames[1])])[
+                    -REPEAT_QUIET_TURNS:
+                ]
+
+    def _changed_only_elsewhere(self) -> bool:
+        """True when this turn's actions were all clicks at known points and
+        every frame kept after the first of them changed only where the screen
+        was also seen changing on its own, away from the clicks, in an area
+        smaller than replan_min_area (#2607 / #95)."""
+        points = self._turn_points
+        if not points or None in points:
+            return False
+        self._watch_turn()
+        frames = self._turn_frames
+        if self._turn_gap or not frames or len(frames) <= self._turn_acted:
+            return False
+        before = frames[0]
+
+        def same_capture(f: Frame) -> bool:
+            return (
+                (f.width, f.height) == (before.width, before.height)
+                and f.display == before.display
+                and all(f.meta.get(k) == before.meta.get(k) for k in ("display", "scale", "region", "windows"))
+            )
+
+        if not all(same_capture(f) for f in frames):
+            return False
+        looks = [(a, b) for a, b in self._quiet_looks if same_capture(a) and same_capture(b)]
+        if not looks:
+            return False
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        def decode(f: Frame):
+            with Image.open(BytesIO(f.jpeg)) as img:
+                return img.convert("RGB")
+
+        def changed(a, b):
+            if a.size != b.size:
+                raise ValueError("frame size")
+            r, g, blue = ImageChops.difference(a, b).split()
+            level = ImageChops.lighter(ImageChops.lighter(r, g), blue)
+            return level.point(lambda v: 255 if v > REPEAT_CHANGE_LEVEL else 0).getbbox()
+
+        try:
+            base = decode(before)
+            pending = decode(frames[self._turn_acted - 1]) if self._turn_acted > 1 else base
+            own = [box for a, b in looks if (box := changed(decode(a), decode(b))) is not None]
+            limit = self.cfg.replan_min_area * base.width * base.height
+            own = [box for box in own if (box[2] - box[0]) * (box[3] - box[1]) < limit]
+            first = changed(base, pending) if pending is not base else None
+            after = [box for f in frames[self._turn_acted :] if (box := changed(pending, decode(f))) is not None]
+        except Exception:
+            return False
+        if not own:
+            return False
+        sx, sy = base.width / before.width, base.height / before.height
+        near = REPEAT_NEAR_PX * sx
+
+        def at_a_click(box) -> bool:
+            left, top, right, bottom = box
+            return any(
+                left - near <= x * sx <= right + near and top - near <= y * sy <= bottom + near for x, y in points
+            )
+
+        if first is not None and at_a_click(first):
+            return False
+        if first is not None and (first[2] - first[0]) * (first[3] - first[1]) >= limit:
+            return False
+        boxes = after + ([first] if first is not None else [])
+        if not boxes:
+            return True
+        slack = REPEAT_AREA_SLACK_PX * sx
+        for box in after:
+            if at_a_click(box):
+                return False
+            left, top, right, bottom = box
+            if not any(
+                left >= ol - slack and top >= ot - slack and right <= orr + slack and bottom <= ob + slack
+                for ol, ot, orr, ob in own
+            ):
+                return False
+        left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        return (right - left) * (bottom - top) < limit
 
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
@@ -3065,6 +3260,9 @@ class Brain:
         self._prev_state = None
         self._prev_actions = []
         self._prev_keys = []
+        self._quiet_looks = []
+        self._last_inspect = None
+        self._inspect_streak = 0
         self._repeat_streak = 0
         self._action_history = []
         self._action_labels = []
@@ -3120,7 +3318,20 @@ class Brain:
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
-            self._turn_actions, self._turn_keys, self._turn_action_labels, self._repeat_blocked = [], [], [], []
+            self._turn_actions, self._turn_keys, self._turn_action_labels, self._turn_points, self._repeat_blocked = (
+                [],
+                [],
+                [],
+                [],
+                [],
+            )
+            first_turn_frame = self.ring.newest()
+            self._turn_frames, self._turn_anchor, self._turn_gap = (
+                [first_turn_frame] if first_turn_frame else [],
+                None,
+                False,
+            )
+            self._turn_acted = 0
             self._turn_emitted = []
             self._turn_ran = []
             self._turn_click_pts = []
