@@ -335,7 +335,9 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        "inspect" | "say" | "done" | "note" | "task" | "point" | "circle" | "arrow" | "highlight" | "clear" => {
+            Line::NoInput { verb: verb.into() }
+        }
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })

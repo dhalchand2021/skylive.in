@@ -77,6 +77,25 @@ impl Gate {
         std::fs::write(path, text).map_err(|e| format!("cannot keep the consent in {}: {e}", path.display()))
     }
 
+    /// The recipients not accepted yet (empty when every one was accepted on
+    /// an earlier run). A UI asks the user about these before the first frame.
+    pub fn pending(&self, recipients: &[String]) -> Vec<String> {
+        let before = self.accepted();
+        recipients
+            .iter()
+            .filter(|r| !before.as_ref().is_some_and(|a| a.contains(*r)))
+            .cloned()
+            .collect()
+    }
+
+    /// Record the user's yes for `recipients` (a UI's accept button). The
+    /// next run with the same recipients goes ahead without asking again.
+    pub fn accept(&self, recipients: &[String]) -> Result<(), String> {
+        let mut accepted = self.accepted().unwrap_or_default();
+        accepted.extend(recipients.iter().cloned());
+        self.remember(accepted)
+    }
+
     /// Ok once the user accepted every name in `recipients` (now or on an
     /// earlier run); an error, and no frame, otherwise. `output` gets the
     /// line that says which way it went.

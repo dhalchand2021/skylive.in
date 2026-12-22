@@ -27,6 +27,11 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
     client = tmp_path / "clients/target/release/freefall-windows.exe"
     client.parent.mkdir(parents=True)
     client.write_bytes(pe(["KERNEL32.dll"]))  # a client the import check passes
+    (client.parent / "freefall.exe").write_bytes(pe(["KERNEL32.dll"]))
+    (client.parent / "WebView2Loader.dll").write_bytes(b"dll")
+    ico = tmp_path / "clients/windows-app/assets/freefall.ico"
+    ico.parent.mkdir(parents=True)
+    ico.write_bytes(b"ico")
     env = dict(os.environ, CARGO_OUTCOME=outcome)
     if original is None:
         env.pop("RUSTFLAGS", None)
