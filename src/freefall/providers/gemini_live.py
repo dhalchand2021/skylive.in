@@ -59,6 +59,36 @@ def _decode_ws_message(raw: str | bytes | bytearray) -> dict[str, Any]:
     return data
 
 
+def _pcm(b64: str) -> bytes:
+    """One inline audio part as bytes. A part that is not valid base64 is a
+    frame this session cannot play: skipping it keeps the turn going, where
+    the decode error used to end it."""
+    try:
+        return base64.b64decode(b64)
+    except (TypeError, ValueError):
+        return b""
+
+
+def error_status(msg: Mapping[str, Any]) -> str:
+    """The status of an `error` message, whatever shape arrived.
+
+    Gemini sends `{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}`,
+    but an endpoint behind a proxy, or a server that speaks the protocol
+    loosely, can send the error as a string or a list. Reading `msg["error"]`
+    with `.get()` was an AttributeError out of connect() and out of
+    receive_turn(), where every caller expects the ProviderError it can show.
+    The text is capped: an error body is server text, and nothing downstream
+    needs more than a line of it.
+    """
+    err = msg.get("error")
+    if isinstance(err, Mapping):
+        status = err.get("status") or err.get("code") or "unknown"
+        return str(status)[:200]
+    if err is None:
+        return "unknown"
+    return str(err)[:200]
+
+
 @dataclass
 class LiveSessionConfig:
     """Configuration for a Gemini Live API session."""
@@ -305,8 +335,7 @@ class GeminiLiveSession:
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live setup error: {redact(str(status), (self._key,))}")
+                raise ProviderError(f"Gemini Live setup error: {redact(error_status(msg), (self._key,))}")
             if "setupComplete" in msg or "setup_complete" in msg:
                 return
 
@@ -556,8 +585,7 @@ class GeminiLiveSession:
             self._handle_control_fields(msg)
 
             if "error" in msg:
-                status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live error: {status}")
+                raise ProviderError(f"Gemini Live error: {error_status(msg)}")
 
             usage = msg.get("usageMetadata") or msg.get("usage_metadata")
             if isinstance(usage, Mapping) and timing is not None:
@@ -596,7 +624,9 @@ class GeminiLiveSession:
                     if isinstance(inline, Mapping) and self.on_audio is not None:
                         b64 = inline.get("data")
                         if isinstance(b64, str) and b64:
-                            self.on_audio(base64.b64decode(b64))
+                            audio = _pcm(b64)
+                            if audio:
+                                self.on_audio(audio)
                     text = part.get("text")
                     if isinstance(text, str) and text:
                         if timing is not None:
