@@ -70,6 +70,9 @@ pub enum Listener {
     /// 1008 before any session exists (`server/__init__.py` `websocket`).
     /// No session, key or frame is involved.
     Freefall,
+    /// A Freefall brain started with an owner token by another launcher or user:
+    /// it refuses unauthenticated clients, so this launch must pick a free port.
+    OwnerOnly,
     /// Any other program (another app holding the port).
     Other,
 }
@@ -93,7 +96,13 @@ pub fn listener(addr: SocketAddr, timeout: Duration) -> Listener {
             return Listener::Other;
         }
         match ws.read() {
-            Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Policy => return Listener::Freefall,
+            Ok(Message::Close(Some(frame))) if frame.code == CloseCode::Policy => {
+                return if frame.reason == "owner-only" {
+                    Listener::OwnerOnly
+                } else {
+                    Listener::Freefall
+                };
+            }
             Ok(Message::Close(_)) | Err(_) => return Listener::Other,
             Ok(_) => {}
         }
@@ -116,7 +125,7 @@ pub const MORE_PORTS: u16 = 10;
 
 /// Pick the place for `asked` with `probe` (`listener` outside tests).
 pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Result<Place, String> {
-    match probe(asked) {
+    let held_by = match probe(asked) {
         Listener::Nothing => {
             return Ok(Place::Start {
                 addr: asked,
@@ -124,14 +133,15 @@ pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Resul
             });
         }
         Listener::Freefall => return Ok(Place::Use(asked)),
-        Listener::Other => {}
-    }
+        Listener::OwnerOnly => "another Freefall session",
+        Listener::Other => "another program (not a Freefall brain)",
+    };
     let last = asked.port().saturating_add(MORE_PORTS);
     for port in asked.port().saturating_add(1)..=last {
         let addr = SocketAddr::new(asked.ip(), port);
         if probe(addr) == Listener::Nothing {
             let moved = format!(
-                "Port {} is used by another program (not a Freefall brain), so Freefall's brain listens on {port} this time.",
+                "Port {} is used by {held_by}, so Freefall's brain listens on {port} this time.",
                 asked.port()
             );
             return Ok(Place::Start {
@@ -147,7 +157,7 @@ pub fn place(asked: SocketAddr, probe: &dyn Fn(SocketAddr) -> Listener) -> Resul
         format!("ss -ltnp | grep :{p}")
     };
     Err(format!(
-        "Port {p} is used by another program (not a Freefall brain), and so are ports {} to {last}. \
+        "Port {p} is used by {held_by}, and so are ports {} to {last}. \
          Close the program using port {p} (see which one with: {which}), then start Freefall again.",
         p.saturating_add(1)
     ))
@@ -375,5 +385,42 @@ mod tests {
         });
         assert_eq!(listener(brain_addr, wait), Listener::Freefall);
         t.join().unwrap();
+
+        // An owner-only brain: closes the probe with 1008 and reason "owner-only".
+        let owned = TcpListener::bind("127.0.0.1:0").unwrap();
+        let owned_addr = owned.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (s, _) = owned.accept().unwrap();
+            let mut ws = tungstenite::accept(s).unwrap();
+            let frame = tungstenite::protocol::CloseFrame {
+                code: CloseCode::Policy,
+                reason: "owner-only".into(),
+            };
+            let _ = ws.close(Some(frame));
+            let _ = ws.read();
+        });
+        assert_eq!(listener(owned_addr, wait), Listener::OwnerOnly);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn owner_only_brain_on_the_port_moves_our_brain_to_the_next_free_one() {
+        let owned = |a: SocketAddr| match a.port() {
+            8765 => Listener::OwnerOnly,
+            _ => Listener::Nothing,
+        };
+        match place(addr(8765), &owned).unwrap() {
+            Place::Start {
+                addr: a,
+                moved: Some(note),
+            } => {
+                assert_eq!(a, addr(8766));
+                assert!(
+                    note.contains("Port 8765 is used by another Freefall session") && note.contains("8766"),
+                    "{note}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
