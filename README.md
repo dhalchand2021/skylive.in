@@ -95,6 +95,8 @@ make doctor                                                  # source checkout o
 
 The app writes `readiness.json` when it opens and on every request (permissions, whether the model key is saved, the talk shortcut; never a key or your text). In `make doctor`, the section **Freefall.app's own permissions** is the one that counts; the permissions at the top belong to the terminal and matter only for `freefall run` there. If a request does nothing, the answer card names the missing permission and where to turn it on.
 
+If the app received a real screen frame just before its check, doctor reports Screen Recording as working even if macOS reported otherwise. If a profile or Screen Time restricts the microphone, type your request instead.
+
 **Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
 
 To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.

@@ -62,6 +62,17 @@ def test_missing_grants_name_freefall_not_the_terminal():
     assert "MISSING" in "\n".join(lines) and "DENIED" in "\n".join(lines)
 
 
+@pytest.mark.parametrize("seen", [True, False, "false"])
+def test_failed_preflight_with_and_without_frame_evidence(tmp_path, seen):
+    write(tmp_path, status(screen_recording=False, screen_frames_seen=seen))
+    lines, fixes, _ = app_status.check(tmp_path, now=NOW)
+    screen = next(line for line in lines if "Screen Recording" in line)
+    if seen is True:
+        assert "ok" in screen and not fixes
+    else:
+        assert "MISSING" in screen and len(fixes) == 1
+
+
 def test_talk_shortcut_problem_is_a_fix():
     _, fixes = app_status.report(status(talk_shortcut_problem="⌥Space is already used by another app."), None, now=NOW)
     assert fixes == [
@@ -179,6 +190,15 @@ def test_app_and_terminal_ready_offer_both(monkeypatch, capsys, tmp_path):
     out = run_doctor(monkeypatch, capsys, tmp_path, status(), [("Screen Recording", "ok", "capture")])
     line = out.split("All good.")[1]
     assert "Try a request in Freefall.app" in line and "From this terminal: freefall run --text" in line
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Freefall.app is macOS only")
+def test_doctor_does_not_say_all_good_for_a_restricted_microphone(monkeypatch, capsys, tmp_path):
+    out = run_doctor(monkeypatch, capsys, tmp_path, status(microphone="restricted"), [])
+    flat = " ".join(out.split())
+    assert "All good." not in flat
+    assert "microphone is restricted" in flat and "Type your request instead" in flat
+    assert "turn on Freefall" not in flat
 
 
 def test_all_good_line():
