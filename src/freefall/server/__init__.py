@@ -7,6 +7,8 @@ user profile's ACLs, and every request must carry that token.
 """
 
 import asyncio
+import base64
+from dataclasses import replace
 import functools
 import hashlib
 import hmac
@@ -18,6 +20,7 @@ import secrets
 import struct
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from websockets.asyncio.server import serve as listen
@@ -25,7 +28,11 @@ from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgra
 
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
+from .. import redact
 from ..private_fs import require_private_dir
+
+_CONTROL_LINE_LIMIT = 2 << 20  # 2 MiB: holds a 6-30 s PCM16 mic-test clip as base64
+_MAX_TRANSCRIBE_PCM_BYTES = 24_000 * 2 * 30  # 1.44 MiB (30 s @ 24 kHz mono PCM16)
 
 
 def socket_path(port):
@@ -184,6 +191,56 @@ class Hub:
             self.sessions.discard(s)
             await s.close()
 
+    async def _transcribe_test(self, req: dict) -> dict:
+        """Reuse the brain's warm on-device speech model for Settings > Voice mic tests.
+
+        Only serves matching on-device models (never runs desktop actions, never makes
+        cloud requests, and signals fallback cleanly when the requested model differs).
+        """
+        from ..audio import local_speech
+        from ..audio.stt import make_stt
+
+        req_stt = req.get("stt")
+        if req_stt is not None and not isinstance(req_stt, str):
+            raise ValueError("invalid stt")
+        target_spec = (req_stt or self.cfg.stt or "").strip()
+        if not local_speech.is_local(target_spec) or not local_speech.is_local(self.cfg.stt):
+            return {"fallback": True, "reason": "non_local"}
+        if local_speech.canonical_spec(target_spec) != local_speech.canonical_spec(self.cfg.stt):
+            return {"fallback": True, "reason": "stt_mismatch"}
+
+        audio_b64 = req.get("audio_b64")
+        rate = req.get("rate")
+        language = req.get("language")
+        if not isinstance(audio_b64, str) or len(audio_b64) > 2_000_000:
+            raise ValueError("invalid audio")
+        if type(rate) is not int or not (8000 <= rate <= 96000):
+            raise ValueError("invalid sample rate")
+        if language is not None and (not isinstance(language, str) or len(language) > 32):
+            raise ValueError("invalid language")
+        try:
+            pcm = base64.b64decode(audio_b64.encode("ascii"), validate=True)
+        except (UnicodeEncodeError, ValueError):
+            raise ValueError("invalid audio encoding") from None
+        if not pcm or len(pcm) > min(_MAX_TRANSCRIBE_PCM_BYTES, rate * 2 * 30):
+            raise ValueError("audio out of bounds")
+
+        cfg = replace(self.cfg, stt_language=language.strip()) if language is not None else self.cfg
+        stt = make_stt(local_speech.canonical_spec(target_spec), cfg)
+        t0 = time.perf_counter()
+        try:
+            text = await stt.transcribe(pcm, rate)
+        except local_speech.LocalSpeechError as exc:
+            msg = " ".join(redact.redact(str(exc)).split())[:240]
+            return {"error": msg or "local speech failed"}
+        elapsed_ms = max(0, round((time.perf_counter() - t0) * 1000))
+        print(
+            f"mic_test: reused warm brain stt={local_speech.canonical_spec(target_spec)} ms={elapsed_ms}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return {"value": {"text": text, "ms": elapsed_ms, "reused_brain": True}}
+
     async def control(self, reader, writer, *, token=None):
         # Tracked so a brain shutdown can cancel it (cancel_control).
         task = asyncio.current_task()
@@ -197,7 +254,9 @@ class Hub:
                     presented = req.pop("token", None) if isinstance(req, dict) else None
                     if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                         raise ValueError("unauthorized")
-                if not self.sessions:
+                if isinstance(req, dict) and req.get("op") == "transcribe_test":
+                    result = await self._transcribe_test(req)
+                elif not self.sessions:
                     result = {"offline": True}
                 elif len(self.sessions) > 1:
                     raise ValueError("connect only one app for MCP control")
@@ -255,7 +314,9 @@ class _WindowsControl:
 
 async def _start_windows_control(hub, path):
     token = secrets.token_hex(32)
-    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
+    server = await asyncio.start_server(
+        lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=_CONTROL_LINE_LIMIT
+    )
     path = Path(path)
     tmp = None
     try:
@@ -301,7 +362,7 @@ async def serve(host, port, cfg, on_ready=None, owner_token=_UNSET):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
-            control = await asyncio.start_unix_server(hub.control, path)
+            control = await asyncio.start_unix_server(hub.control, path, limit=_CONTROL_LINE_LIMIT)
         async with control:
             try:
                 # Both sockets are bound now. Only here may callers claim the

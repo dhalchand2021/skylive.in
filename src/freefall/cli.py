@@ -1948,6 +1948,89 @@ def cmd_speech_model(args):
     return 0
 
 
+def _try_brain_transcribe(
+    pcm: bytes,
+    rate: int,
+    stt_spec: str,
+    language: str,
+    port: int,
+) -> tuple[str, int] | None:
+    """Reuse the running local brain's warm on-device speech model when available.
+
+    Returns `(raw_text, elapsed_ms)` on success, or `None` to fall back to loading
+    the model locally (when no brain is listening or it runs a different STT model).
+    """
+    import base64
+
+    from .audio import local_speech
+    from .server import socket_path
+
+    if not local_speech.is_local(stt_spec):
+        return None
+    if len(pcm) > 24_000 * 2 * 30:
+        return None
+
+    async def _call() -> dict | None:
+        try:
+            path = socket_path(port)
+        except OSError:
+            return None
+        conn = None
+        if sys.platform == "win32":
+            try:
+                endpoint = json.loads(Path(path).read_text(encoding="utf-8"))
+                ctl_port, token = int(endpoint["port"]), endpoint["token"]
+                if not isinstance(token, str) or not (1 <= ctl_port <= 65535):
+                    return None
+                async with asyncio.timeout(1.5):
+                    reader, writer = await asyncio.open_connection("127.0.0.1", ctl_port, limit=256 << 10)
+                conn = (reader, writer, token)
+            except (OSError, ValueError, KeyError, TypeError, TimeoutError):
+                return None
+        else:
+            try:
+                async with asyncio.timeout(1.5):
+                    reader, writer = await asyncio.open_unix_connection(path, limit=256 << 10)
+                conn = (reader, writer, None)
+            except (OSError, TimeoutError):
+                return None
+        reader, writer, token = conn
+        req: dict[str, object] = {
+            "op": "transcribe_test",
+            "audio_b64": base64.b64encode(pcm).decode("ascii"),
+            "rate": rate,
+            "stt": stt_spec,
+            "language": language,
+        }
+        if token is not None:
+            req["token"] = token
+        try:
+            writer.write((json.dumps(req) + "\n").encode("utf-8"))
+            await writer.drain()
+            async with asyncio.timeout(120.0):
+                raw_line = await reader.readline()
+            if not raw_line:
+                return None
+            resp = json.loads(raw_line)
+            return resp if isinstance(resp, dict) else None
+        except (OSError, ValueError, TimeoutError):
+            return None
+        finally:
+            writer.close()
+
+    resp = asyncio.run(_call())
+    if not resp or resp.get("fallback"):
+        return None
+    val = resp.get("value")
+    if isinstance(val, dict) and isinstance(val.get("text"), str):
+        ms = val.get("ms")
+        return val["text"], int(ms) if isinstance(ms, (int, float)) else 0
+    err = resp.get("error")
+    if isinstance(err, str) and err and err != "unauthorized":
+        raise local_speech.LocalSpeechError(err)
+    return None
+
+
 def _cmd_speech_transcribe(args) -> int:
     """Transcribe a short local PCM16 WAV file without running any desktop action.
 
@@ -2007,10 +2090,18 @@ def _cmd_speech_transcribe(args) -> int:
     try:
         cfg = _config_from_args(args)
         stt_spec = (getattr(args, "stt", None) or cfg.stt).strip()
-        stt = make_stt(stt_spec, cfg)
-        t0 = time.perf_counter()
-        raw_text = asyncio.run(stt.transcribe(pcm, rate))
-        elapsed_ms = max(0, round((time.perf_counter() - t0) * 1000))
+        try:
+            port = int(os.environ.get("FREEFALL_PORT", "8765") or "8765")
+        except ValueError:
+            port = 8765
+        reused = _try_brain_transcribe(pcm, rate, stt_spec, cfg.stt_language, port)
+        if reused is not None:
+            raw_text, elapsed_ms = reused
+        else:
+            stt = make_stt(stt_spec, cfg)
+            t0 = time.perf_counter()
+            raw_text = asyncio.run(stt.transcribe(pcm, rate))
+            elapsed_ms = max(0, round((time.perf_counter() - t0) * 1000))
     except Exception as exc:
         msg = " ".join(redact.redact(str(exc)).split())[:240]
         print(f"error {msg or type(exc).__name__}", flush=True)
