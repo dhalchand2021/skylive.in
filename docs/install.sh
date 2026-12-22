@@ -57,8 +57,10 @@ release_base() {
 
 # fetch <url> <file>: HTTPS only (file:// for a local mirror), redirects HTTPS only.
 fetch() {
-  curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$2" "$1" \
-    || fail "could not download $1 (is there a release with this file yet?)"
+  # A successful curl exit does not always mean it wrote a file.
+  if ! curl -fsSL --proto '=https,file' --proto-redir '=https' --retry 2 -o "$2" "$1" || [ ! -s "$2" ]; then
+    fail "could not download $1 (is there a release with this file yet?)"
+  fi
 }
 
 sha256_of() {
@@ -71,26 +73,23 @@ sha256_of() {
   fi
 }
 
-# verify <file> <name>: the file's SHA-256 must equal the line for <name> in SHA256SUMS.
-verify() {
-  expected=$(awk -v n="$2" '{ f = $2; sub(/^\*/, "", f); if (f == n) { print tolower($1); exit } }' "$TMP/$SUMS_NAME")
-  [ -n "$expected" ] || fail "$2 is not listed in $SUMS_NAME; nothing was installed"
-  case "$expected" in
-    *[!0-9a-f]*) fail "$SUMS_NAME has a malformed line for $2; nothing was installed" ;;
-  esac
-  [ "${#expected}" -eq 64 ] || fail "$SUMS_NAME has a malformed line for $2; nothing was installed"
-  actual=$(sha256_of "$1")
-  [ "$actual" != "none" ] || fail "need sha256sum or shasum to check the download; nothing was installed"
-  [ "$actual" = "$expected" ] || fail "checksum mismatch for $2 (expected $expected, got $actual); nothing was installed"
-  say "Checksum OK ($2)"
-}
-
 download_checked() {
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/freefall-install.XXXXXX")
-  say "Downloading $1"
+  # Avoid downloading the full release if we cannot verify it.
   fetch "$BASE/$SUMS_NAME" "$TMP/$SUMS_NAME"
+  expected=$(awk -v n="$1" '{ f = $2; sub(/^\*/, "", f); if (f == n) { print tolower($1); exit } }' "$TMP/$SUMS_NAME")
+  [ -n "$expected" ] || fail "$1 is not listed in $SUMS_NAME; nothing was installed"
+  case "$expected" in
+    *[!0-9a-f]*) fail "$SUMS_NAME has a malformed line for $1; nothing was installed" ;;
+  esac
+  [ "${#expected}" -eq 64 ] || fail "$SUMS_NAME has a malformed line for $1; nothing was installed"
+
+  say "Downloading $1"
   fetch "$BASE/$1" "$TMP/$1"
-  verify "$TMP/$1" "$1"
+  actual=$(sha256_of "$TMP/$1")
+  [ "$actual" != "none" ] || fail "need sha256sum or shasum to check the download; nothing was installed"
+  [ "$actual" = "$expected" ] || fail "checksum mismatch for $1 (expected $expected, got $actual); nothing was installed"
+  say "Checksum OK ($1)"
 }
 
 install_macos() {

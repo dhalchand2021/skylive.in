@@ -200,6 +200,40 @@ def test_missing_release_fails(tmp_path):
     assert not dest.exists()
 
 
+@pytest.mark.parametrize("name,digest", [("other", "a" * 64), (APPIMAGE, "a" * 63), (APPIMAGE, "z" * 64)])
+def test_invalid_checksum_stops_before_requesting_the_appimage(tmp_path, linux_release, name, digest):
+    write_sums(linux_release, {name: digest})
+    # Record requests while still letting curl read the local release.
+    curl = tmp_path / "curl"
+    curl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$REQUESTS"\nexec "$REAL_CURL" "$@"\n', newline="\n")
+    curl.chmod(0o755)
+    requests = tmp_path / "requests"
+    dest = tmp_path / "bin"
+    r = run(
+        tmp_path,
+        linux_release,
+        dest,
+        FREEFALL_OS="Linux",
+        FREEFALL_ARCH="x86_64",
+        PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+        REAL_CURL=shutil.which("curl"),
+        REQUESTS=str(requests),
+    )
+    assert r.returncode != 0 and "nothing was installed" in r.stderr
+    urls = [arg for arg in requests.read_text().splitlines() if arg.startswith("file:")]
+    assert urls == [linux_release.as_uri() + "/SHA256SUMS"]
+    assert not dest.exists() and not leftovers(tmp_path)
+
+
+def test_empty_download_is_reported_before_hashing(tmp_path, linux_release):
+    (linux_release / APPIMAGE).write_bytes(b"")
+    write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
+    dest = tmp_path / "bin"
+    r = run(tmp_path, linux_release, dest, FREEFALL_OS="Linux", FREEFALL_ARCH="x86_64")
+    assert r.returncode != 0 and "could not download" in r.stderr and APPIMAGE in r.stderr
+    assert not dest.exists() and not leftovers(tmp_path)
+
+
 def test_linux_good_hash_installs_the_appimage(tmp_path, linux_release):
     write_sums(linux_release, {APPIMAGE: sha256(linux_release / APPIMAGE)})
     dest = tmp_path / "bin"
