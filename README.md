@@ -50,7 +50,7 @@ curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
 
 Homebrew is not published yet. Use the one-line installer or the DMG above.
 
-From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
+From source (needs the Command Line Tools, `xcode-select --install`, [full Xcode for some SDKs](#faq), and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
 
 ```bash
 git clone https://github.com/walidboulanouar/freefall && cd freefall
@@ -258,7 +258,7 @@ Live mode is a preview. Results with real models are still being measured, and t
   <img src="assets/freefall-app-onboarding-light.png" alt="Freefall onboarding, step 4 of 6: Pick a model, with a provider menu, the model name, a field to paste the key into the Keychain, and a link to use the Demo model instead." width="440">
 </p>
 
-Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands. Build it with the Command Line Tools; Xcode is not needed.
+Freefall for Mac is a menu-bar app in `app/` (Swift, macOS 14 or later). It captures the screen, streams it with your voice to the Freefall brain, and runs the brain's commands.
 
 ```bash
 make app                             # .venv brain + app/build/Freefall.app, ad-hoc signed
@@ -549,7 +549,7 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 **What does `network (cache write failed)` mean in `freefall models`?** The list is fresh, but Freefall could not save it for offline use. Check that the `catalog` folder under your configured `data_dir` is writable, then retry with `--refresh`.
 
-**Do I need Xcode?** No. The Command Line Tools build and test everything.
+**Do I need Xcode?** The Command Line Tools are usually enough. With some macOS 27 SDKs they lack the `SwiftUIMacros` plugin needed for `@State`. If the installer reports that error, install full Xcode and run `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make app` to use it for this build without changing your system default. Adjust the path if you installed Xcode elsewhere. For the Python brain alone, run `make brain-only`.
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 

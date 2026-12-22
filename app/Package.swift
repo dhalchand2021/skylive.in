@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// Freefall macOS client. Builds with Command Line Tools only (no Xcode):
+// Freefall macOS client. Some SDKs need full Xcode for SwiftUI macros:
 //   swift build && swift test
 import Foundation
 import PackageDescription
