@@ -229,7 +229,8 @@ def test_overlay_client_runs_the_same_client_with_the_companion():
         bench.client_args("app")
 
 
-def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
+@pytest.mark.parametrize("json_name", [None, "results.json", "copy.json"])
+def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path, json_name):
     import json
 
     from freefall.cli import build_parser
@@ -270,6 +271,8 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
             "0",
         ]
     )
+    if json_name:
+        args.json = str(tmp_path / json_name)
     assert asyncio.run(bench_live.bench_live(args, Config())) == 1  # an overlay run failed
     assert seen == [
         ("planner", "headless", 1),
@@ -278,6 +281,8 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
         ("planner", "overlay", 2),
     ]
     data = json.loads((tmp_path / "results.json").read_text())
+    if json_name:
+        assert json.loads((tmp_path / json_name).read_text()) == data
     assert [(row["client"], row["runs"], row["verified"]) for row in data["summary"]] == [
         ("headless", 2, 2),
         ("overlay", 2, 0),
