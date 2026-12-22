@@ -64,6 +64,21 @@ def test_integer_is_accepted_for_a_float_field(tmp_path):
     assert cfg.fps == 4.0 and isinstance(cfg.fps, float)
 
 
+@pytest.mark.parametrize("literal", ["nan", "+nan", "-nan", "inf", "+inf", "-inf"])
+@pytest.mark.parametrize("field", ["risk_threshold", "fps", "risk_timeout_s"])
+def test_non_finite_toml_float_is_rejected(tmp_path, field, literal):
+    # Public #2071: tomllib parses nan/inf literals; risk_threshold = nan makes
+    # `score >= threshold` always False and silently disables confirmations.
+    with pytest.raises(ConfigError, match=f"{field}.*finite number"):
+        load_config(write(tmp_path, f"{field} = {literal}\n"))
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), 10**400])
+def test_non_finite_override_float_is_rejected(tmp_path, bad):
+    with pytest.raises(ValueError, match="risk_threshold.*finite number"):
+        load_config(write(tmp_path, ""), overrides={"risk_threshold": bad})
+
+
 def test_env_list_ignores_spaces_around_commas(tmp_path, monkeypatch):
     """A space after a comma is how people write lists. The second id was
     stored as " com.two", which never matches the real bundle id, so that
