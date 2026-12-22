@@ -7,10 +7,27 @@ httpx fails with "Event loop is closed" before sending anything.
 """
 
 import asyncio
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import freefall.config as config
 from freefall.providers._http import _origin, aclose_all, client, post_json, sse_json
+
+
+def test_localhost_pointed_off_this_machine_is_not_loopback(monkeypatch):
+    def elsewhere(*_args, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.5", 0))]
+
+    monkeypatch.setattr(config.socket, "getaddrinfo", elsewhere)
+    assert not config._is_loopback("localhost")
+    assert config.ws_proxy("http://localhost:11434/v1") is True
+
+    def here(*_args, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+
+    monkeypatch.setattr(config.socket, "getaddrinfo", here)
+    assert config._is_loopback("localhost")
 
 
 class _Handler(BaseHTTPRequestHandler):

@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import socket
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -127,13 +128,35 @@ CWD_CONFIG_UNTRUSTED = frozenset(
 )
 
 
+def _addresses_are_loopback(name: str) -> bool:
+    """True when every address for `name` is loopback. A hosts-file remap of
+    localhost to another machine must not be treated as this computer."""
+    try:
+        infos = socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        host = info[4][0].split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if not ip.is_loopback:
+            return False
+    return True
+
+
 def _is_loopback(host: str | None) -> bool:
     if not host:
         return False
     # "[::1]" as written in a URL, "localhost." as a fully qualified name.
     name = host.strip("[]").lower().rstrip(".")
     if name == "localhost":
-        return True
+        return _addresses_are_loopback(name)
     try:
         ip = ipaddress.ip_address(name)
     except ValueError:
