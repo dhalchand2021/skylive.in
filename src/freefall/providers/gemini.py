@@ -143,6 +143,9 @@ class GeminiProvider:
                                 yield text
                         if cand.get("finishReason") == "MAX_TOKENS":
                             self.timing.truncated = True
+                        reason = cand.get("finishReason")
+                        if isinstance(reason, str) and reason:
+                            self.timing.saw_finish_reason = True
                     usage = ev.get("usageMetadata")
                     if usage:
                         self.timing.input_tokens = usage.get("promptTokenCount")
@@ -153,6 +156,10 @@ class GeminiProvider:
                     self.timing = StreamTiming()
                     continue
                 raise
+            if not self.timing.saw_finish_reason:
+                # A server that hangs up mid-reply also omits finishReason; running
+                # the half line it left behind would invent a command.
+                raise ProviderError("Gemini ended the stream without finishReason")
             if retried and yielded:
                 self.thinking = None
             self.timing.mark_done()

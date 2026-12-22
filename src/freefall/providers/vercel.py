@@ -123,10 +123,17 @@ class VercelProvider(OpenAICompatibleProvider):
                     slot["arguments"] += fn.get("arguments") or ""
                 if choice.get("finish_reason") == "length":
                     self.timing.truncated = True
+                reason = choice.get("finish_reason")
+                if isinstance(reason, str) and reason:
+                    self.timing.saw_finish_reason = True
             usage = ev.get("usage")
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
+        if not self.timing.terminated and not self.timing.saw_finish_reason:
+            # A server that hangs up mid-reply also omits finish_reason (or sends
+            # an empty placeholder); running the half line would invent a command.
+            raise ProviderError("vercel ended the stream without finish_reason or [DONE]")
         for _, call in sorted(calls.items()):
             if call["name"]:
                 self.timing.mark_token()

@@ -173,6 +173,11 @@ class StreamTiming:
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
+    # The server said the reply is complete: OpenAI's [DONE] or Gemini's
+    # finishReason. A stream that ends without either was cut off, and the
+    # adapters must not treat its last half line as a command.
+    terminated: bool = False
+    saw_finish_reason: bool = False
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

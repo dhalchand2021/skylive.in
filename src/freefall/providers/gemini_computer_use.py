@@ -511,6 +511,9 @@ class GeminiComputerUseProvider:
                             self.timing.output_tokens = usage.get("candidatesTokenCount")
 
                     for cand in event.get("candidates", ()):
+                        reason = cand.get("finishReason")
+                        if isinstance(reason, str) and reason:
+                            self.timing.saw_finish_reason = True
                         parts = cand.get("content", {}).get("parts", ())
                         for part in parts:
                             if part.get("thought"):
@@ -555,6 +558,10 @@ class GeminiComputerUseProvider:
                 self.timing.mark_token()
                 yielded = True
                 yield pending
+            if not self.timing.saw_finish_reason:
+                # A server that hangs up mid-reply also omits finishReason; running
+                # the half line it left behind would invent a command.
+                raise ProviderError("Gemini Computer Use ended the stream without finishReason")
             if retried and yielded:
                 self.thinking_level = None
             self.timing.mark_done()

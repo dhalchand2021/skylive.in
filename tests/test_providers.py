@@ -75,7 +75,10 @@ def test_gemini_stream(mock, monkeypatch):
             [
                 {
                     "candidates": [
-                        {"content": {"parts": [{"text": "thinking", "thought": True}, {"text": "press return\n"}]}}
+                        {
+                            "content": {"parts": [{"text": "thinking", "thought": True}, {"text": "press return\n"}]},
+                            "finishReason": "STOP",
+                        }
                     ]
                 },
                 {"usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 3}},
@@ -358,7 +361,7 @@ def gemini_provider(request, monkeypatch):
 
 
 def gemini_reply(*chunks):
-    return sse([{"candidates": [{"content": {"parts": [{"text": text} for text in chunks]}}]}])
+    return sse([{"candidates": [{"content": {"parts": [{"text": text} for text in chunks]}, "finishReason": "STOP"}]}])
 
 
 @pytest.mark.parametrize("status", [200, 429, 502])
@@ -451,7 +454,7 @@ def test_gemini_thinking_defaults_and_400_retry(mock, monkeypatch):
         body = json.loads(request.content)
         if "thinkingConfig" in body["generationConfig"]:
             return httpx.Response(400, json={"error": {"message": "Request contains an invalid argument."}})
-        return sse([{"candidates": [{"content": {"parts": [{"text": "wait 1\n"}]}}]}])
+        return sse([{"candidates": [{"content": {"parts": [{"text": "wait 1\n"}]}, "finishReason": "STOP"}]}])
 
     seen = mock(handler)
     p = get_provider("gemini:gemini-3.5-flash-lite", cfg_with(monkeypatch, GEMINI_API_KEY="g"))

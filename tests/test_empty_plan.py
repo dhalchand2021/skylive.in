@@ -12,7 +12,7 @@ from test_brain import make
 ROLE = 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
 BLANK = 'data: {"choices":[{"delta":{"content":" \\t\\n"}}]}\n\n'
 COMMAND = 'data: {"choices":[{"delta":{"content":"done \\"ready\\""}}]}\n\n'
-USAGE = 'data: {"choices":[],"usage":{"prompt_tokens":7}}\n\n'
+USAGE = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":7}}\n\n'
 EMPTY_AT_LIMIT = 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
 END = "data: [DONE]\n\n"
 

@@ -35,7 +35,11 @@ def doctor(monkeypatch, capsys):
             calls.append(url.split("/models/")[-1].split(":")[0])
             if fail:
                 raise ProviderError("model unavailable")
-            yield {"candidates": [{"content": {"parts": parts if parts is not None else [{"text": "ok"}]}}]}
+            yield {
+                "candidates": [
+                    {"content": {"parts": parts if parts is not None else [{"text": "ok"}]}, "finishReason": "STOP"}
+                ]
+            }
 
         monkeypatch.setattr(gemini, "sse_json", stream)
         assert cli.main(["doctor", *args]) == 0
