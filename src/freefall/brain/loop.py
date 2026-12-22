@@ -25,6 +25,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    ELEMENT_REF_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
@@ -35,13 +36,14 @@ from ..commands import (
     LineParser,
     Rejected,
     coordinate_space,
-    element_name,
     element_describe,
+    element_name,
     parse_line,
     quote,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..elements import DEFAULT_ELEMENT_BUDGET, ElementTable, element_key
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
@@ -114,6 +116,7 @@ BACKGROUND_OPENED = (
 # submits the field's form or does nothing; it presses no button).
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
+RECENT_ELEMENTS_KEPT = 32  # stable keys of recently used elements kept for ranking
 
 
 def moves_focus(cmd: Command) -> bool:
@@ -194,6 +197,9 @@ class BrainConfig:
     # The user's spoken language (ISO 639-1, "" = not set): a hint in the
     # planner prompt. Command words stay English whatever it is.
     language: str = ""
+    # Maximum accessibility element rows in each planner prompt; rows over
+    # budget are ranked by relevance and the rest are hidden.
+    element_budget: int = DEFAULT_ELEMENT_BUDGET
     # Guide mode: the teaching prompt, and every line outside GUIDE_VERBS is
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
@@ -224,6 +230,10 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.element_budget) is not int or self.element_budget < 1:
+            raise ValueError(f"element_budget must be an integer >= 1, got {self.element_budget!r}")
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -435,7 +445,9 @@ class Brain:
         # Accessibility element tables from the client (elements.ElementStore);
         # None = no tables here, coordinates only.
         self.elements = elements
-        self.table = None  # the table shown to the model this turn
+        # The full table for this turn: safety checks see every row, while the
+        # prompt and LineParser only see the rows kept by the budget.
+        self.table = None
         # Where the pointer and keyboard focus will be once the lines assessed
         # so far have run (safety gate targets, `_plan`), and where the
         # held mouse button went down.
@@ -509,6 +521,7 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        self.recent_elements: list[tuple[str, str, tuple[int, int, int, int]]] = []  # stable element keys, oldest first
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -529,6 +542,19 @@ class Brain:
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
+
+    def focused_element(self) -> dict | None:
+        """The focused element as the client last reported it ({role, title}), or None."""
+        return self.client_focus()
+
+    def _remember_element(self, el: dict | None) -> None:
+        if not isinstance(el, dict):
+            return
+        key = element_key(el)
+        if key in self.recent_elements:
+            self.recent_elements.remove(key)
+        self.recent_elements.append(key)
+        del self.recent_elements[:-RECENT_ELEMENTS_KEPT]
 
     def _answers_prompt(self, keycode: int | None, at: float) -> bool:
         """Was a key pressed at `at` (time.monotonic, on the monitor's
@@ -1473,6 +1499,17 @@ class Brain:
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held)
                     return
+        if res.error is None:
+            el = cmd.args.get("element") if cmd.verb in ELEMENT_REF_VERBS else None
+            if not isinstance(el, dict):
+                if cmd.verb == "drag":
+                    el = self._hit(cmd.args["x2"], cmd.args["y2"])
+                elif cmd.verb in ("click", "double") and "x" in cmd.args:
+                    el = self._hit(cmd.args["x"], cmd.args["y"])
+                else:
+                    el = None
+            if el is not None:
+                self._remember_element(el)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
@@ -1757,6 +1794,32 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        notes = self.tasks.notes(a.id) if a and a.status != "done" else []  # notes(None) includes every task
+        if table:
+            query = self.task + ("\n" + notes[-1] if notes else "")
+            selected, dropped = table.select(
+                query,
+                budget=self.cfg.element_budget,
+                focused=self.focused_element(),
+                recent=self.recent_elements,
+            )
+            element_lines = table.format_lines(selected, self.space)
+            kept = len(selected)
+            shown_table = (
+                ElementTable(
+                    table.table,
+                    table.frame_seq,
+                    table.width,
+                    table.height,
+                    dict(selected),
+                    truncated=table.truncated,
+                    t=table.t,
+                )
+                if dropped
+                else table
+            )
+        else:
+            element_lines, kept, dropped, shown_table = None, 0, 0, None
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1766,14 +1829,14 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
+            notes=notes,
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
+            elements=element_lines,
+            elements_truncated=bool(table and (table.truncated or dropped > 0)),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
@@ -1809,9 +1872,11 @@ class Brain:
             request_t=request_t,
             context=logged,
             elements=len(table) if table else 0,
+            elements_kept=kept,
+            elements_dropped=dropped,
         )
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=shown_table)
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
