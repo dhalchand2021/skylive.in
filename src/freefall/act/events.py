@@ -84,37 +84,42 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     a = cmd.args
     f = held.flags
     v = cmd.verb
-    if v in {"move", "click", "double", "scroll", "drag"} and mapping is None:
-        raise ValueError("pointer command without a frame mapping")
+    if v in {"move", "click", "double", "scroll", "drag"}:
+        if mapping is None:
+            raise ValueError("pointer command without a frame mapping")
 
-    if v == "move":
-        x, y = mapping.to_global(a["x"], a["y"])
-        if held.button:  # moving with a held button is a drag
-            return [OSEvent("mouse_drag", x, y, button=held.button, flags=f)]
-        return [OSEvent("mouse_move", x, y, flags=f)]
+        if v == "move":
+            x, y = mapping.to_global(a["x"], a["y"])
+            if held.button:  # moving with a held button is a drag
+                return [OSEvent("mouse_drag", x, y, button=held.button, flags=f)]
+            return [OSEvent("mouse_move", x, y, flags=f)]
 
-    if v in {"click", "double"}:
-        x, y = mapping.to_global(a["x"], a["y"])
-        button = a.get("button", "left")
-        count = 2 if v == "double" else a.get("count", 1)
-        evs = [OSEvent("mouse_move", x, y, flags=f)]
-        for n in range(1, count + 1):
-            evs.append(OSEvent("mouse_down", x, y, button=button, click_state=n, flags=f))
-            evs.append(OSEvent("mouse_up", x, y, button=button, click_state=n, flags=f))
-        return evs
+        if v in {"click", "double"}:
+            x, y = mapping.to_global(a["x"], a["y"])
+            button = a.get("button", "left")
+            count = 2 if v == "double" else a.get("count", 1)
+            evs = [OSEvent("mouse_move", x, y, flags=f)]
+            for n in range(1, count + 1):
+                evs.append(OSEvent("mouse_down", x, y, button=button, click_state=n, flags=f))
+                evs.append(OSEvent("mouse_up", x, y, button=button, click_state=n, flags=f))
+            return evs
 
-    if v == "drag":
-        x1, y1 = mapping.to_global(a["x1"], a["y1"])
-        x2, y2 = mapping.to_global(a["x2"], a["y2"])
-        evs = [OSEvent("mouse_move", x1, y1, flags=f), OSEvent("mouse_down", x1, y1, flags=f), OSEvent("sleep", ms=50)]
-        steps = 8
-        for i in range(1, steps + 1):
-            evs.append(OSEvent("mouse_drag", x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, flags=f))
-            evs.append(OSEvent("sleep", ms=12))
-        evs.append(OSEvent("mouse_up", x2, y2, flags=f))
-        return evs
+        if v == "drag":
+            x1, y1 = mapping.to_global(a["x1"], a["y1"])
+            x2, y2 = mapping.to_global(a["x2"], a["y2"])
+            evs = [
+                OSEvent("mouse_move", x1, y1, flags=f),
+                OSEvent("mouse_down", x1, y1, flags=f),
+                OSEvent("sleep", ms=50),
+            ]
+            steps = 8
+            for i in range(1, steps + 1):
+                evs.append(OSEvent("mouse_drag", x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, flags=f))
+                evs.append(OSEvent("sleep", ms=12))
+            evs.append(OSEvent("mouse_up", x2, y2, flags=f))
+            return evs
 
-    if v == "scroll":
+        # v == "scroll"
         x, y = mapping.to_global(a["x"], a["y"])
         # Model gives pixel deltas in screenshot space (positive dy = content moves
         # down the page, i.e. scroll down). CGEvent line units: negative = down.
