@@ -295,6 +295,7 @@ class LiveAgent:
         # and never runs a second time.
         self._answered: dict[str, dict] = {}
         self.repeated_calls = 0
+        self._replayed: set[asyncio.Task] = set()  # a replay arrived while this reply was pending
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
         self.act_lock = asyncio.Lock()
@@ -309,6 +310,7 @@ class LiveAgent:
         # cancel no tool calls: the agent does both when the user talks.
         self.duplex = getattr(backend, "full_duplex", False) is True
         self.playing_until = NOT_PLAYING  # session clock: estimated end of the voice sent
+        self._running_tools: set[str] = set()  # call ids inside a tool handler
         self._barged: set[str] = set()  # call ids cancelled by a barge-in
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
@@ -343,6 +345,11 @@ class LiveAgent:
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
             t.cancel()
+        # A replay can arrive before the cancelled send gets a turn to exit.
+        # Keep the answer, but never join a send we just cancelled.
+        for cid, task in list(self._tool_tasks.items()):
+            if cid in self._answered and task in cancelled:
+                del self._tool_tasks[cid]
         return cancelled
 
     def feed_audio(self, pcm: bytes) -> None:
@@ -455,20 +462,38 @@ class LiveAgent:
                 # second click. A running call answers when it finishes.
                 self.repeated_calls += 1
                 self.trace.append({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
-                if ev.call_id in self._answered:
-                    await self._reply(ev, self._answered[ev.call_id])
-                return
-            if self.heard_stop:
+                if ev.call_id not in self._answered:
+                    return
+                answer = self._answered[ev.call_id]
+                if not self.duplex:
+                    await self._reply(ev, answer)
+                    return
+                # A replay must not hold speech behind the socket writer. Share
+                # a pending send, or schedule just the answer, never the tool.
+                pending = self._tool_tasks.get(ev.call_id)
+                if pending is not None and not pending.done():
+                    self._replayed.add(pending)
+                    return
+                t = asyncio.create_task(self._reply(ev, answer))
+            elif self.heard_stop:
                 self.trace.append({"t": round(s.clock.now(), 3), "refused_after_stop": ev.name})
-                await self._reply(ev, {"ok": False, "error": HEARD_STOP})
-                return
-            t = asyncio.create_task(self._tool(ev))
+                # Record the refusal before the next speech event clears Stop.
+                # Only delivery may wait behind the duplex socket writer.
+                refusal = {"ok": False, "error": HEARD_STOP}
+                self._remember_reply(ev, refusal)
+                if not self.duplex:
+                    await self._send_reply(ev, refusal)
+                    return
+                t = asyncio.create_task(self._send_reply(ev, refusal))
+            else:
+                t = asyncio.create_task(self._tool(ev))
             self.tasks.add(t)
             if ev.call_id:
                 self._tool_tasks[ev.call_id] = t
 
             def _done(task: asyncio.Task, cid: str = ev.call_id) -> None:
                 self.tasks.discard(task)
+                self._replayed.discard(task)
                 if cid:
                     self._cancelled_calls.discard(cid)
                     self._barged.discard(cid)
@@ -534,9 +559,12 @@ class LiveAgent:
         told to drop it (`interrupted`), as the server does on other models."""
         s = self.s
         for cid, task in list(self._tool_tasks.items()):
-            if not task.done():
+            if not task.done() and cid not in self._answered:
                 self._barged.add(cid)
-                task.cancel()
+                # Cancelling before the first turn skips the cancellation reply.
+                # A queued tool checks the marker before calling its handler.
+                if cid in self._running_tools:
+                    task.cancel()
         if s.clock.now() < self.playing_until + PLAYBACK_SLACK_S:
             self.playing_until = NOT_PLAYING
             self.agent_text = ""
@@ -569,6 +597,9 @@ class LiveAgent:
             "draw": self.tool_draw,
         }.get(ev.name)
         try:
+            if ev.call_id in self._barged:
+                raise asyncio.CancelledError
+            self._running_tools.add(ev.call_id)
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
             if ev.call_id in self._cancelled_calls:
@@ -583,6 +614,8 @@ class LiveAgent:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+        finally:
+            self._running_tools.discard(ev.call_id)
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append(
@@ -594,14 +627,25 @@ class LiveAgent:
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
+        self._remember_reply(ev, result)
+        await self._send_reply(ev, result)
+
+    def _remember_reply(self, ev: LiveEvent, result: dict) -> None:
         if ev.call_id:
             self._answered[ev.call_id] = result
             while len(self._answered) > 64:
                 self._answered.pop(next(iter(self._answered)))
-        try:
-            await self.backend.send_tool_result(ev.call_id, ev.name, result)
-        except Exception as exc:
-            self.metrics.errors.append(f"tool reply: {exc}"[:200])
+
+    async def _send_reply(self, ev: LiveEvent, result: dict) -> None:
+        # Retry once only if the server repeated this call during the send.
+        for attempt in range(2):
+            try:
+                await self.backend.send_tool_result(ev.call_id, ev.name, result)
+                return
+            except Exception as exc:
+                if attempt or self.closed or asyncio.current_task() not in self._replayed:
+                    self.metrics.errors.append(f"tool reply: {exc}"[:200])
+                    return
 
     def _ref(self, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"

@@ -5,6 +5,7 @@ import array
 import asyncio
 import base64
 import json
+from contextlib import asynccontextmanager
 from io import BytesIO
 from unittest.mock import AsyncMock
 
@@ -512,6 +513,240 @@ def test_duplex_user_speech_without_agent_voice_is_no_interrupt():
     asyncio.run(run())
 
 
+def test_duplex_speech_in_the_same_batch_answers_a_tool_before_it_starts():
+    async def run():
+        agent, _, sock, _, ran = _duplex_agent()
+        await agent.backend.connect("", TOOLS)
+        try:
+            call = {
+                "event_type": "function_call",
+                "call_id": "c1",
+                "name": "act",
+                "arguments": {"lines": ["press tab"]},
+            }
+            _push(sock, {"events": [call, USER_TALKS]})
+            events = agent.backend.events()
+            # Dispatch both events without giving the scheduled tool a turn.
+            tool = await anext(events)
+            await agent._on_event(tool)
+            await agent._on_event(await anext(events))
+            await asyncio.wait_for(asyncio.gather(*agent.tasks, return_exceptions=True), 1)
+
+            expected = {"ok": False, "error": "stopped: the user started talking over you"}
+            assert _results(sock) == {"c1": expected}
+            assert sock.kinds().count("function_result") == 1
+            await agent._on_event(tool)  # a reconnect replays the same answer
+            await asyncio.gather(*agent.tasks)
+            assert sock.kinds().count("function_result") == 2
+            assert _results(sock) == {"c1": expected}
+            assert not ran and not agent.tasks
+        finally:
+            await agent.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("first_send", ["success", "failure", "cancel", "cancel_replay"])
+def test_duplex_replay_while_the_interruption_reply_waits_for_reconnect(first_send):
+    async def run():
+        agent, _, first, _, ran = _duplex_agent()
+        call = {"event_type": "function_call", "call_id": "c1", "name": "act", "arguments": {"lines": ["press tab"]}}
+        second = FakeSocket([{"event_type": "interaction.connected", "interaction_id": "int_1"}, call], created=False)
+        b = agent.backend
+        await b.connect("", TOOLS)
+        waiting, release = asyncio.Event(), asyncio.Event()
+        send = b._send
+
+        async def hold_reply(payload):
+            if payload["event_type"] == "function_result" and not waiting.is_set():
+                assert b._ws is None
+                waiting.set()
+                await release.wait()
+                if first_send == "failure":
+                    raise OSError("first send failed")
+            await send(payload)
+
+        @asynccontextmanager
+        async def reconnect(*args, **kwargs):
+            await waiting.wait()
+            yield second
+
+        b._send, b._connect = hold_reply, reconnect
+        try:
+            _push(first, {"events": [call, USER_TALKS]})
+            first.q.put_nowait(None)  # close immediately, before the queued tool has run
+            events = b.events()
+            async with asyncio.timeout(3):
+                for _ in range(3):  # call, speech, replay on the replacement socket
+                    await agent._on_event(await anext(events))
+                assert agent.repeated_calls == 1
+                if first_send in ("cancel", "cancel_replay"):
+                    agent.cancel_tools()
+                if first_send == "cancel_replay":
+                    # The old task has been cancelled but has not unwound yet.
+                    _push(second, call)
+                    await agent._on_event(await anext(events))
+                release.set()
+                await asyncio.gather(*agent.tasks, return_exceptions=True)
+                if first_send == "cancel":
+                    assert "function_result" not in second.kinds()
+                    _push(second, call)  # cancellation must not swallow a later replay
+                    await agent._on_event(await anext(events))
+                    await asyncio.gather(*agent.tasks)
+            assert not ran
+            assert second.kinds().count("function_result") == 1
+            assert _results(second) == {"c1": {"ok": False, "error": "stopped: the user started talking over you"}}
+        finally:
+            release.set()
+            await agent.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("blocked_frame", ["input.audio.append", "function_result"])
+def test_duplex_replay_does_not_delay_speech_behind_a_busy_writer(blocked_frame):
+    async def run():
+        agent, _, sock, started, ran = _duplex_agent()
+        agent.tool_find = AsyncMock(return_value={"ok": True})
+        find = {"event_type": "function_call", "call_id": "c1", "name": "find"}
+        act = {
+            "event_type": "function_call",
+            "call_id": "c2",
+            "name": "act",
+            "arguments": {"lines": ["press tab", "press up"]},
+        }
+        await agent.backend.connect("", TOOLS)
+        events = agent.backend.events()
+        writing, release = asyncio.Event(), asyncio.Event()
+        send = sock.send
+
+        async def hold_write(raw):
+            if json.loads(raw)["event_type"] == blocked_frame:
+                writing.set()
+                await release.wait()
+            await send(raw)
+
+        async def dispatch(*batch):
+            _push(sock, {"events": list(batch)})
+            for _ in batch:
+                await agent._on_event(await anext(events))
+
+        sock.send = hold_write
+        audio = None
+        try:
+            async with asyncio.timeout(3):
+                await dispatch(act)
+                await started.wait()
+                if blocked_frame == "input.audio.append":
+                    audio = asyncio.create_task(agent.backend.send_audio(pcm(240), 24000))
+                    await writing.wait()
+                await dispatch(find)
+                await writing.wait()
+                await asyncio.sleep(0)  # let find finish if audio owns the writer
+                assert "c1" in agent._answered and not _results(sock)
+                # The replay must not hold up speech while the reply is queued or in send().
+                await dispatch(find, USER_TALKS)
+                assert agent.repeated_calls == 1 and agent.metrics.speech_events
+                release.set()
+                await asyncio.gather(*agent.tasks, return_exceptions=True)
+            assert ran == [["press tab"]]
+            agent.tool_find.assert_awaited_once()
+            assert sock.kinds().count("function_result") == 2
+            assert _results(sock) == {
+                "c1": {"ok": True},
+                "c2": {"ok": False, "error": "stopped: the user started talking over you"},
+            }
+        finally:
+            release.set()
+            if audio is not None:
+                await audio
+            await agent.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("first_result", ["sent", "lost"])
+def test_replaying_a_finished_call_after_reconnect_does_not_block_speech(first_result):
+    async def run():
+        agent, _, first, started, ran = _duplex_agent()
+        second = FakeSocket([{"event_type": "interaction.connected", "interaction_id": "int_1"}], created=False)
+        agent.backend._connect = Connector(first, second)
+        agent.tool_find = AsyncMock(return_value={"ok": True})
+        find = {"event_type": "function_call", "call_id": "c1", "name": "find"}
+        act = {
+            "event_type": "function_call",
+            "call_id": "c2",
+            "name": "act",
+            "arguments": {"lines": ["press tab", "press up"]},
+        }
+        await agent.backend.connect("", TOOLS)
+        events = agent.backend.events()
+        try:
+            async with asyncio.timeout(3):
+                if first_result == "lost":
+                    first.send = AsyncMock(side_effect=OSError("connection lost"))
+                _push(first, find)
+                await agent._on_event(await anext(events))
+                await asyncio.gather(*agent.tasks)
+                assert bool(_results(first)) == (first_result == "sent")
+                assert not agent.tasks
+
+                first.q.put_nowait(None)
+                _push(second, act, {"events": [find, find, USER_TALKS]})
+                await agent._on_event(await anext(events))
+                await started.wait()
+                # Another write owns the replacement socket while the server
+                # repeats the finished call and reports speech in one batch.
+                async with agent.backend._lock:
+                    for _ in range(3):
+                        await agent._on_event(await anext(events))
+                    assert agent.metrics.speech_events and agent.repeated_calls == 2
+                    assert not _results(second)
+                await asyncio.gather(*agent.tasks, return_exceptions=True)
+            assert ran == [["press tab"]]
+            agent.tool_find.assert_awaited_once()
+            assert not agent.tasks and not agent._replayed
+            assert second.kinds().count("function_result") == 2
+            assert _results(second) == {
+                "c1": {"ok": True},
+                "c2": {"ok": False, "error": "stopped: the user started talking over you"},
+            }
+        finally:
+            await agent.close()
+
+    asyncio.run(run())
+
+
+def test_duplex_speech_does_not_cut_off_a_reply_already_being_sent():
+    async def run():
+        agent, _, sock, _, _ = _duplex_agent()
+        await agent.backend.connect("", TOOLS)
+        sending, release = asyncio.Event(), asyncio.Event()
+        send = agent.backend.send_tool_result
+
+        async def slow_send(*args):
+            sending.set()
+            await release.wait()
+            await send(*args)
+
+        agent.backend.send_tool_result = slow_send
+        agent.tool_find = AsyncMock(return_value={"ok": True})
+        try:
+            _push(sock, {"event_type": "function_call", "call_id": "c1", "name": "find"}, USER_TALKS)
+            events = agent.backend.events()
+            await agent._on_event(await anext(events))
+            await asyncio.wait_for(sending.wait(), 1)
+            await agent._on_event(await anext(events))
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*agent.tasks, return_exceptions=True), 1)
+            assert _results(sock) == {"c1": {"ok": True}}
+            assert sock.kinds().count("function_result") == 1
+        finally:
+            await agent.close()
+
+    asyncio.run(run())
+
+
 def test_duplex_talking_over_a_running_tool_call_stops_it():
     async def run():
         agent, s, sock, started, ran = _duplex_agent()
@@ -526,6 +761,36 @@ def test_duplex_talking_over_a_running_tool_call_stops_it():
             assert ran == [['click @"Safari"']]
             assert _results(sock)["c1"] == {"ok": False, "error": "stopped: the user started talking over you"}
             assert not agent.tasks
+        finally:
+            await agent.close()
+
+    asyncio.run(run())
+
+
+def test_duplex_late_call_after_stop_does_not_hold_up_new_speech():
+    async def run():
+        agent, _, sock, _, ran = _duplex_agent()
+        agent.tool_act = AsyncMock()
+        late = {"event_type": "function_call", "call_id": "late", "name": "act"}
+        await agent.backend.connect("", TOOLS)
+        events = agent.backend.events()
+        try:
+            await agent._spoken_stop()
+            # Hold the writer across the refusal, new speech and a replay.
+            # The replay must still see the refusal after speech clears Stop.
+            _push(sock, {"events": [late, USER_TALKS, late]})
+            async with asyncio.timeout(3):
+                async with agent.backend._lock:
+                    for _ in range(3):
+                        await agent._on_event(await anext(events))
+                    assert agent.metrics.speech_events and not agent.heard_stop
+                    assert not _results(sock)
+                await asyncio.gather(*agent.tasks)
+            agent.tool_act.assert_not_awaited()
+            assert ran == []
+            assert sock.kinds().count("function_result") == 1
+            assert "said stop" in _results(sock)["late"]["error"]
+            assert not agent.tasks and not agent._tool_tasks
         finally:
             await agent.close()
 
