@@ -668,6 +668,12 @@ class SessionBrain(Brain):
         # Keys an earlier act holds down turn these lines into chords, as in a turn.
         self._planned_held = set(self.gate.held)
         with self.acting():
+            # Keep the current frame's element table and held state visible to
+            # _plan() so pixel actions (Live, MCP, instant) still trigger
+            # SafetyGate.floor(), focus tracking, and Guide point snapping.
+            self.table = table
+            self._client_stale = False
+            self._planned_held = set(self.gate.held)
             try:
                 for i, cmd in enumerate(commands, 1):
                     if self.elements:
