@@ -225,6 +225,40 @@ def test_ollama_gateway_uses_a_separate_key_env(mock, monkeypatch, tmp_path):
     assert [r.headers["authorization"] for r in seen] == ["Bearer fixture-ollama", "Bearer fixture-compatible"]
 
 
+def test_serve_live_provider_precedence(tmp_path, monkeypatch, capsys):
+    import os
+
+    import freefall.config as config
+    from freefall.cli import _config_from_args, build_parser
+
+    user = tmp_path / "user.toml"
+    user.write_text('live_provider = "openai-realtime:gpt-realtime"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "CONFIG_PATHS", [user, config.CWD_CONFIG])
+    for key in tuple(os.environ):
+        if key.startswith("FREEFALL_"):
+            monkeypatch.delenv(key)
+
+    project = tmp_path / "freefall.toml"
+    project.write_text('live_provider = "qwen:fixture"\n', encoding="utf-8")
+
+    parser = build_parser()
+
+    def selected(*args):
+        return _config_from_args(parser.parse_args(["serve", *args])).live_provider
+
+    # The same file is trusted only when the user passes it explicitly.
+    explicit = ("--config", project.name)
+    assert selected() == "openai-realtime:gpt-realtime"
+    assert "ignoring live_provider" in capsys.readouterr().err
+    assert selected(*explicit) == "qwen:fixture"
+    assert "ignoring live_provider" not in capsys.readouterr().err
+
+    monkeypatch.setenv("FREEFALL_LIVE_PROVIDER", "fake:fixture")
+    assert selected() == "fake:fixture"
+    assert selected(*explicit) == "fake:fixture"
+
+
 def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypatch, tmp_path, capsys):
     import freefall.config as config
 
