@@ -64,7 +64,9 @@ def cursor_position() -> tuple[float, float]:
 
 
 def display_at(x: float, y: float, displays: list[DisplayGeometry] | None = None) -> DisplayGeometry | None:
-    for d in displays or list_displays():
+    # An explicit empty list is a real snapshot ("no displays right now"), not a
+    # missing argument — [] must not trigger a fresh enumeration mid-hotplug.
+    for d in displays if displays is not None else list_displays():
         if d.x <= x < d.x + d.width_pt and d.y <= y < d.y + d.height_pt:
             return d
     return None
