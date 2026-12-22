@@ -155,9 +155,16 @@ def test_the_build_pins_the_ui_extension_and_passes_the_license():
 
 
 def test_no_new_program_ships_for_the_start_menu():
-    # The only program the build copies in is the client; cmd.exe runs the launchers.
-    copied = re.findall(r"Copy-Item -LiteralPath \(Join-Path [^)]*\"([^\"]+\.exe)\"\)", SCRIPT)
-    assert copied == ["clients\\target\\release\\freefall-windows.exe"]
+    # The only program the build copies in is the one client Cargo reported
+    # (the build refuses anything but exactly one); cmd.exe runs the launchers.
+    # Every copy in the script is listed, so no other file can be added unseen.
+    copied = re.findall(r"Copy-Item -LiteralPath (.+?) -Destination (.+)", SCRIPT)
+    assert copied == [
+        ("$Client[0]", '(Join-Path $Stage "bin")'),
+        ('(Join-Path $Root "LICENSE")', '(Join-Path $Stage "LICENSE.txt")'),
+    ]
+    assert SCRIPT.count("Copy-Item") == 2
+    assert 'if ($Client.Count -ne 1) { throw "cargo did not report exactly one freefall-windows executable" }' in SCRIPT
     assert 'foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\\freefall-brain.cmd"))' in SCRIPT
     assert '($Text -replace "`r?`n", "`r`n")' in SCRIPT, "launchers are written with CRLF"
 
