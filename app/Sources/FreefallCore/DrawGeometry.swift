@@ -105,12 +105,25 @@ public enum DrawGeometry {
     public static func arrowToElement(_ el: CGRect, bounds: CGRect?, reach: Double = 90) -> (CGPoint, CGPoint) {
         let c = CGPoint(x: el.midX, y: el.midY)
         let dirs: [(Double, Double)] = [(-1, -1), (1, -1), (-1, 1), (1, 1)]
+        let inset = bounds?.insetBy(dx: 12, dy: 12)
         var start = CGPoint(x: el.minX - reach, y: el.minY - reach * 0.6)
         for (dx, dy) in dirs {
             let s = CGPoint(x: (dx < 0 ? el.minX : el.maxX) + dx * reach, y: (dy < 0 ? el.minY : el.maxY) + dy * reach * 0.6)
-            if bounds.map({ $0.insetBy(dx: 12, dy: 12).contains(s) }) ?? true { start = s; break }
+            if inset?.contains(s) ?? true { start = s; break }
         }
-        let end = edgePoint(of: el.insetBy(dx: -6, dy: -6), from: start, center: c)
+        let edge = el.insetBy(dx: -6, dy: -6)
+        // A full-width toolbar or full-height sidebar can leave no corner
+        // on screen. Approach the side with the most room past the tip.
+        if let b = inset, !b.contains(start) {
+            let sides: [(room: CGFloat, point: CGPoint)] = [
+                (edge.minY - b.minY, CGPoint(x: c.x, y: max(b.minY, el.minY - reach))),
+                (b.maxY - edge.maxY, CGPoint(x: c.x, y: min(b.maxY.nextDown, el.maxY + reach))),
+                (edge.minX - b.minX, CGPoint(x: max(b.minX, el.minX - reach), y: c.y)),
+                (b.maxX - edge.maxX, CGPoint(x: min(b.maxX.nextDown, el.maxX + reach), y: c.y)),
+            ]
+            if let side = sides.max(by: { $0.room < $1.room }), side.room > 0 { start = side.point }
+        }
+        let end = edgePoint(of: edge, from: start, center: c)
         return (start, end)
     }
 

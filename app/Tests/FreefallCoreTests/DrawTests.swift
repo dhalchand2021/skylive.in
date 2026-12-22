@@ -237,6 +237,23 @@ import Testing
         #expect(DrawGeometry.place(DrawSpec(shape: .answer, text: "x"), mapping: nil) == nil)  // the client picks the place
     }
 
+    @Test func elementArrowsStayOnScreenWhenNoCornerFits() throws {
+        // A toolbar across the top and a sidebar on a display left of the main one.
+        let bounds = CGRect(x: -1280, y: 0, width: 1280, height: 800)
+        let toolbar = CGRect(x: -1280, y: 0, width: 1280, height: 44)
+        let sidebar = CGRect(x: -200, y: 0, width: 200, height: 800)
+        let pane = CGRect(x: -1280, y: 60, width: 1280, height: 740)  // less than the usual reach above it
+        for element in [toolbar, sidebar, pane] {
+            let spec = DrawSpec(shape: .arrow, element: 1)
+            let arrow = try #require(DrawGeometry.place(spec, mapping: nil, element: element, bounds: bounds))
+            let (start, tip) = (arrow.points[0], arrow.points[1])
+            #expect(bounds.insetBy(dx: 12, dy: 12).contains(start))
+            #expect(bounds.contains(tip))
+            #expect(!element.contains(tip) && element.insetBy(dx: -7, dy: -7).contains(tip))
+            #expect(!element.insetBy(dx: -7, dy: -7).contains(start))
+        }
+    }
+
     @Test func arrowsCurveUpAndSmoothPathsPassThroughTheirPoints() throws {
         let c = try #require(DrawGeometry.arrowControl(from: CGPoint(x: 0, y: 100), to: CGPoint(x: 200, y: 100)))
         #expect(c.y < 100 && abs(c.x - 100) < 0.01)
