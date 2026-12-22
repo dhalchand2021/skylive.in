@@ -6,11 +6,41 @@ listen-only tap in `interrupt.py` can tell agent input from user input.
 
 from __future__ import annotations
 
+import ctypes
+import math
+import sys
 import time
 
 from .events import OSEvent
 
 OUR_TAG = 0x05C7D1FE  # "freefall" marker in kCGEventSourceUserData
+# kCGEventUnacceleratedPointerMovementX/Y, read by Chromium when a page
+# requests Pointer Lock with `unadjustedMovement: true`.
+UNACCELERATED_DELTA_X = 170
+UNACCELERATED_DELTA_Y = 171
+# Cap each relative step so pointer-locked clients (e.g. cloud game SDKs that
+# clamp single-event deltas to ±127) do not clip large sweeps.
+MAX_RELATIVE_STEP = 40
+RELATIVE_STEP_SLEEP_S = 0.012
+
+
+def _split_relative_steps(dx: int, dy: int, max_step: int = MAX_RELATIVE_STEP) -> list[tuple[int, int]]:
+    if dx == 0 and dy == 0:
+        return []
+    span = max(abs(dx), abs(dy))
+    count = max(1, math.ceil(span / max(1, max_step)))
+    steps: list[tuple[int, int]] = []
+    sent_x = 0
+    sent_y = 0
+    for i in range(1, count + 1):
+        nx = round(dx * i / count)
+        ny = round(dy * i / count)
+        sx = int(nx - sent_x)
+        sy = int(ny - sent_y)
+        sent_x, sent_y = nx, ny
+        if sx != 0 or sy != 0:
+            steps.append((sx, sy))
+    return steps
 
 
 class QuartzBackend:
@@ -28,6 +58,55 @@ class QuartzBackend:
         self.down_flags: dict[str, int] = {}  # layer modifiers each held key was pressed with
         self._layout_fp: tuple[str, ...] | None = None
         self._char_table: dict[str, tuple[int, int]] = {}
+        self._last_pos: tuple[float, float] | None = None
+        self._delta_origin: tuple[float, float] | None = None
+        self._delta_sent: tuple[int, int] = (0, 0)
+        self._locked_anchor: tuple[float, float] | None = None
+        self._cg = None
+
+    def _reset_delta_track(self, x: float, y: float) -> None:
+        self._delta_origin = (x, y)
+        self._delta_sent = (0, 0)
+
+    def _consume_delta(self, x: float, y: float, fallback_origin: tuple[float, float]) -> tuple[int, int]:
+        origin = getattr(self, "_delta_origin", None)
+        sent_x, sent_y = getattr(self, "_delta_sent", (0, 0))
+        if origin is None:
+            origin = fallback_origin
+            sent_x, sent_y = 0, 0
+        target_x = round(x - origin[0])
+        target_y = round(y - origin[1])
+        dx = target_x - sent_x
+        dy = target_y - sent_y
+        self._delta_origin = origin
+        self._delta_sent = (target_x, target_y)
+        return int(dx), int(dy)
+
+    def _cursor_visible(self) -> bool:
+        if sys.platform != "darwin":
+            return True
+        try:
+            cg = getattr(self, "_cg", None)
+            if cg is None:
+                cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                cg.CGCursorIsVisible.restype = ctypes.c_bool
+                self._cg = cg
+            return bool(cg.CGCursorIsVisible())
+        except Exception:
+            return True
+
+    def _sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def _set_mouse_deltas(self, ev, dx: int, dy: int) -> None:
+        Q = self.Q
+        for field, val in (
+            (Q.kCGMouseEventDeltaX, dx),
+            (Q.kCGMouseEventDeltaY, dy),
+            (UNACCELERATED_DELTA_X, dx),
+            (UNACCELERATED_DELTA_Y, dy),
+        ):
+            Q.CGEventSetIntegerValueField(ev, field, int(val))
 
     def _tag(self, ev) -> None:
         self.Q.CGEventSetIntegerValueField(ev, self.Q.kCGEventSourceUserData, OUR_TAG)
@@ -110,25 +189,83 @@ class QuartzBackend:
     def post(self, e: OSEvent) -> None:
         Q = self.Q
         if e.kind == "sleep":
-            time.sleep(e.ms / 1000.0)
+            self._sleep(e.ms / 1000.0)
             return
+        if e.kind != "mouse_move":
+            self._locked_anchor = None
         if e.kind in {"mouse_move", "mouse_down", "mouse_up", "mouse_drag"}:
-            x, y = (e.x, e.y) if e.x is not None else self._cursor()
+            last_pos = getattr(self, "_last_pos", None)
+            x, y = (e.x, e.y) if e.x is not None else (last_pos if last_pos is not None else self._cursor())
             down_t, up_t, drag_t, btn = self._mouse_types(e.button)
-            if e.kind == "mouse_move":
-                etype = drag_t if self.buttons_down else Q.kCGEventMouseMoved
-            elif e.kind == "mouse_down":
+            is_drag = e.kind == "mouse_drag" or (e.kind == "mouse_move" and bool(self.buttons_down))
+            if e.kind == "mouse_move" and not is_drag:
+                if not self._cursor_visible():
+                    anchor = getattr(self, "_locked_anchor", None)
+                    self._locked_anchor = (x, y)
+                    self._last_pos = (x, y)
+                    if anchor is None:
+                        self._reset_delta_track(x, y)
+                        return
+                    total_dx, total_dy = self._consume_delta(x, y, anchor)
+                    steps = _split_relative_steps(total_dx, total_dy)
+                    for idx, (sdx, sdy) in enumerate(steps):
+                        ev = Q.CGEventCreateMouseEvent(self.source, Q.kCGEventMouseMoved, self._cursor(), btn)
+                        self._set_mouse_deltas(ev, sdx, sdy)
+                        self._post(ev, e.flags)
+                        if idx + 1 < len(steps):
+                            self._sleep(RELATIVE_STEP_SLEEP_S)
+                    return
+                self._locked_anchor = None
+                if getattr(self, "_delta_origin", None) is None:
+                    self._reset_delta_track(x, y)
+                    dx, dy = 0, 0
+                else:
+                    dx, dy = self._consume_delta(x, y, (x, y))
+                ev = Q.CGEventCreateMouseEvent(self.source, Q.kCGEventMouseMoved, (x, y), btn)
+                self._set_mouse_deltas(ev, dx, dy)
+                self._post(ev, e.flags)
+                self._last_pos = (x, y)
+                return
+            if is_drag:
+                prev = last_pos if last_pos is not None else self._cursor()
+                total_dx, total_dy = self._consume_delta(x, y, prev)
+                locked = not self._cursor_visible()
+                steps = _split_relative_steps(total_dx, total_dy)
+                if not steps:
+                    pos = self._cursor() if locked else (x, y)
+                    ev = Q.CGEventCreateMouseEvent(self.source, drag_t, pos, btn)
+                    self._set_mouse_deltas(ev, 0, 0)
+                    self._post(ev, e.flags)
+                else:
+                    for idx, (sdx, sdy) in enumerate(steps):
+                        frac = (idx + 1) / len(steps)
+                        pos = (
+                            self._cursor()
+                            if locked
+                            else (
+                                (x, y)
+                                if idx + 1 == len(steps)
+                                else (prev[0] + (x - prev[0]) * frac, prev[1] + (y - prev[1]) * frac)
+                            )
+                        )
+                        ev = Q.CGEventCreateMouseEvent(self.source, drag_t, pos, btn)
+                        self._set_mouse_deltas(ev, sdx, sdy)
+                        self._post(ev, e.flags)
+                        if idx + 1 < len(steps):
+                            self._sleep(RELATIVE_STEP_SLEEP_S)
+                self._last_pos = (x, y)
+                return
+            if e.kind == "mouse_down":
                 etype = down_t
                 self.buttons_down.add(e.button)
-            elif e.kind == "mouse_up":
+            else:
                 etype = up_t
                 self.buttons_down.discard(e.button)
-            else:
-                etype = drag_t
             ev = Q.CGEventCreateMouseEvent(self.source, etype, (x, y), btn)
-            if e.kind in {"mouse_down", "mouse_up"}:
-                Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, e.click_state)
+            Q.CGEventSetIntegerValueField(ev, Q.kCGMouseEventClickState, e.click_state)
             self._post(ev, e.flags)
+            self._last_pos = (x, y)
+            self._reset_delta_track(x, y)
             return
         if e.kind in {"key_down", "key_up"}:
             down = e.kind == "key_down"
