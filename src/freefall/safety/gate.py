@@ -233,8 +233,8 @@ _PS_VALUED = (
 _ARGS_SEP = r"""[\s'",@(]"""
 _WIN_SHELL = (
     r"(?:(?:\b(?:cmd|powershell|pwsh)(?:\.exe)?|%comspec%|\$env:comspec\b|\$\{env:comspec\})\"?"
-    rf"(?:(?:{_ARGS_SEP}*+(?:-{_PS_VALUED}|[/-](?!{_WIN_COMMANDS})[\w:]++))++\s*+"
-    rf"|(?:{_ARGS_SEP}*+[/-][\w:]++)++\s++|\s++))"
+    rf"(?:(?:{_ARGS_SEP}*+(?:-++{_PS_VALUED}|(?:-++|/)(?!{_WIN_COMMANDS})[\w:]++))++\s*+"
+    rf"|(?:{_ARGS_SEP}*+(?:-++|/)[\w:]++)++\s++|\s++))"
 )
 # Start-Process (also saps, and cmd's start) as the command starts the
 # program named after its own switches: -FilePath, -Verb RunAs, -WindowStyle
@@ -258,11 +258,11 @@ _START_AFTER = r"(?:@|=\s*+|\b(?:do|call|else)\s++|\bif\s[^;&|\r\n]{0,256}?\s)"
 # quoted (-"enc") or with its value after a colon (-enc:x), after other
 # switches and what Start-Process passes on. A quoted path to it may hold
 # spaces ("C:\Program Files\PowerShell\7\pwsh.exe" -enc x).
-_PS_ENCODED = rf"""{_PS_DASH}['"]?e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?['"]?(?=[\s'",:])"""
+_PS_ENCODED = rf"""{_PS_DASH}++['"]?e(?:c|n(?:c(?:o(?:d(?:ed?\w*+)?)?)?)?)?['"]?(?=[\s'",:])"""
 _PS_RUNS_ENCODED = (
     r"""(?:[a-z]:(?:[^"\r\n\\/:]*+[\\/])*+)?"""
     rf"""(?:powershell|pwsh)(?:\.exe)?['"]?{_ARGS_SEP}++"""
-    rf"(?:(?!{_PS_ENCODED}){_PS_DASH}(?:{_PS_VALUED}|[\w:]++){_ARGS_SEP}++)*+{_PS_ENCODED}"
+    rf"(?:(?!{_PS_ENCODED}){_PS_DASH}++(?:{_PS_VALUED}|[\w:]++){_ARGS_SEP}++)*+{_PS_ENCODED}"
 )
 # Turning Microsoft Defender off or excluding paths from it: Set-MpPreference
 # with a -Disable... switch (or its d... alias: -drtm) set to anything but

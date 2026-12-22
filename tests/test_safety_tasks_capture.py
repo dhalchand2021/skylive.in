@@ -787,6 +787,9 @@ def test_carets_and_parentheses_in_prose_or_code_are_not_windows_commands(text):
         "powershell \u2013enc SQBFAFgA",
         "powershell -NoProfile \u2014EncodedCommand SQBFAFgA",
         "pwsh.exe -NonInteractive -EncodedCommand SQBFAFgA",
+        "pwsh --enc SQBFAFgA",
+        "pwsh -NoProfile --encodedcommand SQBFAFgA",
+        "powershell --ec SQBFAFgA",
         # Through Start-Process.
         "Start-Process powershell -ArgumentList '-enc SQBFAFgA'",
         "Start-Process powershell -WindowStyle Hidden -ArgumentList '-ec SQBFAFgA'",
