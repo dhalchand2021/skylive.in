@@ -117,7 +117,11 @@ def _tasks_problem(path: Path) -> str:
     if not path.exists():
         return ""
     try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        # as_uri, not an f-string: a `#` in the folder (a C# project, a ticket
+        # number) would end the URI there and open another file, so a healthy
+        # database read as "cannot be read". `--data-dir` takes any folder,
+        # including a relative one, and as_uri refuses those, so resolve first.
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error as exc:
         return f"cannot be opened ({exc})"
     try:
