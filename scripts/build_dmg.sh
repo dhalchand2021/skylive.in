@@ -1,6 +1,9 @@
 #!/bin/sh
 # Build dist/Freefall.dmg: Freefall.app with its brain inside, for a Mac with
 # no Command Line Tools, no Python and no clone (macOS 14+, Apple silicon).
+# On an Intel Mac the same script builds dist/Freefall-macOS-intel.dmg for
+# Intel Macs; that build also needs Rust (cargo), because the cryptography
+# package has no ready-made Intel wheel and is built here (scripts/dmg_brain.py).
 #
 #   scripts/build_dmg.sh             build, sign, and notarize when credentials are set
 #   scripts/build_dmg.sh --check     then run scripts/check_dmg.sh on the result
@@ -22,12 +25,17 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${FREEFALL_DMG_WORK:-$ROOT/build/dmg}"
 DIST="${FREEFALL_DMG_DIST:-$ROOT/dist}"
-DMG="$DIST/Freefall.dmg"
+# Apple silicon keeps the name it always had; the Intel build has its own.
+case "$(uname -m)" in
+  x86_64) DMG_NAME=Freefall-macOS-intel.dmg ;;
+  *) DMG_NAME=Freefall.dmg ;;
+esac
+DMG="$DIST/$DMG_NAME"
 CHECK=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -37,7 +45,15 @@ fail() { printf '\nerror: %s\n' "$1" >&2; exit 1; }
 START=$(date +%s)
 
 [ "$(uname -s)" = Darwin ] || fail "the DMG is built on macOS"
-[ "$(uname -m)" = arm64 ] || fail "the bundled runtime is Apple silicon only for now; build on an Apple silicon Mac"
+case "$(uname -m)" in
+  arm64) ;;
+  x86_64) command -v cargo >/dev/null 2>&1 || fail "the Intel build compiles the cryptography package and needs Rust: https://rustup.rs" ;;
+  *) fail "the bundled runtime is for Apple silicon or Intel Macs; this machine is $(uname -m)" ;;
+esac
+# The helper pins the runtime for this architecture (it runs the bundled
+# Python while staging, so there is no cross build).
+FREEFALL_DMG_ARCH="$(uname -m)"
+export FREEFALL_DMG_ARCH
 command -v swift >/dev/null 2>&1 || fail "Swift is missing on this build machine: xcode-select --install"
 
 pick_python() {
@@ -78,7 +94,11 @@ step "Bundled brain (pinned runtime and dependencies)"
 "$HOST_PY" "$HELPER" stage --app "$APP" --cache "$WORK/cache"
 
 step "Signature"
-"$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK"
+if [ "$MODE" = local ]; then
+  "$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK" --local
+else
+  "$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK"
+fi
 
 # Every build, not only with --check: a DMG never ships with this machine's paths.
 step "Leak check"
@@ -105,7 +125,7 @@ if [ "$MODE" = notarize ]; then
 fi
 
 # ---------------------------------------------------------------- dmg
-step "Freefall.dmg"
+step "$DMG_NAME"
 ROOTDIR="$WORK/dmgroot"
 rm -rf "$ROOTDIR" "$DMG"
 mkdir -p "$ROOTDIR"
@@ -113,7 +133,9 @@ ditto "$APP" "$ROOTDIR/Freefall.app"
 ln -s /Applications "$ROOTDIR/Applications"
 hdiutil create -quiet -volname Freefall -srcfolder "$ROOTDIR" -fs APFS -format ULMO -ov "$DMG"
 rm -rf "$ROOTDIR"
-if [ -n "$IDENTITY" ]; then
+if [ "$MODE" = local ]; then
+  codesign --force --timestamp=none --sign "$IDENTITY" "$DMG"
+elif [ -n "$IDENTITY" ]; then
   codesign --force --timestamp --sign "$IDENTITY" "$DMG"
 fi
 if [ "$MODE" = notarize ]; then
@@ -124,7 +146,7 @@ if [ "$MODE" = notarize ]; then
   spctl --assess --type open --context context:primary-signature --verbose "$DMG"
 fi
 hdiutil verify -quiet "$DMG"
-( cd "$DIST" && shasum -a 256 Freefall.dmg > SHA256SUMS )
+( cd "$DIST" && shasum -a 256 "$DMG_NAME" > SHA256SUMS )
 
 # ---------------------------------------------------------------- done
 END=$(date +%s)
@@ -132,6 +154,7 @@ SIZE=$(du -h "$DMG" | cut -f1 | tr -d ' ')
 step "Built $DMG ($SIZE) in $((END - START)) s"
 cat "$DIST/SHA256SUMS"
 case "$MODE" in
+  local) echo "    Local Apple Development signature. Not notarized." ;;
   notarize) echo "    Developer ID signed, notarized and stapled (app and DMG)." ;;
   signed)
     echo "    Developer ID signed. NOTARIZATION SKIPPED: $WHY."

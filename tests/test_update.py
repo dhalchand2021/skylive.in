@@ -351,7 +351,15 @@ def test_versions():
             update.parse_version(bad)
     assert update.tag_version("v0.10.0") > update.tag_version("v0.9.9")
     assert update.platform_id("Darwin", "arm64") == "macos-arm64"
-    assert update.platform_id("Darwin", "x86_64") == "darwin-x86_64"
+    assert update.platform_id("Darwin", "x86_64") == "macos-x86_64"
+    assert update.platform_id("Darwin", "ppc") == "darwin-ppc"
+
+
+def test_an_intel_mac_is_never_offered_the_apple_silicon_dmg(gh, feed_dir, key):
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)  # a release with the Apple silicon DMG only
+    out = update.check("0.2.0", "macos-x86_64", feed(gh, keys))
+    assert out["status"] == "no_build" and "macos-x86_64" in out["message"]
 
 
 # --------------------------------------------------------------------- CLI
@@ -444,3 +452,23 @@ def test_check_makes_no_request_without_being_called(monkeypatch):
     build_parser().parse_args(["doctor"])
     assert calls == []
     assert os.environ.get(update.TEST_FEED_ENV) is None
+
+
+def test_intel_download_selects_only_intel(gh, feed_dir, key, tmp_path):
+    priv, keys = key
+    files = {"macos-arm64": DMG, "macos-x86_64": b"Intel image"}
+    write_release(feed_dir, "0.3.0", files, priv)
+    dest = tmp_path / "intel"
+    update.download("0.2.0", dest, "macos-x86_64", feed(gh, keys))
+    assert (dest / "Freefall-macOS-intel.dmg").read_bytes() == b"Intel image"
+    assert not (dest / "Freefall-macOS.dmg").exists()
+
+
+def test_intel_refuses_mislabeled_arm_image(gh, feed_dir, key):
+    priv, keys = key
+    files = {"macos-x86_64": DMG}
+    manifest = manifest_for("0.3.0", files)
+    manifest["assets"]["macos-x86_64"]["name"] = "Freefall-macOS.dmg"
+    write_release(feed_dir, "0.3.0", files, priv, manifest=json.dumps(manifest).encode())
+    with pytest.raises(UpdateError, match="Intel Mac"):
+        update.check("0.2.0", "macos-x86_64", feed(gh, keys))

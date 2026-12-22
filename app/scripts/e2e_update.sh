@@ -11,7 +11,13 @@
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PY="${PYTHON:-$ROOT/.venv/bin/python}"
-FREEFALL_CLIENT="$ROOT/app/.build/debug/freefall-client"
+FREEFALL_CLIENT="${FREEFALL_CLIENT:-$ROOT/app/.build/debug/freefall-client}"
+PLATFORM=macos-arm64
+INSTALLER=Freefall-macOS.dmg
+if [ "$(uname -m)" = x86_64 ]; then
+  PLATFORM=macos-x86_64
+  INSTALLER=Freefall-macOS-intel.dmg
+fi
 FAKE="$ROOT/tests/fake_github.py"
 W="$ROOT/.scratch/e2e-update"
 APPS="$W/Applications"
@@ -56,9 +62,9 @@ make_app() {  # make_app DIR VERSION
 # ------------------------------------------------------------------ fixtures
 make_app "$APP" 0.2.0
 make_app "$W/v3/Freefall.app" 0.3.0
-/usr/bin/hdiutil create -quiet -volname Freefall -srcfolder "$W/v3" -format UDZO -ov "$W/Freefall-macOS.dmg"
+/usr/bin/hdiutil create -quiet -volname Freefall -srcfolder "$W/v3" -format UDZO -ov "$W/$INSTALLER"
 "$PY" -I "$FAKE" keygen --private "$W/key.b64" --public "$W/keys.json"
-"$PY" -I "$FAKE" release --dir "$W/feed" --version 0.3.0 --asset "macos-arm64=$W/Freefall-macOS.dmg" --key "$W/key.b64" >/dev/null
+"$PY" -I "$FAKE" release --dir "$W/feed" --version 0.3.0 --asset "$PLATFORM=$W/$INSTALLER" --key "$W/key.b64" >/dev/null
 REL="$W/feed/v0.3.0"
 "$PY" -I "$FAKE" serve --dir "$W/feed" --port-file "$W/port" >"$W/server.log" 2>&1 &
 SERVER=$!
@@ -87,10 +93,10 @@ cp "$REL/freefall-update.json.sig" "$W/good.sig"
 refused "bad signature" "not signed by Freefall"
 cp "$W/good.sig" "$REL/freefall-update.json.sig"
 
-cp "$REL/Freefall-macOS.dmg" "$W/good.dmg"
-printf 'X' | dd of="$REL/Freefall-macOS.dmg" bs=1 seek=2000 conv=notrunc 2>/dev/null
+cp "$REL/$INSTALLER" "$W/good.dmg"
+printf 'X' | dd of="$REL/$INSTALLER" bs=1 seek=2000 conv=notrunc 2>/dev/null
 refused "bad hash" "SHA-256"
-cp "$W/good.dmg" "$REL/Freefall-macOS.dmg"
+cp "$W/good.dmg" "$REL/$INSTALLER"
 
 /usr/bin/plutil -replace CFBundleShortVersionString -string 0.4.0 "$APP/Contents/Info.plist"
 if out=$(upd install --confirm download,restart); then die "downgrade installed: $out"; fi

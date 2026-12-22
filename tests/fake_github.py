@@ -28,6 +28,7 @@ from freefall.update import FEED_REPO as REPO  # the one place the feed repo is 
 MANIFEST = "freefall-update.json"
 NAMES = {
     "macos-arm64": "Freefall-macOS.dmg",
+    "macos-x86_64": "Freefall-macOS-intel.dmg",
     "windows-x64": "Freefall-windows-x64.msi",
     "linux-x86_64": "Freefall-linux-x86_64.AppImage",
 }
@@ -65,7 +66,7 @@ def manifest_for(version: str, files: dict[str, bytes], team_id: str | None = No
     assets = {}
     for plat, data in files.items():
         a = {"name": NAMES[plat], "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-        if plat == "macos-arm64":
+        if plat in ("macos-arm64", "macos-x86_64"):
             a["team_id"] = team_id
         if plat == "windows-x64":
             a["publisher"] = None

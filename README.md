@@ -555,7 +555,19 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 **Windows or Linux?** Yes, in preview. Next to the Mac app, v0.3.0 ships a Windows installer (an MSI, not signed yet) and a Linux AppImage (X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest). On both, nothing is captured or sent before you agree to the services named. Both still need more testing on real machines, so expect rough edges and please report what you find.
 
-<a id="intel-mac"></a>**Intel Mac?** Not supported, and not tested; Freefall says so plainly instead of failing. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
+<a id="intel-mac"></a>**Intel Mac?** Official downloads of version 0.3.0 are Apple silicon only.
+To try a native Intel build, install Rust with [rustup](https://rustup.rs) and run
+`scripts/build_dmg.sh --check` on an Intel Mac with the macOS build tools.
+The result is `dist/Freefall-macOS-intel.dmg`. The build compiles the locked
+cryptography source against pinned OpenSSL because Intel wheels are unavailable.
+Only the Intel Python executable needs unsigned executable memory for libffi callbacks.
+The updater requires a signed manifest entry for macos-x86_64 and the Intel filename.
+
+For repeated local builds, set `FREEFALL_LOCAL_DEVELOPMENT_ID` to the fingerprint
+of your Apple Development signing identity and leave release credentials unset.
+Use the same identity across rebuilds to keep macOS privacy grants stable.
+This optional build is for your own Mac and is not notarized. Switching away
+from ad hoc signing may require granting permissions again.
 
 ## Roadmap
 
