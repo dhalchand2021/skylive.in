@@ -84,3 +84,16 @@ def test_only_selected_adapter_replaces_its_default(monkeypatch):
     assert cli._ping_specs(cfg) == ["claude:chosen", cli.DEFAULT_PING_MODELS["gemini"]]
     monkeypatch.delenv("TEST_A")
     assert cli._ping_specs(cfg) == [cli.DEFAULT_PING_MODELS["gemini"]]
+
+
+def test_configured_provider_without_default_is_pinged(monkeypatch):
+    cfg = Config(provider="vercel:anthropic/claude-sonnet-4", key_envs={"vercel": ["AI_GATEWAY_API_KEY"]})
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "fixture")
+    assert cli._ping_specs(cfg) == ["vercel:anthropic/claude-sonnet-4"]
+
+
+def test_alias_provider_is_not_pinged_twice(monkeypatch):
+    cfg = Config(provider="claude:selected", key_envs={"anthropic": ["TEST_A"], "claude": ["TEST_C"]})
+    monkeypatch.setenv("TEST_A", "fixture")
+    monkeypatch.setenv("TEST_C", "fixture")
+    assert cli._ping_specs(cfg) == ["claude:selected"]
