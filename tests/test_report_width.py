@@ -97,3 +97,18 @@ def test_a_very_narrow_terminal_stops_at_the_floor_instead_of_crashing(doctor):
     assert lines
     # the floor keeps the report at the width of its own columns, not at 141
     assert all(fits(line, 32) for line in lines)
+
+
+def test_a_permission_row_wraps_under_its_own_text(doctor, monkeypatch):
+    why = "needed to see the screen, to find what to click and to check that the click landed"
+    monkeypatch.setattr(cli, "_perm_checks", lambda: [("Screen Recording", "granted", why)])
+    lines = doctor(70)
+    start = next(i for i, line in enumerate(lines) if line.startswith("  Screen Recording"))
+    column = lines[start].index("needed")
+    rest = []
+    for line in lines[start + 1 :]:
+        if not line.startswith(" " * 4):
+            break
+        rest.append(line)
+    assert rest, lines[start:]
+    assert all(len(line) - len(line.lstrip()) == column for line in rest), [lines[start], *rest]

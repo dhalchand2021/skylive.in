@@ -767,7 +767,7 @@ def cmd_doctor(args) -> int:
     print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
     perms = _perm_checks()
     for name, status, why in perms:
-        print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
+        print_report(why, first=f"  {name:<17} {status:<14} ")
     app_lines, app_fixes, has_app = ([], [], False) if sys.platform != "darwin" else app_status.check()
     if app_lines:
         print()
@@ -803,11 +803,11 @@ def cmd_doctor(args) -> int:
     ):
         src = cfg.api_key_source(vendor)
         status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"
-        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
+        print_report(status, first=f"  {vendor:<18} ")
     print("\nLocal OpenAI-compatible servers:")
     local = asyncio.run(_local_servers(cfg))
     for vendor, status in local:
-        print_report(status, first=f"  {vendor:<18} ", rest=" " * 20)
+        print_report(status, first=f"  {vendor:<18} ")
     from .datadir import report as data_folder_report
 
     for line in data_folder_report(cfg.data_dir):
