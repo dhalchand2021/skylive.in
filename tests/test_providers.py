@@ -515,3 +515,69 @@ def test_anthropic_reports_an_error_event_without_an_object(mock, monkeypatch, e
     with pytest.raises(ProviderError, match="Anthropic error: unknown"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+@pytest.mark.parametrize(
+    "partial",
+    [
+        {"type": "message_delta", "usage": {}},
+        {"type": "message_delta", "usage": {"output_tokens": None}},
+        {"type": "message_start", "message": {"usage": {}}},
+        {"type": "message_start", "message": {"usage": {"input_tokens": None}}},
+    ],
+)
+def test_anthropic_a_partial_usage_object_keeps_the_known_counts(mock, monkeypatch, partial):
+    """A usage object that leaves a counter out, or sends it as null, reports
+    nothing about that counter: it must not wipe a count an earlier event gave."""
+    mock(
+        lambda _: sse(
+            [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                {"type": "message_delta", "usage": {"output_tokens": 4}},
+                partial,
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 1 2\n"}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    assert collect(provider, images=()) == ["click 1 2\n"]
+    assert provider.timing.input_tokens == 12
+    assert provider.timing.output_tokens == 4
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_anthropic_a_reported_count_still_replaces_the_earlier_one(mock, monkeypatch, count):
+    """Only a missing or null counter is ignored: a real 0 or 2 is the count."""
+    mock(
+        lambda _: sse(
+            [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                {"type": "message_delta", "usage": {"output_tokens": 4}},
+                {"type": "message_delta", "usage": {"output_tokens": count}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    assert collect(provider, images=()) == []
+    assert (provider.timing.input_tokens, provider.timing.output_tokens) == (12, count)
+
+
+def test_anthropic_a_partial_usage_keeps_the_max_tokens_stop(mock, monkeypatch):
+    """The truncated flag comes from stop_reason, so a partial usage object
+    beside it does not lose it."""
+    mock(
+        lambda _: sse(
+            [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                {"type": "message_delta", "usage": {"output_tokens": 4}},
+                {"type": "message_delta", "usage": {}, "delta": {"stop_reason": "max_tokens"}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    assert collect(provider, images=()) == []
+    assert provider.timing.output_tokens == 4
+    assert provider.timing.truncated is True

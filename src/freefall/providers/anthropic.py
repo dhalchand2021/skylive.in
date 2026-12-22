@@ -78,15 +78,21 @@ class AnthropicProvider:
                     yield text
             elif kind == "message_start":
                 # A null `message` (or a null `usage` inside it) means the server
-                # reported no counters; it is not a reason to fail the turn.
+                # reported no counters; it is not a reason to fail the turn. A
+                # usage object that leaves a counter out, or sends it as null,
+                # says nothing about it either, so it never wipes a known count.
                 message = ev.get("message")
                 usage = message.get("usage") if isinstance(message, dict) else None
                 if isinstance(usage, dict):
-                    self.timing.input_tokens = usage.get("input_tokens")
+                    tokens = usage.get("input_tokens")
+                    if tokens is not None:
+                        self.timing.input_tokens = tokens
             elif kind == "message_delta":
                 usage = ev.get("usage")
                 if isinstance(usage, dict):
-                    self.timing.output_tokens = usage.get("output_tokens")
+                    tokens = usage.get("output_tokens")
+                    if tokens is not None:
+                        self.timing.output_tokens = tokens
                 delta = ev.get("delta")
                 if isinstance(delta, dict) and delta.get("stop_reason") == "max_tokens":
                     self.timing.truncated = True
