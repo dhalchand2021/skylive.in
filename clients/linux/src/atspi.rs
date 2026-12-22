@@ -107,6 +107,7 @@ pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
         enabled: a.enabled,
         secure,
         owner: Some(app),
+        backend_id: None,
         rect: a.rect,
         dialog: !secure && (a.dialog || is_dialog_name(&a.role_name)),
         children: if secure {
@@ -114,6 +115,8 @@ pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
         } else {
             a.children.iter().map(|c| to_ax(c, app)).collect()
         },
+        source: None,
+        locator: None,
     }
 }
 

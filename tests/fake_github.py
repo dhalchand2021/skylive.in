@@ -61,14 +61,19 @@ def keys_json(*public_raw: bytes) -> str:
     )
 
 
-def manifest_for(version: str, files: dict[str, bytes], team_id: str | None = None) -> dict:
+def manifest_for(
+    version: str,
+    files: dict[str, bytes],
+    team_id: str | None = None,
+    publisher: str | None = None,
+) -> dict:
     assets = {}
     for plat, data in files.items():
         a = {"name": NAMES[plat], "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
         if plat == "macos-arm64":
             a["team_id"] = team_id
         if plat == "windows-x64":
-            a["publisher"] = None
+            a["publisher"] = publisher
         assets[plat] = a
     return {
         "schema": 1,
@@ -86,6 +91,7 @@ def write_release(
     files: dict[str, bytes],
     private_raw: bytes | None,
     team_id: str | None = None,
+    publisher: str | None = None,
     draft: bool = False,
     prerelease: bool = False,
     manifest: bytes | None = None,
@@ -98,7 +104,7 @@ def write_release(
     for plat, data in files.items():
         (d / NAMES[plat]).write_bytes(data)
     if manifest is None:
-        manifest = (json.dumps(manifest_for(version, files, team_id), indent=2) + "\n").encode()
+        manifest = (json.dumps(manifest_for(version, files, team_id, publisher), indent=2) + "\n").encode()
     (d / MANIFEST).write_bytes(manifest)
     if signature is None and private_raw is not None:
         signature = sign(private_raw, manifest)
@@ -122,9 +128,10 @@ def write_release(
 
 # ------------------------------------------------------------------- server
 class FakeGitHub:
-    """Serves `root` on 127.0.0.1. `requests` records (method, path, headers, body length)."""
+    """Serves `root` on 127.0.0.1. `requests` records (method, path, headers, body length).
+    `log`: when given, every request's path is appended to that file (one line each)."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, log: Path | None = None):
         self.root = Path(root)
         self.requests: list[tuple[str, str, dict, int]] = []
         self.redirects: dict[str, str] = {}  # file name -> Location
@@ -140,6 +147,9 @@ class FakeGitHub:
             def do_GET(self):
                 n = int(self.headers.get("Content-Length") or 0)
                 outer.requests.append(("GET", self.path, dict(self.headers.items()), n))
+                if log is not None:
+                    with open(log, "a", encoding="utf-8") as fh:
+                        fh.write(f"GET {self.path}\n")
                 if outer.delay:
                     time.sleep(outer.delay)
                 path = urlsplit(self.path).path
@@ -195,9 +205,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--asset", action="append", default=[], metavar="PLATFORM=PATH")
     r.add_argument("--key", required=True, help="private key file from keygen")
     r.add_argument("--team-id")
+    r.add_argument("--publisher", help="the manifest's Windows publisher (the Authenticode signer)")
     s = sub.add_parser("serve")
     s.add_argument("--dir", required=True)
     s.add_argument("--port-file", required=True)
+    s.add_argument("--log", help="append each request's path to this file")
     a = p.parse_args(argv)
     if a.cmd == "keygen":
         priv, pub = keygen()
@@ -210,9 +222,10 @@ def main(argv: list[str] | None = None) -> int:
             plat, _, path = spec.partition("=")
             files[plat] = Path(path).read_bytes()
         priv = base64.b64decode(Path(a.key).read_bytes())
-        print(write_release(Path(a.dir), a.version, files, priv, team_id=a.team_id))
+        print(write_release(Path(a.dir), a.version, files, priv, team_id=a.team_id, publisher=a.publisher))
         return 0
-    with FakeGitHub(Path(a.dir)) as fake:
+    log = Path(a.log) if a.log else None
+    with FakeGitHub(Path(a.dir), log=log) as fake:
         Path(a.port_file).write_text(str(fake.port))
         print(f"fake GitHub on {fake.base}", flush=True)
         try:

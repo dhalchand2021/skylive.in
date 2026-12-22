@@ -38,6 +38,10 @@ enum Connect {
             cfg.pointerTolerance = tol
         }
         cfg.speakLive = args.flags.contains("speak")
+        // Local screen OCR (Vision, this Mac only) and numbered Set-of-Mark
+        // marks on the copy of the screenshot sent to the model, both opt-in.
+        cfg.ocr = args.flags.contains("ocr")
+        cfg.setOfMark = args.flags.contains("set-of-mark")
         cfg.sendsMicrophone = false  // this client never opens the microphone (public #1182)
         // --tts system|openai|off: speak `say` lines (off by default here).
         switch args.options["tts"] {

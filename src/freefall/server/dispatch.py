@@ -18,7 +18,8 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside
+from ..safety.observation import Observation, changed_reason, digest
 from ..tasks.routines import Recording
 
 
@@ -122,6 +123,8 @@ def _reported_name(name: str) -> str:
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
+        self.brain = None
+        self._approval_reason = ""
         cfg = session.cfg
         live = session.mode != "dry-run"
         super().__init__(
@@ -138,10 +141,15 @@ class WireGate(SafetyGate):
             confirmations=getattr(session, "confirmations", True),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
+            policy=getattr(session, "policy", None),
+            audit=getattr(session, "audit", None),
         )
 
         self.held = session.held
         self.line = session.typed_line
+
+    def bind_brain(self, brain) -> None:
+        self.brain = brain
 
     def reported_held(self) -> set[str]:
         """Keys the client says are down (client.state `held`), named as the
@@ -169,6 +177,18 @@ class WireGate(SafetyGate):
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
+        obs: Observation | None = getattr(cmd, "observation", None)
+        obs = obs.with_digest() if obs is not None else None
+        task_epoch = getattr(s, "task_epoch", 0)
+        action_key = digest(
+            {
+                "line": cmd.raw,
+                "args": {k: str(v) for k, v in sorted(cmd.args.items()) if k != "element"},
+                "observation": obs.digest if obs is not None else "",
+                "epoch": task_epoch,
+            },
+            24,
+        )
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.
@@ -178,6 +198,20 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        extra = {}
+        if obs is not None:
+            extra["observation"] = obs.wire()
+            extra["action_key"] = action_key
+        if self.audit is not None:
+            self.audit.approval(
+                "asked",
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=what,
+                action_key=action_key,
+                observation=obs.digest if obs is not None else None,
+                expires_s=60,
+            )
         approved = await s.request(
             key,
             "confirm.request",
@@ -186,9 +220,38 @@ class WireGate(SafetyGate):
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
+            **extra,
         )
         await s.label("Working")
-        return approved is True
+        reply = approved if isinstance(approved, dict) else {"approved": approved is True}
+        ok = reply.get("approved") is True
+        # Exact-call approval: the reply must name this action; the approval
+        # is one-shot (its key is not kept), and invalid when the task resumed
+        # or the observed state changed before the answer.
+        invalid = ""
+        got_key = reply.get("action_key")
+        if ok and isinstance(got_key, str) and got_key != action_key:
+            invalid = "approval was for another action"
+        if ok and not invalid and getattr(s, "task_epoch", 0) != task_epoch:
+            invalid = "the task resumed"
+        if ok and not invalid and obs is not None and self.brain is not None:
+            current = self.brain._observation(cmd, self.brain.ring.newest())
+            why = changed_reason(obs, current)
+            if why:
+                invalid = f"the target changed ({why})"
+        if invalid:
+            ok = False
+            self._approval_reason = invalid
+        if self.audit is not None:
+            self.audit.approval(
+                "answered" if not invalid else "invalidated",
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                approved=ok,
+                action_key=action_key,
+                reason=invalid or ("approved" if ok else "cancelled"),
+            )
+        return ok
 
     async def finalize(self, cmd, v):
         v = self.ordered_verdict(cmd, v)
@@ -200,7 +263,39 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        if v.action == "confirm" and self.live:
+            ok = False
+            if self.confirm is not None:
+                try:
+                    ok = await self.confirm(cmd, v)
+                except Exception:
+                    ok = False
+            if ok:
+                v = Verdict(
+                    "allow",
+                    v.reason + " (confirmed by user)",
+                    v.risk,
+                    v.decision_ms,
+                    v.backend,
+                    v.fast,
+                    v.required,
+                )
+            else:
+                reason = v.reason + " (not confirmed)"
+                if self._approval_reason:
+                    reason = f"{v.reason} ({self._approval_reason})"
+                    self._approval_reason = ""
+                v = Verdict("deny", reason, v.risk, v.decision_ms, v.backend, v.fast, v.required)
+        if v.action != "deny":
+            if cmd.verb == "hold":
+                self.held.add(cmd.args["key"])
+            elif cmd.verb == "release":
+                if cmd.args["key"] == "all":
+                    self.held.clear()
+                else:
+                    self.held.discard(cmd.args["key"])
+            self.track_line(cmd)
+        return v
 
 
 class DryRunOnly(ValueError):
@@ -328,6 +423,9 @@ class WireSink(Executor):
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
+        obs: Observation | None = getattr(cmd, "observation", None)
+        if obs is not None:
+            item["observation"] = obs.wire()
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
@@ -383,9 +481,37 @@ RECOVERY_HINTS = {
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
+    "stale_observation": "the screen or target state changed before it ran. Look at the fresh screenshot "
+    "and plan from the new observation; nothing was posted for that line.",
 }
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
+# Client errors that prove nothing ran (or nothing can have changed the app):
+# an uncertain outcome after a stop, crash or lost acknowledgement is
+# reconciled instead of replayed.
+REFUSED_OUTCOMES = frozenset(
+    {
+        "stale_target",
+        "stale_observation",
+        "no_frame_mapping",
+        "no_target_app",
+        "off_target_app",
+        "off_target_window",
+        "off_target_element",
+        "element_disabled",
+        "background_focus",
+        "bad_command",
+        "draw_limit",
+        "draw_secure_field",
+        "draw_paused",
+        "protected_target",
+        "ax_focus_failed",
+        "open_not_found",
+        "open_failed",
+        "off_target_url",
+        "copy_failed",
+    }
+)
 
 
 def _cmd_serial(cmd_id) -> int:
@@ -564,6 +690,16 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif error == "stale_observation":
+                # Nothing was posted: the planner gets a fresh observation
+                # and plans again (never the same line blindly).
+                if self._recoveries < MAX_RECOVERIES:
+                    self._recoveries += 1
+                    self.feedback.append(
+                        f"{cmd.raw} did not run (stale_observation): {RECOVERY_HINTS['stale_observation']}"
+                    )
+                else:
+                    self.killswitch.trigger("command failed or denied")
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
@@ -680,6 +816,9 @@ class SessionBrain(Brain):
                         # the batch may have opened a dialog.
                         newest = self.ring.newest() or frame
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
+                    else:
+                        newest = self.ring.newest() or frame
+                    frame = newest
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra

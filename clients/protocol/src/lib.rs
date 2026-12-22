@@ -35,9 +35,10 @@ pub mod ev {
     /// macOS app companion events; this skeleton does not send them yet.
     pub const MEMORY_SET: &str = "memory.set";
     pub const ROUTINES_SET: &str = "routines.set";
+    /// Type an answer into the focused field (safety gate and mode apply).
     pub const ANSWER_INSERT: &str = "answer.insert";
-    /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
-    /// the `draw` capability, which this client does not have yet.
+    /// The user cleared or dismissed a drawing, a drawing moved, or the user
+    /// paused or resumed drawing (x-draw).
     pub const DRAW_EVENT: &str = "draw.event";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
@@ -96,8 +97,20 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::AX_QUERY,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// Capabilities this client implements: reading the tree (`ax.query`),
+/// element tables on a bound target (`ax.elements`), drawings on the
+/// overlay (`draw`), spoken replies (`voice.out`, when the client can
+/// speak), and always-on Live voice and screen sessions (`live`, when the
+/// client can capture audio and play the live model's voice).
+pub const CAPABILITIES: [&str; 5] = ["ax.query", "ax.elements", "draw", "voice.out", "live"];
+/// Lets the drawing layer into the frames the model sees (FullScreen capture
+/// only, with drawings visible).
+pub const CAP_DRAW_VISIBLE: &str = "draw.visible";
+/// Local screen OCR: when the accessibility table is empty and in full-screen
+/// sessions, the client reads text lines with the OS's own OCR engine and sends
+/// them as an element table (`source: "ocr"`, untrusted screen text). No
+/// image or text goes to any cloud OCR service.
+pub const CAP_OCR: &str = "ocr";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -256,6 +269,41 @@ pub struct InputNack {
 pub struct ConfirmReply {
     pub confirm_id: String,
     pub approved: bool,
+    /// Echoes the exact action key the approval was for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_key: Option<String>,
+}
+
+/// Type an answer into the focused field: one `type` line through the
+/// safety gate in the session's mode (whitespace collapsed, control and
+/// format characters removed, at most 2000 chars).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AnswerInsert {
+    pub text: String,
+}
+
+/// Push to talk released: the user let go of the talk keys, after the
+/// audio frames (media kind 2, PCM16 24 kHz mono) or with none at all.
+/// `pointer` is where the user pointed at that moment (whole global
+/// points), so a spoken instant command lands there; typed requests carry
+/// none.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InputAudioEnd {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<Point>,
+}
+
+/// Something happened to the model's drawings that it did not do: the user
+/// cleared or dismissed them, a drawing moved with its window, or the user
+/// paused or resumed drawing.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DrawEvent {
+    /// cleared, dismissed, moved, paused or resumed.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -270,8 +318,11 @@ pub struct ClientState {
     /// The target's name when it is frontmost, else null: never another app's name.
     pub frontmost_app: Option<String>,
     pub pointer: Point,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// The target app's current page URL (observation binding and per-domain safety policy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -301,6 +352,15 @@ pub struct AxElement {
     pub y: i64,
     pub w: i64,
     pub h: i64,
+    /// "dom" when the row was read from a web page's DOM (a loopback Chrome
+    /// DevTools endpoint or Chromium's accessibility tree through UI
+    /// Automation): its role, name and text are page content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// A semantic locator of a DOM element (`role=button[name="Send"]`,
+    /// `#id` or `[data-testid=...]`): untrusted page text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locator: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -321,6 +381,10 @@ pub struct AxResult {
     pub query_id: String,
     pub app: Option<String>,
     pub elements: Vec<AxElement>,
+    /// The target's top-level window rectangles in frame pixels (`[x, y, w, h]`):
+    /// the frame privacy guard keeps lit pixels inside them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<[i64; 4]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<[u32; 2]>,
 }
@@ -370,6 +434,39 @@ pub struct ElementRef {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CommandImage {
+    /// Base64 PNG.
+    pub png: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+}
+
+/// The observation state an action was proposed from (protocol Observation).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Observation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_seq: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct WireCommand {
     pub cmd_id: String,
     pub line: String,
@@ -383,6 +480,17 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// Element lines on the safety gate's fast path: act through accessibility
+    /// only, never by a click or keys at the element's centre.
+    #[serde(default)]
+    pub ax_only: Option<bool>,
+    /// `copy X Y W H`: the region of `frame_seq`, cut by the brain.
+    #[serde(default)]
+    pub image: Option<CommandImage>,
+    /// The observation this line was proposed from; refused as
+    /// `stale_observation` when a newer changed frame or table no longer matches it.
+    #[serde(default)]
+    pub observation: Option<Observation>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -399,6 +507,12 @@ pub struct ConfirmRequest {
     pub cmd_id: Option<String>,
     pub summary: String,
     pub countdown_s: f64,
+    /// Binds Now/Cancel to this exact action, arguments and observed state.
+    #[serde(default)]
+    pub action_key: Option<String>,
+    /// The observed state the action was proposed from.
+    #[serde(default)]
+    pub observation: Option<Observation>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -428,6 +542,128 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    /// The task's notes: the wire accepts one string or a list of them.
+    #[serde(
+        default,
+        deserialize_with = "notes_field::deserialize",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub notes: Option<Vec<String>>,
+    /// "user" (typed, spoken or re-activated in the app) or "model" (added
+    /// by the model, delegated by Live or started by an MCP client).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+}
+
+impl TaskUpdated {
+    /// The task id as text: the wire accepts an integer or a string, and the
+    /// brain numbers tasks per session.
+    pub fn id_string(&self) -> String {
+        match &self.task_id {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        }
+    }
+    /// True only for a task the user started in the app: the app's memory
+    /// keeps those, never a task the model added or an older brain's task.
+    pub fn started_by_user(&self) -> bool {
+        self.origin.as_deref() == Some("user")
+    }
+}
+
+mod notes_field {
+    use serde::{Deserialize, Deserializer};
+    use serde_json::Value;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+        Ok(match Option::<Value>::deserialize(d)? {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(vec![s]),
+            Some(Value::Array(items)) => Some(
+                items
+                    .into_iter()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect(),
+            ),
+            Some(_) => None,
+        })
+    }
+}
+
+/// The six clocks of one command, in ms. None when a clock was not measured.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ClockReport {
+    pub cmd_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inf: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fb: Option<f64>,
+}
+
+/// The user's local memory (recent tasks, stated preferences) as short
+/// planner context. Empty text clears it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct MemorySet {
+    pub text: String,
+}
+
+/// Activate, dismiss or finish a task by its id.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TaskAction {
+    pub task_id: Value,
+}
+
+/// Start an always-on live session (voice + screen). `provider` names a
+/// live backend (`gemini-live:gemini-4-live`, `openai-realtime:gpt-realtime-2.1`,
+/// or `fake:fixture` for offline benches). `speak` plays the live model's
+/// voice: spoken replies are opt-in, anything but true keeps it silent.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LiveStart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speak: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveState {
+    pub on: bool,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub audio_rate: Option<u32>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveTranscript {
+    /// "user" or "agent".
+    pub role: String,
+    pub text: String,
+    #[serde(default, rename = "final")]
+    pub is_final: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveActivity {
+    /// "user" or "agent".
+    pub who: String,
+    pub active: bool,
+    #[serde(default)]
+    pub interrupted: Option<bool>,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.
@@ -441,6 +677,10 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    ClockReport(ClockReport),
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
     Other(String),
 }
 
@@ -469,6 +709,10 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::CLOCK_REPORT => BrainEvent::ClockReport(data(&env)?),
+            ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
+            ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
+            ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })
@@ -490,6 +734,7 @@ pub fn encode(kind: &str, session: Option<&str>, ts: f64, id: u64, data: &impl S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn modes_use_wire_names() {
@@ -523,9 +768,44 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(BrainEvent::parse(r#"{"type":"nope","data":{}}"#).is_err());
-        assert_eq!(
-            BrainEvent::parse(r#"{"type":"clock.report","data":{"cmd_id":"c"}}"#).unwrap(),
-            BrainEvent::Other("clock.report".into())
-        );
+        // A clock report is decoded, not left as an unknown event; missing
+        // clocks are None, never an error.
+        match BrainEvent::parse(
+            r#"{"type":"clock.report","data":{"cmd_id":"c1","obs":12.5,"net":1.0,"inf":300.0,"line":20.0,"disp":3.0,"app":null,"fb":null}}"#,
+        )
+        .unwrap()
+        {
+            BrainEvent::ClockReport(c) => {
+                assert_eq!(c.cmd_id, "c1");
+                assert_eq!((c.obs, c.net, c.inf, c.line, c.disp), (Some(12.5), Some(1.0), Some(300.0), Some(20.0), Some(3.0)));
+                assert_eq!((c.app, c.fb), (None, None));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Notes may be one string or a list, and origin names who started
+        // the task; an older brain has neither.
+        match BrainEvent::parse(
+            r#"{"type":"task.updated","data":{"task_id":3,"state":"active","title":"Search","notes":"one","origin":"user"}}"#,
+        )
+        .unwrap()
+        {
+            BrainEvent::TaskUpdated(t) => {
+                assert_eq!(t.task_id, json!(3));
+                assert_eq!(t.notes, Some(vec!["one".to_string()]));
+                assert!(t.started_by_user());
+            }
+            other => panic!("{other:?}"),
+        }
+        match BrainEvent::parse(
+            r#"{"type":"task.updated","data":{"task_id":"1","state":"done","title":"Search","notes":["a","b"]}}"#,
+        )
+        .unwrap()
+        {
+            BrainEvent::TaskUpdated(t) => {
+                assert_eq!(t.notes, Some(vec!["a".to_string(), "b".to_string()]));
+                assert!(!t.started_by_user(), "an older brain's task has no origin");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

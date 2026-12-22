@@ -62,7 +62,9 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreAudio"),
+                .linkedFramework("CoreText"),
                 .linkedFramework("AudioToolbox"),
+                .linkedFramework("Vision"),
                 .linkedFramework("ServiceManagement"),
             ]
         ),

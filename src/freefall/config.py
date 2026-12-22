@@ -95,6 +95,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_timeout_s",
         "risk_fast_path",
         "confirmations",
+        # Action-level safety policy (per-app and per-domain allow/deny and
+        # rate limits): a cloned repo must not loosen it.
+        "safety_policy",
         "drive_allowed",
         "pointer",
         "dexter_url",
@@ -225,6 +228,11 @@ class Config:
     # that started this brain can turn it off per session (session.create
     # `confirmations: false`); other clients can only turn it on.
     confirmations: bool = True
+    # Path to the action-level safety policy JSON (per-app and per-domain
+    # allow/deny capabilities with rate limits). Empty: uses
+    # <data_dir>/safety-policy.json when it exists. A configured file that
+    # cannot be read or has unknown values fails closed.
+    safety_policy: str = ""
     # Providers and deciders an MCP caller (freefall_run_task) or the client's
     # live.start may choose besides `provider`, `decider` and `live_provider`
     # (safety/egress.py). Local ones are always allowed. An entry without a

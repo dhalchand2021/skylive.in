@@ -37,7 +37,9 @@ from ..providers import get_provider
 from ..redact import error_text, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
+from ..safety.audit import ActionAudit
 from ..safety.gate import TypedLine
+from ..safety.policy import ActionPolicy
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
@@ -168,9 +170,35 @@ def _point(value):
     return {"x": float(x), "y": float(y)}
 
 
+def _ocr_table(data) -> bool:
+    """An `ax.elements` payload whose rows are all local OCR screen text
+    (`source: "ocr"`), or an `unchanged` note for one."""
+    if data.get("unchanged") is True:
+        return True
+    els = data.get("elements")
+    return isinstance(els, list) and all(isinstance(e, dict) and e.get("source") == "ocr" for e in els)
+
+
 def log(line: str) -> None:
     """One line on stderr: the app keeps the brain's stderr as brain.log."""
     print(line, file=sys.stderr, flush=True)
+
+
+def load_policy(cfg) -> ActionPolicy:
+    """The session's action-level policy: the configured `safety_policy`
+    file, or `<data_dir>/safety-policy.json` when that file exists. An
+    explicit path that cannot be read is fail-closed (unknown policy)."""
+    from pathlib import Path
+
+    configured = getattr(cfg, "safety_policy", "") or ""
+    if isinstance(configured, str) and configured.strip():
+        return ActionPolicy.load(configured.strip())
+    data_dir = getattr(cfg, "data_dir", "") or ""
+    if isinstance(data_dir, str) and data_dir.strip():
+        p = Path(data_dir).expanduser() / "safety-policy.json"
+        if p.is_file():
+            return ActionPolicy.load(p)
+    return ActionPolicy.absent()
 
 
 def slow_local_hint(cfg, platform) -> str:
@@ -279,6 +307,12 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        # Action-level safety policy (per app/domain allow/deny, rate limits)
+        # and the redacted local audit/in-flight journal.
+        self.policy = load_policy(cfg)
+        self.audit = ActionAudit.for_data_dir(getattr(cfg, "data_dir", ""))
+        self.task_epoch = 0
+        self._confirm_waiting: set[str] = set()
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -422,6 +456,8 @@ class Session:
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
+        if kind == "confirm.request":
+            self._confirm_waiting.add(key)
         try:
             await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
@@ -430,6 +466,14 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            self._confirm_waiting.discard(key)
+
+    def invalidate_confirmations(self, reason="invalidated"):
+        """Resume/stop: every confirmation still waiting is no longer valid
+        (the old approval is one-shot and bound to the task and observation)."""
+        for key in list(self._confirm_waiting):
+            self.resolve(key, {"approved": False, "invalidated": reason})
+        self._confirm_waiting.clear()
 
     def resolve(self, key, value):
         future = self.pending.get(key)
@@ -842,7 +886,7 @@ class Session:
                         self.resolve(current, r)
             case "confirm.reply":
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
-                    self.resolve(d["confirm_id"], d["approved"] is True)
+                    self.resolve(d["confirm_id"], dict(d))
             case "computer.input.nack":
                 await self.stop()
                 if d.get("scope") == "escape":
@@ -873,8 +917,11 @@ class Session:
                 self.resolve(d["query_id"], d)
             case "ax.elements":
                 # Only from a client bound to one target app: its tables hold
-                # that app's elements and nothing else (PROTOCOL.md).
-                if not self.target_app or self.local:
+                # that app's elements and nothing else (PROTOCOL.md). A
+                # full-screen client with the `ocr` capability sends
+                # OCR-only tables: every row is screen text (`source: "ocr"`).
+                ocr_only = "ocr" in self.capabilities and _ocr_table(d)
+                if not ocr_only and (not self.target_app or self.local):
                     raise ValueError("element tables need a client with a target app")
                 self.elements.receive(d)
             case "task.activate" | "task.dismiss" | "task.finish":
@@ -1006,9 +1053,11 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=self.elements if (self.target_app or "ocr" in self.capabilities) and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
+            audit=self.audit,
+            session_id=self.id,
             frames_held=lambda: self.frames_held,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             config=BrainConfig(
@@ -1102,6 +1151,8 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        self.task_epoch += 1
+        self.invalidate_confirmations("a task resumed")
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1500,7 +1551,7 @@ class Session:
                         grounder = None
                 ax = self.ax_query if "ax.query" in self.capabilities else None
                 decider = get_decider(cfg.decider, cfg)
-                elements = self.elements if self.target_app and not self.local else None
+                elements = self.elements if (self.target_app or "ocr" in self.capabilities) and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak)
                 await agent.start()
@@ -1672,6 +1723,7 @@ class Session:
                 # Live `task stop` tool runs this and must finish it).
                 tools = self.live.cancel_tools()
             self.fresh_after = self.clock.now()
+            self.invalidate_confirmations("the task stopped")
             for job in (self.transcription, self.job):
                 if job and not job.done() and job != asyncio.current_task():
                     job.cancel()

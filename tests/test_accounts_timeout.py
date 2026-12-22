@@ -48,5 +48,10 @@ def test_run_status_kills_the_process_when_killpg_is_missing(monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: FakeProc())
     monkeypatch.delattr(accounts.os, "killpg", raising=False)
+
+    def no_taskkill(*a, **kw):
+        raise OSError("taskkill is missing")
+
+    monkeypatch.setattr(accounts.subprocess, "run", no_taskkill)
     assert accounts.run_status(["probe"], {}, ".") is None
     assert killed == [True]

@@ -52,7 +52,12 @@ def test_another_process_holds_it_until_it_dies():
             with acting.acting():
                 pass
     finally:
-        holder.kill()  # no clean exit: the OS lets go of the lock
+        if sys.platform == "win32":
+            # A venv's python.exe is a launcher: its child holds the lock, so
+            # kill the tree (on CI's plain interpreter it is the holder only).
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(holder.pid)], capture_output=True, check=False)
+        else:
+            holder.kill()  # no clean exit: the OS lets go of the lock
         holder.wait(10)
     with acting.acting():
         pass

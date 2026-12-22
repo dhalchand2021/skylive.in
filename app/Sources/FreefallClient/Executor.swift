@@ -887,6 +887,27 @@ public final class Executor {
 
     // MARK: element commands (press #N, type #N "...", focus #N)
 
+    /// `press #N` on an OCR row: the box is screen text, not an app control,
+    /// so a left click at the centre of its box (in the frame's pixels, then
+    /// the same path as a pixel click: dry-run plans it, Background goes to
+    /// the bound app's pid, Drive posts real input, Guide refuses). `focus #N`
+    /// and `type #N` are refused: OCR text is not a field. No cloud OCR
+    /// service is involved: the box came from this Mac's Vision engine.
+    public func executeOcrElement(_ cmd: Command, snapshot: ElementSnapshot, mapping: Mapping?) -> ExecOutcome {
+        guard case .pressElement = cmd else {
+            return ExecOutcome(ok: false, error: "bad_command: OCR text is not a field; use press #N to click its box",
+                               via: "none")
+        }
+        guard snapshot.frame.count == 4, let m = mapping else {
+            return ExecOutcome(ok: false, error: "no_frame_mapping", via: "none")
+        }
+        let gx = snapshot.frame[0] + snapshot.frame[2] / 2, gy = snapshot.frame[1] + snapshot.frame[3] / 2
+        guard let p = m.toShot(gx, gy) else {
+            return ExecOutcome(ok: false, error: "no_frame_mapping", via: "none")
+        }
+        return execute(.click(x: p.x, y: p.y, button: .left, count: 1), mapping: m)
+    }
+
     /// Act on an element of an `ax.elements` table. Refuses an element that
     /// is not in the target app (`off_target_element`) and one whose role,
     /// name or frame changed since the table was sent (`stale_target`).

@@ -150,6 +150,133 @@ fn client_payloads_fit_the_spec() {
         &ConfirmReply {
             confirm_id: "c".into(),
             approved: false,
+            action_key: None,
+        },
+    );
+    keys_fit(
+        &s,
+        "AnswerInsert",
+        &AnswerInsert {
+            text: "The meeting is at 3 pm.".into(),
+        },
+    );
+    keys_fit(
+        &s,
+        "InputAudioEnd",
+        &InputAudioEnd {
+            pointer: Some(Point { x: 600.0, y: 400.0 }),
+        },
+    );
+    keys_fit(&s, "InputAudioEnd", &InputAudioEnd { pointer: None });
+    keys_fit(
+        &s,
+        "TaskUpdated",
+        &TaskUpdated {
+            task_id: json!(1),
+            state: "active".into(),
+            title: "show me a dry run".into(),
+            notes: Some(vec!["one".into()]),
+            origin: Some("user".into()),
+        },
+    );
+    keys_fit(
+        &s,
+        "TaskUpdated",
+        &TaskUpdated {
+            task_id: json!("1"),
+            state: "done".into(),
+            title: "show me a dry run".into(),
+            notes: None,
+            origin: None,
+        },
+    );
+    keys_fit(
+        &s,
+        "ClockReport",
+        &ClockReport {
+            cmd_id: "c1".into(),
+            obs: Some(12.5),
+            net: Some(1.0),
+            inf: Some(300.0),
+            line: Some(20.0),
+            disp: Some(3.0),
+            app: None,
+            fb: None,
+        },
+    );
+    keys_fit(
+        &s,
+        "MemorySet",
+        &MemorySet {
+            text: "Stated preferences: I use Arc".into(),
+        },
+    );
+    keys_fit(&s, "TaskAction", &TaskAction { task_id: json!(1) });
+    keys_fit(
+        &s,
+        "LiveStart",
+        &LiveStart {
+            provider: Some("fake:fixture".into()),
+            speak: Some(false),
+        },
+    );
+    keys_fit(&s, "LiveStart", &LiveStart::default());
+    keys_fit(
+        &s,
+        "LiveState",
+        &LiveState {
+            on: true,
+            provider: Some("gemini-live:gemini-4-live".into()),
+            fps: Some(1.0),
+            audio_rate: Some(24000),
+            error: None,
+        },
+    );
+    keys_fit(
+        &s,
+        "LiveState",
+        &LiveState {
+            on: false,
+            provider: Some("gemini-live:gemini-4-live".into()),
+            fps: None,
+            audio_rate: None,
+            error: Some("no Gemini API key".into()),
+        },
+    );
+    keys_fit(
+        &s,
+        "LiveTranscript",
+        &LiveTranscript {
+            role: "user".into(),
+            text: "search for Jev".into(),
+            is_final: Some(true),
+        },
+    );
+    keys_fit(
+        &s,
+        "LiveActivity",
+        &LiveActivity {
+            who: "agent".into(),
+            active: false,
+            interrupted: Some(true),
+        },
+    );
+    keys_fit(
+        &s,
+        "DrawEvent",
+        &DrawEvent {
+            kind: "cleared".into(),
+            ids: Some(vec!["save".into()]),
+            by: Some("user".into()),
+        },
+    );
+    keys_fit(
+        &s,
+        "DrawEvent",
+        &DrawEvent {
+            kind: "cleared".into(),
+            ids: None,
+            by: None,
         },
     );
     keys_fit(
@@ -160,6 +287,7 @@ fn client_payloads_fit_the_spec() {
             frontmost_app: None,
             pointer: Point { x: 1.0, y: 2.0 },
             drive_consent: Some(false),
+            url: None,
         },
     );
     let me = TargetBinding { pid: 1, start_time: 2 };
@@ -196,8 +324,20 @@ fn client_payloads_fit_the_spec() {
         &AxResult {
             query_id: "q".into(),
             app: None,
-            elements: els,
+            elements: els.clone(),
+            windows: Some(vec![[0, 0, 10, 10]]),
             frame: Some([10, 10]),
+        },
+    );
+    keys_fit(
+        &s,
+        "AXResult",
+        &AxResult {
+            query_id: "q".into(),
+            app: Some("FixtureApp".into()),
+            elements: els,
+            windows: None,
+            frame: None,
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));

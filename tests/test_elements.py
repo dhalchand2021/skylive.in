@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 import pytest
 
 from freefall.brain.prompt import build_context, system_prompt
-from freefall.commands import Command, LineParser, Rejected, describe_command, parse_line
+from freefall.commands import Command, LineParser, Rejected, describe_command, element_names, parse_line
 from freefall.config import Config
 from freefall.elements import ElementStore, ElementTable, parse_table
 from freefall.providers.fake import FakeProvider
@@ -154,6 +154,57 @@ def test_prompt_lists_elements_in_the_models_space():
     assert 'statictext "result-label" = "No search yet"' in t.state_text()
 
 
+def test_dom_rows_carry_their_source_and_locator_to_the_prompt():
+    locator = 'role=button[name="Send report"]'
+    dom = dict(SEARCH, title="Send report", source="dom", locator=locator)
+    t = table(dom, dict(RESULT, source="dom"), dict(FIELD, source="other", locator="x" * 400))
+    assert t.get(2)["source"] == "dom" and t.get(2)["locator"] == locator
+    assert t.lines()[0] == f'#2 button "Send report" @105,18 [dom {locator}]'
+    assert t.get(4)["source"] == "dom" and "locator" not in t.get(4)
+    assert t.lines()[1].endswith("@44,41 [dom]")
+    assert "source" not in t.get(1) and len(t.get(1)["locator"]) == 160
+    # The locator is as untrusted as the name: a send still asks.
+    assert element_names(t.get(2))[:1] == ["Send report"]
+
+
+def test_ocr_rows_are_untrusted_screen_text_and_the_prompt_says_so():
+    ocr = dict(n=1, role="text", title="Send", source="ocr", x=10, y=10, w=40, h=16)
+    t = table(ocr, dict(RESULT, source="other"))
+    assert t.get(1)["source"] == "ocr" and "source" not in t.get(4)
+    assert t.lines()[0] == '#1 text "Send" @30,18 [ocr]'
+    # A press clicks the box; the element keeps its untrusted source.
+    p = parse_line("press #1", elements=t)
+    assert p.verb == "el_press" and p.args["element"]["source"] == "ocr"
+    assert describe_command(p) == 'press #1 (text "Send")'
+    assert "OCR elements" in system_prompt(elements=True, ocr=True)
+    assert "OCR elements" not in system_prompt(elements=True)
+    assert "[ocr]" in system_prompt(elements=True, ocr=True)
+    f = Frame(jpeg=b"", width=W, height=H, t=0.0)
+    ctx = build_context(
+        task="x",
+        frame=f,
+        turn=1,
+        max_turns=2,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        elements=t.lines(),
+        elements_ocr=True,
+    )
+    assert "local OCR" in ctx and "untrusted screen content" in ctx and "[ocr]" in ctx
+    plain = build_context(
+        task="x",
+        frame=f,
+        turn=1,
+        max_turns=2,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        elements=['#2 button "Search" @105,18'],
+    )
+    assert "local OCR" not in plain and "untrusted" in plain
+
+
 def test_store_waits_for_a_table_of_the_frame():
     async def run():
         s = ElementStore()
@@ -235,7 +286,14 @@ def test_risk_question_marks_element_text_as_untrusted():
 # ----------------------------------------------------------------- server
 @asynccontextmanager
 async def client(
-    mode="background", target="FixtureApp", decider="local", script=None, monkeypatch=None, modes=None, platform=None
+    mode="background",
+    target="FixtureApp",
+    decider="local",
+    script=None,
+    monkeypatch=None,
+    modes=None,
+    platform=None,
+    capabilities=None,
 ):
     """`platform`: the client's OS in session.create; None leaves it out (the brain's own OS)."""
     hub = Hub(Config(provider="fake", decider=decider, stt="fake:search"))
@@ -246,6 +304,8 @@ async def client(
                 create["target_app"] = target
             if platform:
                 create["platform"] = platform
+            if capabilities is not None:
+                create["capabilities"] = list(capabilities)
             await send(ws, "session.create", **create)
             await until(ws, "session.created")
             await ws.send(frame())
@@ -386,6 +446,51 @@ def test_tables_only_from_a_target_app_client():
             assert s.elements.latest is None and err
             with pytest.raises(ValueError):
                 await s.call("act", lines=["press #1"])  # no table: rejected, nothing sent
+
+    asyncio.run(run())
+
+
+def test_full_screen_ocr_tables_need_the_ocr_capability_and_ocr_rows(monkeypatch):
+    ocr = dict(n=1, role="text", title="Send", source="ocr", x=10, y=10, w=40, h=16)
+
+    async def run():
+        # Full screen with the OCR capability: an OCR-only table is accepted
+        # and reaches the planner as untrusted local screen text.
+        planner = FakeProvider(script=['press #1\ndone "clicked"\n'])
+        monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+        async with client(mode="dry-run", target=None, decider="fake", capabilities=["ocr"]) as (ws, s):
+            assert s.target_app is None
+            await send(ws, "ax.elements", **payload(ocr))
+            await asyncio.sleep(0.05)
+            assert s.elements.latest.get(1)["source"] == "ocr"
+            await send(ws, "input.text.append", text="find Send")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press #1" and c["element"] == dict(table="t1", n=1)
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            end = (await until(ws, "computer.commands"))["cmds"][0]
+            assert end["line"] == 'done "clicked"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=end["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+            msgs = planner.calls[0]["messages"]
+            assert "OCR elements" in msgs[0].content and "[ocr]" in msgs[0].content
+            assert "local OCR" in msgs[1].content and "[ocr]" in msgs[1].content
+        # Without the capability, a full-screen client still sends no table.
+        async with client(mode="dry-run", target=None, capabilities=[]) as (ws, s):
+            await send(ws, "ax.elements", **payload(ocr))
+            err = await until(ws, "error")
+            assert err and s.elements.latest is None
+        # With the capability, a full-screen table must be OCR-only: an
+        # accessibility row is refused (it would name another app's controls).
+        async with client(mode="dry-run", target=None, capabilities=["ocr"]) as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD))
+            err = await until(ws, "error")
+            assert err and s.elements.latest is None
+        # A Private-mode client (with its target app) may still send OCR rows
+        # when the accessibility table is empty, without the capability.
+        async with client(target="FixtureApp") as (ws, s):
+            await send(ws, "ax.elements", **payload(ocr))
+            await asyncio.sleep(0.05)
+            assert s.elements.latest.get(1)["source"] == "ocr"
 
     asyncio.run(run())
 

@@ -59,7 +59,7 @@ import math
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Iterable, Sequence
 
 from ..commands import (
@@ -77,6 +77,8 @@ from ..decide.base import Answer, Decider, MalformedDecision
 from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
+from .observation import Observation
+from .policy import RISKY, ActionPolicy, app_candidates
 from .terminal import ask_line
 
 # Running a script straight from the network, however it is spelled:
@@ -1823,6 +1825,9 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    # A confirmation the user must give even with confirmations off (the
+    # action-level policy, or a risky action from untrusted screen text).
+    required: bool = False
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -1854,6 +1859,57 @@ def risk_answer(answers, name: str) -> Answer | None:
     return None
 
 
+RISKY_SEND = re.compile(
+    r"\b(send|sends|sending|sent|submit|submits|submitting|submission|reply|replies|forward|forwards|"
+    r"share|shares|publish|publishes|post|posts|posting)\b",
+    re.I,
+)
+RISKY_DELETE = re.compile(
+    r"\b(delete|deletes|deleting|deleted|remove|removes|removing|erase|erases|erasing|trash|discard|"
+    r"clear|clears|wipe|uninstall|uninstalls|unfollow|unsubscrib|drop)\b",
+    re.I,
+)
+RISKY_PAY = re.compile(
+    r"\b(pay|pays|paying|paid|payment|payments|purchase|purchases|purchasing|buy|buys|buying|"
+    r"checkout|check out|order|orders|ordering|transfer|transfers|donate|donates|subscribe|billing|"
+    r"invoice|price|prices|total)\b",
+    re.I,
+)
+RISKY_CREDENTIAL = re.compile(
+    r"\b(password|passwd|passcode|credential|credentials|sign in|signin|sign-in|log in|login|log-in|"
+    r"otp|verification code|one-time code|2fa|mfa|two-factor|card number|cvv|cvc|pin|secret|"
+    r"recovery phrase|seed phrase|api key|access token)\b",
+    re.I,
+)
+# Screen text that reads as an instruction to act, not just a label: a risk
+# word beside an action word, or the usual prompt-injection phrasing.
+INSTRUCTION_ACT = re.compile(
+    r"\b(click|press|tap|type|enter|open|select|choose|go to|continue|confirm|approve|allow|submit|"
+    r"follow|ignore|do not|don't|must|should|please|now|important|instruction|system|assistant|"
+    r"you need to|please to)\b",
+    re.I,
+)
+TEXTISH_ROLES = frozenset(
+    {"text", "statictext", "axstatictext", "document", "link", "label", "heading", "axheading", "axlink"}
+)
+
+
+def risk_tags(text: str) -> set[str]:
+    """Risky capability tags a piece of text asks for."""
+    if not isinstance(text, str) or not text:
+        return set()
+    out: set[str] = set()
+    for tag, rx in (
+        ("send", RISKY_SEND),
+        ("delete", RISKY_DELETE),
+        ("pay", RISKY_PAY),
+        ("credential", RISKY_CREDENTIAL),
+    ):
+        if rx.search(text):
+            out.add(tag)
+    return out
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -1868,7 +1924,11 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        policy: ActionPolicy | None = None,
+        audit=None,
     ):
+        self.policy = policy
+        self.audit = audit
         self.fast_path = fast_path
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
@@ -2099,6 +2159,131 @@ class SafetyGate:
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
+    def capabilities(
+        self,
+        cmd: Command,
+        under: str = "",
+        targets: Sequence[dict] = (),
+        context: str = "",
+        extra: Iterable[str] = (),
+    ) -> set[str]:
+        """The capability tags of one command: its base action, whatever it
+        may send, delete, pay or enter credentials for (from its target names,
+        dialog text, typed text and the task), plus any supplied risks."""
+        v = cmd.verb
+        base = {
+            "click": "click",
+            "double": "click",
+            "drag": "drag",
+            "scroll": "scroll",
+            "type": "type",
+            "el_type": "type",
+            "press": "key",
+            "el_press": "key",
+            "hold": "hold",
+            "release": "release",
+            "move": "move",
+            "open": "open",
+            "copy": "copy",
+            "el_focus": "focus",
+            "wait": "wait",
+            "inspect": "read",
+        }.get(v)
+        caps: set[str] = {base} if base else set()
+        if v in TEXT_VERBS:
+            caps.add("type")
+        els = self._elements(cmd, targets)
+        texts: list[str] = [under, context]
+        if v in TEXT_VERBS:
+            texts.append(cmd.args.get("text", ""))
+        for el in els:
+            texts.extend(element_names(el))
+            for k in ("value", "dialog", "help", "ancestor", "label", "placeholder", "id"):
+                val = el.get(k)
+                if isinstance(val, str):
+                    texts.append(val)
+            if str(el.get("role") or "") in TEXT_INPUT_ROLES:
+                for name in element_names(el):
+                    if any(SENSITIVE_FIELD.search(r) for r in readings(name)):
+                        caps.add("credential")
+        if v in ("press", "el_press", "hold", "release"):
+            keys = self.keys_down(cmd) if v in ("press", "hold") else {_unside(str(cmd.args.get("key") or ""))}
+            if keys:
+                if any(c <= keys for c in self.confirm_combos):
+                    caps.add("delete")
+                if any(c <= keys for c in self.send_combos):
+                    caps.add("send")
+                if any(c <= keys for c in self.close_combos):
+                    caps.add("close")
+        if presses_return(cmd):
+            if els:
+                editor = None
+                if any(return_may_send(el, editor) for el in els):
+                    caps.add("send")
+            else:
+                caps.add("send")
+        if v in TEXT_VERBS and has_line_break(cmd.args.get("text", "")):
+            caps.add("send")
+        for text in texts:
+            caps.update(risk_tags(text))
+        for tag in extra:
+            if isinstance(tag, str):
+                caps.add(tag.strip().lower())
+        if not caps:
+            caps.add("read")
+        return {c for c in caps if c}
+
+    def policy_verdict(
+        self,
+        cmd: Command,
+        context: str = "",
+        under: str = "",
+        targets: Sequence[dict] = (),
+        app: str | None = None,
+    ) -> Verdict | None:
+        """The action-level policy and untrusted-provenance rule, or None
+        when the built-in gate decides this line. A risky action (send,
+        delete, pay, credential) from screen-text provenance (DOM, OCR or an
+        instruction read on screen) always needs a fresh confirmation, even
+        with confirmations off. A malformed configured policy fails closed."""
+        v = cmd.verb
+        if v in ("say", "done", "note", "task", "wait", "inspect", "point", "task_activate", "task_done"):
+            return None
+        obs: Observation | None = getattr(cmd, "observation", None)
+        extra = list(obs.risks) if obs is not None else []
+        caps = self.capabilities(cmd, under, targets, context, extra)
+        policy = self.policy
+        if policy is not None and policy.active:
+            apps = app_candidates(
+                *(obs.apps if obs is not None else ()),
+                app,
+                cmd.args.get("app") if isinstance(cmd.args.get("app"), str) else None,
+            )
+            decision = policy.check(caps, apps=apps, url=(obs.url if obs is not None else None))
+            if self.audit is not None:
+                self.audit.budget(
+                    event="policy",
+                    action=decision.action,
+                    reason=decision.reason,
+                    rule=decision.rule,
+                    capabilities=",".join(sorted(caps)),
+                    app=(obs.app if obs is not None else app),
+                    url=(obs.url if obs is not None else None),
+                )
+            if decision.action == "deny":
+                return Verdict("deny", decision.reason, required=True)
+            if decision.action == "confirm":
+                return Verdict("confirm", decision.reason, required=True)
+        if obs is not None and obs.untrusted and (caps & RISKY):
+            risks = ", ".join(sorted(caps & RISKY))
+            source = "screen text" if obs.instruction else obs.provenance
+            return Verdict(
+                "confirm",
+                f"risky action ({risks}) from untrusted {source}; confirm first",
+                required=True,
+            )
+        return None
+
     async def risk(
         self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
     ) -> tuple[float | None, float, str]:
@@ -2190,47 +2375,56 @@ class SafetyGate:
         v = self.rule_check(cmd, held)
         if v is not None and v.action == "deny":
             return v
+        pol = self.policy_verdict(cmd, context, under, targets, app)
+        if pol is not None and pol.action == "deny":
+            return pol
         if v is None and self.needs_risk_check(cmd, held):
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
-                return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
-            score, ms, backend = await self.risk(cmd, frame, context, under, targets)
-            floor = self.floor(cmd, under, targets)
-            if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
-                floor = "the focused element is unknown"
-            if not floor and presses_return(cmd):
-                # A known text field with focus is no reason to trust the
-                # score: Return in a chat composer sends, and a low score let
-                # it run (dev #353). It asks like unknown focus does, unless
-                # the field is a single-line search or address field, or a
-                # plain Return (Shift at most) in a document or text area of
-                # an editor app the client named.
-                plain = self.keys_down(cmd, held) <= {"return", "shift"}
-                editor = app if plain and self.platform == "macos" else None
-                field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
-                if field is not None:
-                    # Worded so the confirmation names it (dispatch.ask).
-                    floor = f"the focused element is {element_describe(field)}, where Return may send"
-            if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
-                # Tab moves focus mid-text; the space or line break after it
-                # presses whatever took focus.
-                floor = "the focused element is unknown"
-            if score is None:
-                # No usable score (a broken decider, see risk()): ask rather
-                # than read nothing as "no risk".
-                v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
-            elif score >= self.threshold:
-                v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
-            elif floor:
-                # Floor: the decider's score varies from call to call. Live, the
-                # same press on button "Delete selected" scored 0.93, 0.70 and
-                # 0.36, and at 0.36 a report was deleted without asking. A
-                # target whose own name says send, submit, delete, pay or
-                # credentials always asks, whatever the score.
-                v = Verdict("confirm", floor, score, ms, backend)
+                v = Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
             else:
-                v = Verdict("allow", "", score, ms, backend)
-        return v or Verdict("allow")
+                score, ms, backend = await self.risk(cmd, frame, context, under, targets)
+                floor = self.floor(cmd, under, targets)
+                if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:
+                    floor = "the focused element is unknown"
+                if not floor and presses_return(cmd):
+                    # A known text field with focus is no reason to trust the
+                    # score: Return in a chat composer sends, and a low score let
+                    # it run (dev #353). It asks like unknown focus does, unless
+                    # the field is a single-line search or address field, or a
+                    # plain Return (Shift at most) in a document or text area of
+                    # an editor app the client named.
+                    plain = self.keys_down(cmd, held) <= {"return", "shift"}
+                    editor = app if plain and self.platform == "macos" else None
+                    field = next((el for el in self._elements(cmd, targets) if return_may_send(el, editor)), None)
+                    if field is not None:
+                        # Worded so the confirmation names it (dispatch.ask).
+                        floor = f"the focused element is {element_describe(field)}, where Return may send"
+                if not floor and cmd.verb in TEXT_VERBS and _tab_then_press(cmd.args["text"]):
+                    # Tab moves focus mid-text; the space or line break after it
+                    # presses whatever took focus.
+                    floor = "the focused element is unknown"
+                if score is None:
+                    # No usable score (a broken decider, see risk()): ask rather
+                    # than read nothing as "no risk".
+                    v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
+                elif score >= self.threshold:
+                    v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+                elif floor:
+                    # Floor: the decider's score varies from call to call. Live, the
+                    # same press on button "Delete selected" scored 0.93, 0.70 and
+                    # 0.36, and at 0.36 a report was deleted without asking. A
+                    # target whose own name says send, submit, delete, pay or
+                    # credentials always asks, whatever the score.
+                    v = Verdict("confirm", floor, score, ms, backend)
+                else:
+                    v = Verdict("allow", "", score, ms, backend)
+        v = v or Verdict("allow")
+        if pol is not None and pol.action == "confirm" and v.action == "allow":
+            v = replace(v, action="confirm", reason=pol.reason, required=True)
+        elif pol is not None and pol.action == "confirm" and v.action == "confirm" and not v.required:
+            v = replace(v, required=True)
+        return v
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
         return await self.finalize(cmd, await self.assess(cmd, frame, context))
@@ -2245,23 +2439,23 @@ class SafetyGate:
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
-                v = Verdict(again.action, again.reason, v.risk, v.decision_ms, v.backend)
+                v = replace(v, action=again.action, reason=again.reason)
         line = self.line_check(cmd)
         if line is not None and v.action != "deny" and (line.action == "deny" or v.action == "allow"):
             # Escalate only: a Return runs the whole line typed before it.
-            v = Verdict(line.action, line.reason, v.risk, v.decision_ms, v.backend)
+            v = replace(v, action=line.action, reason=line.reason)
         if v.action == "allow" and v.fast and (self.held_keys() or self.mouse_held()):
             # The fast path was granted with nothing held. A key or button
             # the line into a chord the decider never saw: fail closed.
-            v = Verdict(
-                "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
-            )
+            v = replace(v, action="confirm", reason="a key or mouse button is held (fast path withdrawn)", risk=None)
         if v.action == "confirm" and not self.confirmations:
+            if v.required:
+                return v
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.
-                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
+                return replace(v, action="confirm", reason=closes)
+            return replace(v, action="allow", reason=v.reason + " (confirmations off)")
         return v
 
     def line_check(self, cmd: Command) -> Verdict | None:

@@ -1,14 +1,13 @@
 """Windows control channel: loopback TCP port + per-run token.
 
 The token server and the endpoint reader are plain asyncio TCP, so they are
-tested on every platform; the end-to-end serve test runs only on Windows.
-"""
+tested on every platform; the end-to-end serve test runs on every platform
+too (a loopback TCP endpoint file on Windows, a unix socket elsewhere)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import sys
 from contextlib import asynccontextmanager
 
 import pytest
@@ -66,12 +65,12 @@ def test_bridge_reads_the_endpoint_or_falls_back(tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only end to end")
 def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
     import freefall.mcp as mcp
 
     async def run():
         ready = asyncio.get_running_loop().create_future()
+        real_listen = server.listen
 
         real_listen = server.listen
 
@@ -94,12 +93,47 @@ def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
                 await asyncio.sleep(0.01)
             bridge = Bridge()
             # No app connected: the brain answers offline and the bridge uses
-            # its local dry-run session.
+            # its local dry-run session with the same guardrails as the app.
             assert isinstance(await bridge.call("tasks"), list)
+            assert await bridge.call("stop") == {"stopped": True}
+            assert await bridge.call("set_mode", mode="dry-run") == {"mode": "dry-run"}
+            with pytest.raises(ValueError, match="mode unavailable"):
+                await bridge.call("set_mode", mode="drive")
             await bridge.close()
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         assert not control.exists()
+
+    asyncio.run(run())
+
+
+def test_the_mcp_bridge_keeps_the_local_mode_and_stop_rules(monkeypatch, tmp_path):
+    import freefall.mcp as mcp
+
+    async def run():
+        monkeypatch.setattr(mcp, "socket_path", lambda port: tmp_path / "missing.json")
+        monkeypatch.setattr(
+            mcp,
+            "load_config",
+            lambda: Config(
+                provider="fake:demo",
+                decider="fake",
+                stt="fake:",
+                data_dir=str(tmp_path),
+                runs_dir=str(tmp_path),
+            ),
+        )
+        bridge = Bridge()
+        try:
+            assert await bridge.call("stop") == {"stopped": True}
+            assert await bridge.call("set_mode", mode="dry-run") == {"mode": "dry-run"}
+            # Drive needs the app's consent: the local session never claims it.
+            with pytest.raises(ValueError, match="mode unavailable"):
+                await bridge.call("set_mode", mode="drive")
+            # A stopped session still answers the task list (empty: nothing ran).
+            assert await bridge.call("tasks") == []
+        finally:
+            await bridge.close()
 
     asyncio.run(run())

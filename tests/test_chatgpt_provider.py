@@ -118,8 +118,12 @@ def unexpected_status(_):
     pytest.fail("doctor must not probe Codex login status")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows checks file owners and ACLs (tests/test_windows_codex_trust.py)",
+)
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """A platform with no way to establish trust never discovers or runs a CLI."""
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

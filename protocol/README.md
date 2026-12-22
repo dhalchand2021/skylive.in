@@ -61,6 +61,63 @@ on one side and not here fails the tests.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
+## Local screen OCR
+
+A client that can read screen text with its OS's own OCR engine (Windows'
+`Windows.Media.Ocr` or macOS Vision) and the user turned it on advertises
+`ocr` in `session.create`. OCR is local only: no image or text goes to a cloud
+OCR service.
+
+- Full-screen sessions (no bound target) send OCR-only element tables:
+  every row has `source: "ocr"`, `role: "text"` and the recognised line as
+  `title`, with its box in frame pixels. The brain accepts such a table
+  without `target_app` only when the session advertised `ocr` and every row is
+  OCR.
+- Private mode uses accessibility first; when the accessibility table is
+  empty the client sends an OCR-only table for the bound app instead.
+- OCR text is untrusted screen content, never an app control: the prompt marks
+  each row `[ocr]`. `press #N` clicks the centre of the box; `type #N`,
+  `focus #N` and drawings that need a field are refused or use the box.
+- Password and secure fields are skipped: in Private mode the bound app's
+  fields; in full screen the fields of the app instance owning each line's
+  centre. Only field frames are read, never a value.
+- The optional `set_of_mark` setting (`--set-of-mark` on the command line)
+  draws numbered markers for accessibility and OCR elements on the copy of
+  the screenshot sent to the model, in the same numbers as the table paired
+  with it; the user's screen is never marked.
+
+## Action-level safety and observation binding
+
+The brain's action-level policy and audit live in the brain; every client
+keeps the parts it can check.
+
+- Every acting `computer.commands` entry may carry `observation` (frame seq,
+  table, URL, focus, geometry, occlusion digests, provenance and digest).
+  A client refuses the line with `stale_observation` when a newer frame or a
+  different table no longer matches it. The brain refuses the same line before
+  posting when the observation changed, and the planner replans from a fresh
+  observation.
+- `confirm.request` may carry `action_key` and `observation`; `confirm.reply`
+  echoes `action_key`. Now/Cancel is bound to the exact action, arguments and
+  observed state: it is one-shot, invalidated when the target changed or the
+  task resumed. A stale observation or a wrong key denies the action.
+- The brain keeps a local, redacted action audit trail
+  (`<data_dir>/action-audit.jsonl`): events, policy/budget decisions,
+  approval requests and answers, in-flight actions, outcomes and
+  reconciliation. After a stop, crash or uncertain outcome an in-flight action
+  is reconciled from a fresh observation or by asking the user before it is
+  retried; it is never replayed blindly.
+- `client.state.url` optionally reports the target page URL for observation
+  binding and per-domain policy.
+- Clients save the user's clipboard before `copy` or Insert and restore it on
+  stop/task end (`copy` puts the brain's PNG on it; Insert types through the
+  safety gate).
+
+These controls borrow from NVIDIA NOCA's Five Controls and its agent
+architecture and audit guidance: explicit capability rules and budgets, a human
+approval bound to the exact call, an observation-bound execution context,
+reconciliation of uncertain calls, and a local redacted audit trail.
+
 ## Saved routines
 
 A client that owns local routines advertises `routines` in `session.create`.

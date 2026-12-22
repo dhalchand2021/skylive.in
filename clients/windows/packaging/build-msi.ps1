@@ -1,9 +1,13 @@
 <#
 .SYNOPSIS
-  Build the Freefall MSI for Windows x64: the client and the bundled brain.
+  Build the Freefall MSI for Windows x64: the CLI, tray app and bundled brain.
 
 .DESCRIPTION
-  1. cargo build --locked --release of freefall-windows.
+  1. cargo build --locked --release of freefall-windows and freefall-tray, then
+     the tray dialogs' React UI (clients\windows\ui): npm ci and vite build,
+     staged into bin\ui. The tray app shows it in WebView2 (the Evergreen
+     runtime, present on Windows 11 and installed on Windows 10). The tray's
+     Inter typeface (SIL OFL) goes next to the exe in bin\fonts.
   2. The python.org Windows embeddable Python (pinned version and SHA-256
      below). Its python.exe, DLLs and .pyd files are signed by the Python
      Software Foundation, so Windows Smart App Control (signed or reputable
@@ -12,15 +16,18 @@
      The build fails unless each one is validly signed by its exact expected
      signer (the PSF, or Microsoft for the two Visual C++ runtime DLLs).
   3. The brain's dependencies from the hash lock scripts\brain-lock-windows.txt
-     (--require-hashes --no-deps, wheels only, PyPI only, no pip config), then
-     the brain built offline from this checkout, by a host Python of the same
-     minor version (the embeddable one has no pip).
-  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi.
+     (--require-hashes --no-deps, wheels only, PyPI only, no pip config),
+     with the on-device speech extra (local-stt) it ships in the MSI too.
+     Then the brain built offline from this checkout, by a host Python of the
+     same minor version (the embeddable one has no pip).
+  4. WiX Toolset 5 (pinned) builds out\Freefall-<version>-x64.msi, with the
+     Start menu shortcut that launches the tray app.
 
   It builds a file. It does not sign, upload or publish anything. It prints
   the shipped executables, DLLs and .pyd files that are not signed (the
   client and some dependency wheels); Smart App Control judges those by
-  reputation.
+  reputation. packaging\check-msi-tray.ps1 installs and proves it on a clean
+  desktop.
 
 .EXAMPLE
   pwsh clients/windows/packaging/build-msi.ps1 -HostPython python
@@ -48,7 +55,7 @@ $Stage = Join-Path $Out "stage"
 if (Test-Path -LiteralPath $Stage) { Remove-Item -LiteralPath $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage "bin"), (Join-Path $Stage "brain") | Out-Null
 
-Write-Host "1/4 client (release)"
+Write-Host "1/4 client, tray app and tray UI (release)"
 # No build-machine paths in the binary: panic locations name the checkout
 # and the cargo registry (which holds the user name); map both to neutral names.
 # The C runtime is linked in (crt-static): a clean Windows has no Visual C++
@@ -59,7 +66,7 @@ $CargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".c
 $PreviousRustFlags = $env:RUSTFLAGS
 try {
   $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$Root=freefall --remap-path-prefix=$CargoHome=cargo"
-  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows
+  cargo build --locked --release --manifest-path (Join-Path $Root "clients\Cargo.toml") -p freefall-windows --bin freefall-windows --bin freefall-tray
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally {
   $env:RUSTFLAGS = $PreviousRustFlags
@@ -67,6 +74,38 @@ try {
 Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-windows.exe") -Destination (Join-Path $Stage "bin")
 & $HostPython -I (Join-Path $Root "scripts\ci\check_msi.py") imports (Join-Path $Stage "bin\freefall-windows.exe")
 if ($LASTEXITCODE -ne 0) { throw "the client needs a Visual C++ runtime DLL (see above)" }
+Copy-Item -LiteralPath (Join-Path $Root "clients\target\release\freefall-tray.exe") -Destination (Join-Path $Stage "bin")
+# The tray's Inter typeface (SIL OFL): bin\fonts\Inter-*.otf next to the exe.
+# -LiteralPath and a filter: a checkout whose path holds [ ] would otherwise
+# be read as a wildcard and nothing would be copied.
+$Fonts = Join-Path $Stage "bin\fonts"
+New-Item -ItemType Directory -Force -Path $Fonts | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $Here "fonts") -Filter "Inter-*.otf" |
+  Copy-Item -Destination $Fonts
+Copy-Item -LiteralPath (Join-Path $Here "fonts\OFL.txt") -Destination $Fonts
+
+$Ui = Join-Path $Root "clients\windows\ui"
+if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
+  throw "Node.js (npm.cmd) is needed to build the tray UI"
+}
+Push-Location -LiteralPath $Ui
+try {
+  npm.cmd ci --no-audit --no-fund
+  if ($LASTEXITCODE -ne 0) { throw "npm ci of the tray UI failed" }
+  npm.cmd run typecheck
+  if ($LASTEXITCODE -ne 0) { throw "the tray UI type check failed" }
+  npm.cmd run build
+  if ($LASTEXITCODE -ne 0) { throw "the tray UI build failed" }
+} finally {
+  Pop-Location
+}
+$UiStage = Join-Path $Stage "bin\ui"
+New-Item -ItemType Directory -Force -Path $UiStage | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $Ui "dist") |
+  Copy-Item -Destination $UiStage -Recurse -Force
+if (-not (Test-Path -LiteralPath (Join-Path $UiStage "index.html"))) {
+  throw "the tray UI was not built (clients\windows\ui\dist\index.html is missing)"
+}
 
 Write-Host "2/4 python.org embeddable Python $PythonVersion, checked and signed"
 $PythonUrl = "https://www.python.org/ftp/python/$PythonVersion/python-$PythonVersion-embed-amd64.zip"
@@ -228,16 +267,19 @@ foreach ($Scripts in @((Join-Path $SitePackages "bin"), (Join-Path $PyDir "Scrip
 Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 & $Python -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
-& $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
-if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
+# The on-device speech runtime ships in the MSI (the local-stt extra), as
+# the macOS DMG does: a broken engine fails here, not on the first request.
+& $Python -I -B -c "import freefall, numpy, onnx_asr, onnxruntime, sys; print('brain', freefall.__name__, sys.version)"
+if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import (with on-device speech)" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
-# The launchers: freefall.cmd (the Start menu entry) starts the brain through
-# freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
-# from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no
-# new program ships. Written with CRLF line ends: cmd can miss a `goto` label
-# in a file with LF only, whatever the checkout's line ends are.
+# The launchers: freefall.cmd (a terminal that starts the brain and asks for
+# tasks) starts the brain through freefall-brain.cmd; the tray app starts its
+# own through the same one; bin\freefall-brain.cmd runs that one from PATH,
+# which holds only bin\ (public #1105). cmd.exe runs them, so no new program
+# ships. Written with CRLF line ends: cmd can miss a `goto` label in a file
+# with LF only, whatever the checkout's line ends are.
 function Test-Ascii([string] $Text) { -not @($Text.ToCharArray() | Where-Object { [int] $_ -gt 127 }) }
 foreach ($Launcher in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd")) {
   $Text = [IO.File]::ReadAllText((Join-Path $Here $Launcher))

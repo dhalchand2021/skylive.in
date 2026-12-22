@@ -114,49 +114,109 @@ def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = N
     env = os.environ if env is None else env
     if cli.id == "codex":
         return chatgpt.find_codex(None, env=env, home=home)
-    seen: set[str] = set()
-    for folder in [*chatgpt._candidate_dirs(home or Path.home()), *chatgpt._path_dirs(env)]:
-        if folder in seen or not chatgpt._safe_owner(Path(folder)):
-            continue
-        seen.add(folder)
-        found = chatgpt.trusted_executable(os.path.join(folder, cli.binary))
-        if found:
-            return found
-    return None
+    return chatgpt.find_in_dirs(cli.binary, env=env, home=home)
 
 
 def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = TIMEOUT) -> tuple[int, str] | None:
     """(exit code, output) or None when it could not start or ran past `timeout`.
     The CLI runs in its own process group, so a child it left behind is stopped too."""
+    import sys
+
+    posix = sys.platform != "win32"
     try:
         p = subprocess.Popen(
-            argv,
+            chatgpt.argv_for(argv),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=env,
             cwd=cwd,
-            start_new_session=True,
+            start_new_session=posix,
+            creationflags=0 if posix else 0x00000200,  # CREATE_NEW_PROCESS_GROUP
         )
     except OSError:
         return None
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            # Windows has neither killpg nor SIGKILL: stop the CLI itself.
-            if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
-                os.killpg(p.pid, signal.SIGKILL)
-            else:
+        if posix:
+            try:
+                if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+                    os.killpg(p.pid, signal.SIGKILL)
+                else:
+                    p.kill()
+            except OSError:
                 p.kill()
-        except OSError:
-            p.kill()
+        else:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                    capture_output=True,
+                    stdin=subprocess.DEVNULL,
+                )
+            except OSError:
+                p.kill()
         try:
             p.communicate(timeout=1)
         except subprocess.TimeoutExpired:
             pass
         return None
     return p.returncode, out[:LIMIT].decode("utf-8", "replace")
+
+
+# Agents that work through Freefall's MCP server over a cloudflared tunnel
+# with a token of their own (never an API key of Freefall's). Freefall never
+# starts, stops or configures their tunnels; it only reports whether a trusted
+# `cloudflared` is there and whether a tunnel address and token are well formed.
+@dataclass(frozen=True)
+class McpAgent:
+    id: str
+    name: str
+    tunnel: str
+    how: str
+
+
+MCP_AGENTS = (
+    McpAgent(
+        "freemilk",
+        "FreeMilk",
+        "cloudflared",
+        "Works through Freefall's MCP server over a cloudflared tunnel and token.",
+    ),
+    McpAgent(
+        "hark", "Hark Pro", "cloudflared", "Works through Freefall's MCP server over a cloudflared tunnel and token."
+    ),
+)
+
+
+def cloudflared(env: dict[str, str] | None = None, home: Path | None = None) -> str | None:
+    """Trusted `cloudflared`, or None (the tunnel agents' only network helper)."""
+    if chatgpt.ownership_issue():
+        return None
+    return chatgpt.find_in_dirs("cloudflared", env=env, home=home)
+
+
+def tunnel_issue(url: str, token: str) -> str | None:
+    """Why a tunnel address and token are refused, or None when they are fine.
+    The token never goes in the URL; a remote brain must be wss:// or loopback."""
+    from urllib.parse import urlsplit
+
+    token = token.strip()
+    if len(token) < 32 or any(c not in "0123456789abcdefABCDEF" for c in token):
+        return "The tunnel token must be a random hex secret (at least 32 characters), not a key."
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return "The tunnel address is malformed."
+    if parts.username or parts.password or "@" in (parts.netloc or ""):
+        return "The tunnel address must not hold a credential."
+    if parts.scheme == "wss":
+        return None
+    if parts.scheme == "ws" and parts.hostname in ("127.0.0.1", "::1", "localhost"):
+        return None
+    if parts.scheme == "https":
+        return None
+    return "The tunnel address must be wss:// (or https:// for MCP, or ws:// on loopback only)."
 
 
 def check(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = None, timeout: float = TIMEOUT) -> str:

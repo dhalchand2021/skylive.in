@@ -7,10 +7,15 @@
 //! backends behind the traits in [`backend`].
 
 pub mod backend;
+pub mod clipboard;
 pub mod consent;
 pub mod disclosure;
+pub mod dom;
+pub mod draw;
 pub mod fakes;
+pub mod gate;
 pub mod lines;
+pub mod markers;
 pub mod media;
 pub mod owner;
 pub mod plan;
@@ -20,5 +25,6 @@ pub mod runner;
 pub mod safety;
 pub mod session;
 pub mod transport;
+pub mod voice;
 
 pub use session::{Client, ClientConfig};

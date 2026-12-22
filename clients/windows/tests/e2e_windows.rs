@@ -205,7 +205,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
 
     // A Background session: focus-stealing UIA actions are refused (#747);
     // typing (SetValue) and pressing (Invoke) still run.
-    let mut b = win::backends(Some(target), true).unwrap();
+    let mut b = win::backends(Some(target), Vec::new(), true, false).unwrap();
     let trees = Rc::new(RefCell::new(Vec::new()));
     let reads = Rc::new(RefCell::new(Vec::new()));
     let frames = Rc::new(RefCell::new(Vec::new()));
@@ -231,6 +231,17 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     let mut c = Client::new(cfg, t, b);
     c.start(Duration::from_secs(10)).unwrap();
     assert!(c.capture_once().unwrap(), "first Private-mode frame: {:?}", c.log);
+    // Background keeps the user's pointer and focus where they are: the
+    // fixture's controls are pressed through UI Automation and its own
+    // window's messages, never the foreground window or the real pointer.
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
+    let mut before = POINT::default();
+    // SAFETY: plain reads of the pointer and the foreground window.
+    let before_front = unsafe { GetForegroundWindow() };
+    unsafe {
+        let _ = GetCursorPos(&mut before);
+    }
 
     // Number the elements exactly as the client did, then script the planner.
     let (owner, w, h) = *frames.borrow().last().unwrap();
@@ -305,6 +316,18 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     );
     assert!(reads.borrow().iter().all(|r| *r == target));
     assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
+    let mut after = POINT::default();
+    // SAFETY: plain reads of the pointer and the foreground window.
+    let after_front = unsafe { GetForegroundWindow() };
+    unsafe {
+        let _ = GetCursorPos(&mut after);
+    }
+    assert_eq!(
+        (after.x, after.y),
+        (before.x, before.y),
+        "Background never moves the pointer"
+    );
+    assert_eq!(after_front, before_front, "Background never takes focus");
 }
 
 #[test]
@@ -315,7 +338,7 @@ fn full_screen_capture_sends_the_primary_display() {
     // Each step is logged first, so a crash in native code names its call.
     eprintln!("capture e2e: backends");
     win::init().unwrap();
-    let mut b = win::backends(None, false).unwrap();
+    let mut b = win::backends(None, Vec::new(), false, false).unwrap();
     let bounds = b.capture.display_bounds(1).unwrap();
     eprintln!("capture e2e: display 1 is {bounds:?}, grabbing");
     let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, bounds, &[]).unwrap();
@@ -334,7 +357,7 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
     };
-    let monitor = win::monitor::Monitor::start().unwrap();
+    let monitor = win::monitor::Monitor::start(None).unwrap();
     let esc = |extra: usize| {
         let key = |flags| INPUT {
             r#type: INPUT_KEYBOARD,
@@ -389,7 +412,7 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
         }
     };
     assert_eq!(target.pid, fx.pid);
-    let mut b = win::backends(Some(target), false).unwrap();
+    let mut b = win::backends(Some(target), Vec::new(), false, false).unwrap();
     // SAFETY: reads key state only.
     let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
 

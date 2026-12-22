@@ -182,6 +182,23 @@ fn resize(src: Bgra, w: u32, h: u32) -> Bgra {
     }
 }
 
+/// Black out `hides` (rects in the frame's own pixels: the frame is the crop
+/// of `region`, global pixels): pixels inside each rect lose their colour.
+pub fn blacken(img: &mut Bgra, region: [f64; 4], hides: &[[f64; 4]]) {
+    for r in hides {
+        let local = [r[0] - region[0], r[1] - region[1], r[2], r[3]];
+        let Some([x, y, w, h]) = clamp_rect(local, img.width, img.height) else {
+            continue;
+        };
+        for row in y..y + h {
+            let start = (row as usize * img.width as usize + x as usize) * 4;
+            for px in img.data[start..start + w as usize * 4].chunks_exact_mut(4) {
+                px[..3].fill(0);
+            }
+        }
+    }
+}
+
 /// 24-bit BGR rows (GUID_WICPixelFormat24bppBGR), each padded to 4 bytes.
 /// Returns the stride and the buffer.
 pub fn to_bgr24(src: &Bgra) -> (u32, Vec<u8>) {
@@ -588,6 +605,23 @@ mod tests {
         assert_eq!((d.width, d.height), (2, 1));
         assert_eq!(d.data[0], 50, "four pixels averaged");
         assert_eq!(downscale(b.clone(), 1920), b, "small frames untouched");
+    }
+
+    #[test]
+    fn blacken_hides_excluded_windows_inside_the_region() {
+        let mut img = solid(4, 3, [10, 20, 30]);
+        // The frame is the crop of the region at (100, 100).
+        blacken(&mut img, [100.0, 100.0, 4.0, 3.0], &[[101.0, 101.0, 2.0, 1.0]]);
+        let at = |x: usize, y: usize| img.data[(y * 4 + x) * 4..(y * 4 + x) * 4 + 3].to_vec();
+        assert_eq!(at(0, 0), vec![10, 20, 30]);
+        assert_eq!(at(1, 1), vec![0, 0, 0]);
+        assert_eq!(at(2, 1), vec![0, 0, 0]);
+        assert_eq!(at(3, 1), vec![10, 20, 30], "outside the hide rect");
+        assert_eq!(at(1, 2), vec![10, 20, 30]);
+        assert_eq!(img.data[3], 255, "the frame stays opaque");
+        let before = img.clone();
+        blacken(&mut img, [100.0, 100.0, 4.0, 3.0], &[[200.0, 200.0, 2.0, 2.0]]);
+        assert_eq!(img, before, "a hide rect outside the region changes nothing");
     }
 
     #[test]

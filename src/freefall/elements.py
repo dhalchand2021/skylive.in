@@ -11,6 +11,21 @@ Privacy: tables are accepted only from a client that limits capture and input
 to one target app; the client reads only that app's process. Elements whose
 centre is outside the frame are dropped here as well, so nothing the
 screenshot does not show reaches a model through the table.
+
+Web pages read through the DOM (`source: "dom"`, from a loopback Chrome
+DevTools endpoint or Chromium's accessibility tree through UI Automation, an
+opt-in on Windows) carry the page's roles, names, ARIA text and semantic
+locators (`locator`: `role=button[name="Send"]`, `#id`, ...). The prompt
+shows the locator next to the element; it is page text, as untrusted as the
+name. Password and other secure fields are never read or listed by the
+client.
+
+Screen text read by local OCR (`source: "ocr"`, on the client's own computer
+with Windows' Media.Ocr or macOS Vision, an opt-in) is screen text too, not an
+app control: the bytes and the boxes never touch a cloud OCR service, and the
+prompt marks every row `[ocr]` as untrusted screen text. A `press #N` clicks
+the centre of the text's box; `type #N` and `focus #N` are refused. Password
+fields are skipped by the client.
 """
 
 from __future__ import annotations
@@ -27,6 +42,7 @@ from .commands import element_name, element_role, quote
 MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
+MAX_LOCATOR = 160
 PROMPT_VALUE_CHARS = 60
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
 # element without a name of its own; dialog: the title and text of the dialog,
@@ -108,6 +124,8 @@ class ElementTable:
 
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
+        A DOM row's semantic locator follows the point: `@734,144 [dom ...]`.
+        An OCR row is screen text, not an app control: `@734,144 [ocr]`.
         """
         out = []
         for n, el in list(self.elements.items())[:limit]:
@@ -125,7 +143,14 @@ class ElementTable:
                 line += " (disabled)"
             if el.get("layer"):
                 line += f" (in open {el['layer']})"
-            out.append(f"{line} @{cx},{cy}")
+            line += f" @{cx},{cy}"
+            if el.get("locator"):
+                line += f" [dom {el['locator']}]"
+            elif el.get("source") == "dom":
+                line += " [dom]"
+            elif el.get("source") == "ocr":
+                line += " [ocr]"
+            out.append(line)
         return out
 
     def state_text(self, limit: int = 40) -> str:
@@ -180,6 +205,11 @@ def parse_table(data: dict) -> ElementTable:
             el["enabled"] = False
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
+        locator = _clean_text(e.get("locator"))
+        if locator:
+            el["locator"] = locator[:MAX_LOCATOR]
+        if e.get("source") in ("dom", "ocr"):
+            el["source"] = e["source"]
         out[n] = el
         if len(out) >= MAX_ELEMENTS:
             break

@@ -23,9 +23,9 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
-  "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
-  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "ocr"],
+  "x-client-errors": ["stale_target", "stale_observation", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "protected_target"],
+  "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "dom-press", "dom-focus", "dom-insert", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
     "description": "Drawing on the user's screen: shapes, ink and the written answer card, sent as ordinary computer.commands lines (acknowledged with observed.via overlay, never posting input) in every mode, Guide included. The brain sends the lines below only to clients whose session.create capabilities include draw; without it only point and the four v1 lines (circle X Y R, arrow X1 Y1 X2 Y2, highlight X Y W H, clear) go out. draw.visible: the client lets its drawing layer into the frames it sends, so the model sees its own marks. Coordinates are frame pixels; #N is an element of the named table (WireCommand.element) and the drawing follows that element. The macOS client implements all of it.",
     "lines": [
@@ -59,8 +59,7 @@
     },
     "user": "One Esc clears every drawing (draw.event cleared); Esc twice still stops everything. A click on a drawing's outline, label or close button dismisses it; its context menu erases it or every drawing in its window. Drawings on a window or element follow it when it moves (draw.event moved).",
     "x-todo": {
-      "windows": "TODO: not implemented; the Windows client does not send draw, so it only gets point and the v1 lines (which it acknowledges as no input).",
-      "linux": "TODO: not implemented; same as Windows."
+      "linux": "TODO: the Linux preview acknowledges draw lines with NoOverlay and draws none."
     }
   },
   "$ref": "#/$defs/Envelope",
@@ -86,7 +85,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
-        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputAudioEnd"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -122,9 +121,19 @@
       "required": ["type", "id", "session", "ts", "data"]
     },
     "Empty": {
-      "x-events": ["input.audio.end", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["live.stop"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
+    },
+    "InputAudioEnd": {
+      "x-events": ["input.audio.end"], "x-direction": "client-to-brain", "x-swift": "InputAudioEnd",
+      "description": "Push to talk released, after the audio frames (media kind 2, PCM16 24 kHz mono) or with none at all (audio_empty). pointer is where the user pointed at that moment (whole global points), so a spoken instant command lands there; typed requests carry none.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
+                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}}}
+      },
+      "examples": [{"pointer": {"x": 600, "y": 400}}, {}]
     },
     "Rect": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
     "Size": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2},
@@ -230,7 +239,7 @@
     },
     "DrawEvent": {
       "x-events": ["draw.event"], "x-direction": "client-to-brain", "x-swift": "DrawEvent",
-      "description": "Something happened to the model's drawings that it did not do: the user cleared them (Esc, menu) or dismissed one, a drawing moved with its window or element (look again before clicking), or the user paused or resumed drawing. The brain turns it into one feedback line for the planner. ids are the drawings' @ids, when they had one. Only from clients with the draw capability. TODO: Windows and Linux.",
+      "description": "Something happened to the model's drawings that it did not do: the user cleared them (Esc, menu) or dismissed one, a drawing moved with its window or element (look again before clicking), or the user paused or resumed drawing. The brain turns it into one feedback line for the planner. ids are the drawings' @ids, when they had one. Only from clients with the draw capability. (The Linux preview acknowledges draw lines with NoOverlay and draws none.)",
       "type": "object", "required": ["kind"], "additionalProperties": false,
       "properties": {
         "kind": {"enum": ["cleared", "dismissed", "moved", "paused", "resumed"]},
@@ -276,7 +285,8 @@
     "ConfirmReply": {
       "x-events": ["confirm.reply"], "x-direction": "client-to-brain", "x-swift": "ConfirmReply",
       "type": "object", "required": ["confirm_id", "approved"], "additionalProperties": false,
-      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"}},
+      "properties": {"confirm_id": {"type": "string"}, "approved": {"type": "boolean"},
+                     "action_key": {"type": "string", "maxLength": 128, "description": "Echoes the exact action key the approval was for."}},
       "examples": [{"confirm_id": "0004", "approved": false}]
     },
     "ClientState": {
@@ -294,7 +304,8 @@
                      "description": "The focused element of the target app (the frontmost app without a target): what Space or Return would press. title is its name (title, description, placeholder, help, else its nearest named ancestor); context is the title and text of the dialog around it. Never a value.",
                      "properties": {"role": {"type": "string"}, "title": {"type": "string"}, "context": {"type": "string"}, "after_cmd": {"type": "string", "description": "cmd_id of the last command the client had run when it read this focus; the brain ignores a focus read that a later focus-moving command may have made stale."}}},
         "frames_held": {"type": "string", "maxLength": 200, "description": "Present while the client has held every frame for about 2 s because it cannot hide a password field or has no Accessibility access: the reason. The brain starts no turn and Live acts on nothing until it is gone and a newer frame arrives."},
-        "frames_held_since": {"type": "number", "description": "Session clock time the hold began."}
+        "frames_held_since": {"type": "number", "description": "Session clock time the hold began."},
+        "url": {"type": "string", "maxLength": 512, "description": "The target app's current page URL when it is a web page, else absent; used only for observation binding and per-domain policy."}
       },
       "examples": [{"held": [], "frontmost_app": null, "pointer": {"x": 600, "y": 400}}]
     },
@@ -325,7 +336,7 @@
     },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
-      "description": "One element of the target app. Secure (password) fields and everything under them are never listed.",
+      "description": "One element of the target app, or screen text read by local OCR. Secure (password) fields and everything under them are never listed.",
       "type": "object", "required": ["role", "x", "y", "w", "h"], "additionalProperties": false,
       "properties": {
         "n": {"type": "integer", "minimum": 1},
@@ -340,9 +351,14 @@
         "ancestor": {"type": "string", "description": "For an element with no name: its nearest named ancestor (not a window)."},
         "dialog": {"type": "string", "description": "The title and text of the sheet, dialog or alert the element sits in."},
         "layer": {"type": "string", "enum": ["menu", "popover", "sheet", "dialog"], "description": "The open menu, popover, sheet or dialog the element sits in, on top of the app. Listed first."},
+        "source": {"type": "string", "enum": ["dom", "ocr"], "description": "Present when the row came from a web page's DOM (a loopback Chrome DevTools endpoint already enabled for the bound browser or Electron app, or Chromium's accessibility tree through UI Automation): its role, name and text are page content. Or \"ocr\": screen text read on the client's own computer by its own OCR engine (Windows.Media.Ocr or Vision; local only, never a cloud OCR service); role is \"text\", the title is the line, it is untrusted screen text and not an app control, and press #N clicks the centre of its box (type #N and focus #N are refused). Password fields are skipped."},
+        "locator": {"type": "string", "maxLength": 160, "description": "A semantic locator of a DOM element: role and accessible name (role=button[name=\"Send\"]), else #id or [data-testid=...]. Untrusted page text."},
         "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}
       },
-      "examples": [{"n": 2, "role": "field", "placeholder": "Search", "enabled": false, "x": 10, "y": 20, "w": 200, "h": 24}]
+      "examples": [
+        {"n": 2, "role": "field", "placeholder": "Search", "enabled": false, "x": 10, "y": 20, "w": 200, "h": 24},
+        {"n": 1, "role": "text", "title": "Send", "source": "ocr", "x": 100, "y": 100, "w": 80, "h": 30}
+      ]
     },
     "AXResult": {
       "x-events": ["ax.result"], "x-direction": "client-to-brain", "x-swift": "AXResult",
@@ -358,7 +374,7 @@
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
-      "description": "Only from a client bound to one target app (pid plus start time).",
+      "description": "Only from a client bound to one target app (pid plus start time). A full-screen client with the \"ocr\" capability may send OCR-only tables instead: every row has source \"ocr\" (local screen text, untrusted, never a cloud OCR service).",
       "type": "object", "required": ["table", "frame_seq", "frame"], "additionalProperties": false,
       "properties": {
         "table": {"type": "string"},
@@ -405,6 +421,23 @@
       },
       "examples": [{"cmds": [{"cmd_id": "0001", "line": "click 640 360", "seq": 17, "frame_seq": 17, "mode": "dry-run", "target": {"x": 640, "y": 360, "display": 1}}]}]
     },
+    "Observation": {
+      "x-swift": "Observation", "x-direction": "brain-to-client",
+      "description": "The observation state an action is bound to: frame, element table, page URL, focus, target geometry and occlusion, and the provenance of screen text. Digests are short SHA-256 hex strings, never raw app text. Also sent with confirm.request so Now/Cancel binds to the exact action and observed state (one-shot; invalidated when the target changes or the task resumes).",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "frame_seq": {"type": "integer", "minimum": 0},
+        "table": {"type": "string", "maxLength": 64},
+        "url": {"type": "string", "maxLength": 512},
+        "focus": {"type": "string", "maxLength": 64},
+        "geometry": {"type": "string", "maxLength": 64},
+        "occlusion": {"type": "string", "maxLength": 64},
+        "provenance": {"type": "string", "maxLength": 64, "description": "user | screen | ocr | dom | mixed | untrusted"},
+        "instruction": {"type": "boolean", "description": "The screen text read as an instruction to act, not just a label."},
+        "digest": {"type": "string", "maxLength": 64}
+      },
+      "examples": [{"frame_seq": 18, "table": "t1", "url": "https://example.com/app", "focus": "f3a9", "geometry": "7c2b", "occlusion": "91de", "provenance": "dom", "instruction": false, "digest": "4b1d"}]
+    },
     "WireCommand": {
       "x-swift": "WireCommand", "x-direction": "brain-to-client",
       "type": "object", "required": ["cmd_id", "line"], "additionalProperties": false,
@@ -420,6 +453,7 @@
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},
+        "observation": {"$ref": "#/$defs/Observation", "description": "The observation this line was proposed from. The client refuses the line with `stale_observation` when a newer changed frame or table no longer matches it."},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}
@@ -453,7 +487,9 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "action_key": {"type": "string", "maxLength": 128, "description": "Binds Now/Cancel to this exact action, its arguments and observed state (one-shot)."},
+        "observation": {"$ref": "#/$defs/Observation", "description": "The observed state the action was proposed from; the approval is invalidated when a newer changed frame or table no longer matches it."}
       },
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
     },
@@ -470,6 +506,7 @@
     },
     "Say": {
       "x-events": ["say"], "x-direction": "brain-to-client", "x-swift": "SayEvent",
+      "description": "The answer in words. It is always written on screen; a client whose spoken replies are on (off by default) reads it out loud too.",
       "type": "object", "required": ["text"], "additionalProperties": false,
       "properties": {"text": {"type": "string"}},
       "examples": [{"text": "This is a dry run."}]

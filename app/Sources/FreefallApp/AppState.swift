@@ -205,6 +205,16 @@ final class AppState: ObservableObject {
             captureChanged(oldValue != drawingsVisible)
         }
     }
+    /// Local screen OCR (Settings, off by default): Vision reads screen text
+    /// when accessibility is empty and on full screen, on this Mac only.
+    @Published var localOCR: Bool {
+        didSet { defaults.set(localOCR, forKey: "localOCR"); captureChanged(true) }
+    }
+    /// Numbered Set-of-Mark markers on the copy of the screenshot sent to
+    /// the model (Settings, off by default).
+    @Published var setOfMark: Bool {
+        didSet { defaults.set(setOfMark, forKey: "setOfMark"); captureChanged(true) }
+    }
     @Published var cursorSpeed: Theme.Buddy.Speed {
         didSet { defaults.set(cursorSpeed.rawValue, forKey: "cursorSpeed"); Theme.Buddy.speed = cursorSpeed }
     }
@@ -501,6 +511,8 @@ final class AppState: ObservableObject {
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true
         drawingsVisible = d.object(forKey: "drawingsVisible") as? Bool ?? true
+        localOCR = d.object(forKey: "localOCR") as? Bool ?? false
+        setOfMark = d.object(forKey: "setOfMark") as? Bool ?? false
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
@@ -923,6 +935,8 @@ final class AppState: ObservableObject {
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.drawingsVisible = drawingsVisible
         overlay.drawing.setVisibleToModel(drawingsVisible)
+        cfg.ocr = localOCR
+        cfg.setOfMark = setOfMark
         cfg.speakLive = liveVoice
         cfg.speech = speechSettings
         // Read only when the cloud voice is picked; it stays in this process.

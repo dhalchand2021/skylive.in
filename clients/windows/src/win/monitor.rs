@@ -1,7 +1,9 @@
 //! The user-input monitor: WH_KEYBOARD_LL and WH_MOUSE_LL on a thread of its
 //! own with a message loop. Every event is passed on (CallNextHookEx); a copy
 //! goes to the session through a channel, via [`crate::hooks`]. Esc twice
-//! stops everything; other user input while the agent works takes over.
+//! stops everything; other user input while the agent works takes over. The
+//! talk key's own chord is filtered out here, so holding it to talk never
+//! takes over or NACKs the agent (`hooks::TalkFilter`).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -12,14 +14,17 @@ use freefall_client_core::safety::UserEvent;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT,
 };
 
-use crate::hooks::{self, Pumped};
+use crate::hooks::{self, Pumped, TalkFilter};
+use crate::tray::Shortcut;
 
 static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
+static FILTER: OnceLock<Mutex<TalkFilter>> = OnceLock::new();
 /// Set when GetMessageW fails on the hook thread (the hooks are gone).
 static LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
@@ -61,7 +66,23 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        forward(hooks::keyboard(wparam.0 as u32, k.vkCode, k.dwExtraInfo, now()));
+        let w = wparam.0 as u32;
+        let down = w == hooks::WM_KEYDOWN || w == hooks::WM_SYSKEYDOWN;
+        let up = w == hooks::WM_KEYUP || w == hooks::WM_SYSKEYUP;
+        if down || up {
+            let t = now();
+            let vk = k.vkCode;
+            let extra = k.dwExtraInfo;
+            if let Some(filter) = FILTER.get()
+                && let Ok(mut filter) = filter.lock()
+            {
+                // SAFETY: GetAsyncKeyState only reads key state.
+                let events = filter.key(down, vk, extra, t, &|vk| unsafe { GetAsyncKeyState(vk as i32) < 0 });
+                for e in events {
+                    forward(Some(e));
+                }
+            }
+        }
     }
     // SAFETY: always pass the event on; the monitor never swallows input.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -69,6 +90,14 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 
 unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
+        // Waiting talk-key modifiers go out before the mouse (Ctrl+click).
+        if let Some(filter) = FILTER.get()
+            && let Ok(mut filter) = filter.lock()
+        {
+            for e in filter.flush() {
+                forward(Some(e));
+            }
+        }
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
@@ -83,11 +112,17 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    /// Install both hooks. One monitor per process.
-    pub fn start() -> Result<Monitor, String> {
+    /// Install both hooks. One monitor per process. `talk`: the talk key
+    /// chord to filter out (None: every key is the user's own).
+    pub fn start(talk: Option<Shortcut>) -> Result<Monitor, String> {
         let (tx, rx) = channel();
         let sink = SINK.get_or_init(|| Mutex::new(None));
         *sink.lock().map_err(|_| "monitor: poisoned")? = Some(tx);
+        let filter = FILTER.get_or_init(|| Mutex::new(TalkFilter::none()));
+        *filter.lock().map_err(|_| "monitor: poisoned")? = match talk {
+            Some(k) => TalkFilter::new(k),
+            None => TalkFilter::none(),
+        };
         now();
         let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
         std::thread::Builder::new()

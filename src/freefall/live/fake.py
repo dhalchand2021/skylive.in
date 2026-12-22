@@ -25,6 +25,13 @@ FIXTURE_SCRIPT: list[list[tuple[str, dict]]] = [
     [("act", {"lines": ['click @"second result"']}), ("check", {"question": "Is the second result opened?"})],
 ]
 
+# The Windows fixture (clients/windows/src/bin/fixture.rs): a Name field and
+# a Press me button. Its accessibility table numbers the field and button 1
+# and 2, so the live model finds them by role and name.
+WINDOWS_FIXTURE_SCRIPT: list[list[tuple[str, dict]]] = [
+    [("act", {"lines": ['click @"the field"', 'type "Jev"', 'click @"Press me"']})],
+]
+
 
 class FakeLiveBackend:
     max_fps = 1.0
@@ -104,4 +111,7 @@ class FakeLiveBackend:
 
 
 def create(model: str, config, silence_ms: int = 300, **kw) -> FakeLiveBackend:
-    return FakeLiveBackend(model or "fixture", silence_ms=silence_ms, **kw)
+    name = model or "fixture"
+    if name == "windows-fixture" and kw.get("script") is None:
+        kw["script"] = WINDOWS_FIXTURE_SCRIPT
+    return FakeLiveBackend(name, silence_ms=silence_ms, **kw)

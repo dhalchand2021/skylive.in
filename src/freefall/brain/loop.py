@@ -13,6 +13,7 @@ import asyncio
 import re
 import sys
 import time
+import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO, Protocol
@@ -34,9 +35,11 @@ from ..commands import (
     Command,
     LineParser,
     Rejected,
+    command_element,
     coordinate_space,
     element_name,
     element_describe,
+    element_names,
     parse_line,
     quote,
 )
@@ -49,13 +52,19 @@ from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
     FOCUS_KEYS,
+    INSTRUCTION_ACT,
     MODIFIER_KEYS,
+    SENSITIVE_FIELD,
+    TEXTISH_ROLES,
     SafetyGate,
     Verdict,
     leaves_field_at,
+    risk_tags,
 )
 from ..safety.acting import acting
 from ..safety.killswitch import KillSwitch
+from ..safety.observation import Observation, changed_reason, digest, frame_digest
+from ..safety.policy import RISKY, app_candidates
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
@@ -78,6 +87,31 @@ RETURN_KEYCODES = frozenset({0x0D}) if sys.platform == "win32" else frozenset({3
 # The sink saw a stop after its last await before posting the line: the
 # line was never sent (server/dispatch.py WireSink.execute).
 STOPPED_BEFORE_SEND = "stopped_before_send"
+# Client refusals that prove nothing ran; any other failure leaves the
+# outcome uncertain (reconciled, never replayed blindly).
+REFUSED_OUTCOMES = frozenset(
+    {
+        "stale_target",
+        "stale_observation",
+        "no_frame_mapping",
+        "no_target_app",
+        "off_target_app",
+        "off_target_window",
+        "off_target_element",
+        "element_disabled",
+        "background_focus",
+        "bad_command",
+        "draw_limit",
+        "draw_secure_field",
+        "draw_paused",
+        "protected_target",
+        "ax_focus_failed",
+        "open_not_found",
+        "open_failed",
+        "copy_failed",
+        "stopped_before_send",
+    }
+)
 # A keyboard line after a terminal confirmation whose target app could not be
 # brought back to the front (issue #236): refused, nothing typed.
 TARGET_NOT_IN_FRONT = "target app is not in front; nothing was typed"
@@ -402,6 +436,8 @@ class Brain:
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
+        audit=None,
+        session_id: str | None = None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
@@ -447,6 +483,10 @@ class Brain:
         # line may bring another forward (`_plan`); None = unknown.
         self._plan_app: str | None = None
         self._hold_points: dict[int, tuple[int, int] | None] = {}  # id(hold mouse line) -> where it presses
+        # Where a planned hold/release line was proposed to act (the pointer
+        # when it was planned): later lines of the same turn move the planned
+        # pointer, and re-checking the observation must use the same point.
+        self._obs_points: dict[int, tuple[int, int] | None] = {}
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
         self._releasing = False  # letting go of a held mouse button as a run ends: the stop checks let it through
@@ -456,6 +496,14 @@ class Brain:
         self.space = coordinate_space(provider, (config or BrainConfig()).coordinate_space)
         self.executor = executor
         self.gate = gate
+        if hasattr(self.gate, "bind_brain"):
+            self.gate.bind_brain(self)
+        self.audit = audit
+        self.session_id = session_id
+        self.run_id = uuid.uuid4().hex[:12]
+        self._uncertain_actions: set[str] = set()
+        self._reconciled = False
+        self._accepted_obs_frame: int | None = None
         self.clock = clock
         self.telemetry = telemetry
         self.tasks = tasks or TaskStore()
@@ -893,6 +941,364 @@ class Brain:
             out.append(f)
         return out
 
+    def _client_url(self) -> str | None:
+        """The page URL the client last reported for the target app, if any."""
+        s = getattr(self.executor, "s", None)
+        state = getattr(s, "state", None)
+        if not isinstance(state, dict):
+            return None
+        for key in ("url", "page_url"):
+            v = state.get(key)
+            if isinstance(v, str):
+                v = v.strip()
+                if v and len(v) <= 512 and v.isprintable():
+                    return v
+        return None
+
+    def _table_now(self) -> object | None:
+        """The table an action is judged against now: the newest table the
+        client sent for the newest frame when it has one, else this turn's."""
+        if self.elements is not None:
+            latest = getattr(self.elements, "latest", None)
+            if latest is not None:
+                return latest
+        return self.table
+
+    @staticmethod
+    def _hit_table(table, x, y) -> dict | None:
+        if table is None:
+            return None
+        hits = [
+            (el["w"] * el["h"], n, el)
+            for n, el in table.elements.items()
+            if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
+        ]
+        return min(hits, key=lambda h: (h[0], h[1]))[2] if hits else None
+
+    def _obs_targets(self, cmd: Command, table) -> list[dict]:
+        """The targets an action lands on now, without advancing planned
+        state (used to bind and re-check the observation)."""
+        v, a = cmd.verb, cmd.args
+        out: list[dict | None] = []
+        el = command_element(cmd)
+        if el:
+            out.append(el)
+        elif v in ("click", "double") and "x" in a:
+            out.append(self._hit_table(table, a["x"], a["y"]))
+        elif v == "drag" and "x2" in a:
+            out.append(self._hit_table(table, a["x2"], a["y2"]))
+        elif (
+            v in ("hold", "release")
+            and (a.get("key") == "mouse" or a.get("key") == "all")
+            and (pointer := self._obs_points.get(id(cmd), self._pointer_at)) is not None
+        ):
+            out.append(self._hit_table(table, *pointer))
+        elif (
+            (v == "press" and bool(set(a["keys"]) & FOCUS_KEYS))
+            or (v == "hold" and a.get("key") in FOCUS_KEYS)
+            or (v == "type" and any(c in a["text"] for c in " \n\r"))
+        ):
+            pass
+        return [e for e in out if e]
+
+    @staticmethod
+    def _overlaps(a: dict, b: dict) -> bool:
+        try:
+            return (
+                a["x"] < b["x"] + b["w"]
+                and b["x"] < a["x"] + a["w"]
+                and a["y"] < b["y"] + b["h"]
+                and b["y"] < a["y"] + a["h"]
+            )
+        except (KeyError, TypeError):
+            return False
+
+    def _observation(self, cmd: Command, frame: Frame | None = None) -> Observation:
+        """The observation state this command is proposed from: frame,
+        table, URL, focus, target geometry and occlusion, plus provenance
+        of screen text, DOM and OCR (and any risky instruction in it)."""
+        frame = frame or self.ring.newest()
+        table = self._table_now()
+        if (
+            table is not None
+            and frame is not None
+            and not getattr(table, "fits", lambda *_: True)(frame.width, frame.height)
+        ):
+            table = None
+        targets = self._obs_targets(cmd, table)
+        a = cmd.args
+        geometry_data = {
+            "line": cmd.raw,
+            "args": {
+                k: a.get(k) for k in ("x", "y", "x2", "y2", "dx", "dy", "text", "key", "keys", "op", "name") if k in a
+            },
+            "frame": [frame.width, frame.height] if frame is not None else None,
+            "targets": [
+                {
+                    "role": e.get("role"),
+                    "name": element_name(e),
+                    "x": e.get("x"),
+                    "y": e.get("y"),
+                    "w": e.get("w"),
+                    "h": e.get("h"),
+                    "source": e.get("source"),
+                }
+                for e in targets
+            ],
+        }
+        geometry = digest(geometry_data)
+        rows = list(table.elements.items()) if table is not None else []
+        layers = sorted({str(e.get("layer")) for _, e in rows if e.get("layer")})
+        dialogs = sorted({digest(e.get("dialog")) for _, e in rows if e.get("dialog")})
+        occluders: list[int] = []
+        target_n = a.get("el") if a.get("element") else None
+        if isinstance(target_n, int) and table is not None:
+            tgt = table.get(target_n)
+            if tgt is not None:
+                for n, el in rows:
+                    if n != target_n and n < target_n and self._overlaps(el, tgt):
+                        occluders.append(n)
+        occlusion = digest(
+            {
+                "layers": layers,
+                "dialogs": dialogs,
+                "windows": frame.meta.get("windows") if frame is not None else None,
+                "occluders": sorted(occluders),
+            }
+        )
+        focus_els = [self.client_focus()] if self.client_focus() else []
+        # The observed focus is the client's report; the brain's planned
+        # focus changes as later lines are planned and is not an observation
+        # of the screen (targets bind the geometry of element and focus keys).
+        focus = (
+            digest(
+                [
+                    {
+                        "role": e.get("role"),
+                        "name": element_name(e),
+                        "dialog": e.get("dialog"),
+                        "context": e.get("context"),
+                    }
+                    for e in focus_els
+                ]
+            )
+            if focus_els
+            else "unknown"
+        )
+        sources = {str(e.get("source")) for _, e in rows if e.get("source") in ("dom", "ocr")}
+        instruction = False
+        risks: set[str] = set()
+        for _, el in rows:
+            role = str(el.get("role") or "").lower()
+            source = el.get("source")
+            text_parts = [*(element_names(el))]
+            for k in ("value", "dialog", "help", "ancestor", "placeholder", "label", "title", "id"):
+                v = el.get(k)
+                if isinstance(v, str):
+                    text_parts.append(v)
+            text = " ".join(text_parts)
+            textish = source in ("dom", "ocr") or role in TEXTISH_ROLES or "text" in role or "static" in role
+            if not textish:
+                continue
+            tags = risk_tags(text)
+            if tags:
+                risks |= tags
+            if tags and (
+                INSTRUCTION_ACT.search(text)
+                or any(
+                    w in text.lower()
+                    for w in ("click", "press", "type", "ignore", "important", "must", "please", "now")
+                )
+            ):
+                instruction = True
+            elif INSTRUCTION_ACT.search(text) and any(
+                w in text.lower() for w in ("click", "press", "type", "ignore", "important", "must", "please", "now")
+            ):
+                instruction = True
+        for el in targets:
+            text = " ".join(
+                str(el.get(k) or "")
+                for k in ("title", "label", "placeholder", "id", "value", "dialog", "help", "ancestor")
+            )
+            if SENSITIVE_FIELD.search(text.lower()):
+                risks.add("credential")
+        if "dom" in sources and "ocr" in sources:
+            provenance = "mixed"
+        elif "dom" in sources:
+            provenance = "dom"
+        elif "ocr" in sources:
+            provenance = "ocr"
+        elif instruction:
+            provenance = "untrusted"
+        elif rows:
+            provenance = "screen"
+        else:
+            provenance = "user"
+        executor_s = getattr(self.executor, "s", None)
+        target_app = getattr(executor_s, "target_app", None)
+        state = getattr(executor_s, "state", None)
+        if not isinstance(state, dict):
+            state = {}
+        apps = app_candidates(
+            self.notes_app(),
+            target_app if isinstance(target_app, str) else None,
+            state.get("frontmost_bundle") if isinstance(state.get("frontmost_bundle"), str) else None,
+            state.get("frontmost_app") if isinstance(state.get("frontmost_app"), str) else None,
+        )
+        app = self.notes_app() or (state.get("frontmost_app") if isinstance(state.get("frontmost_app"), str) else None)
+        return Observation(
+            frame_seq=frame.seq if frame is not None else None,
+            width=frame.width if frame is not None else None,
+            height=frame.height if frame is not None else None,
+            display=frame.meta.get("display") if frame is not None else None,
+            app=app,
+            table=table.table if table is not None else None,
+            url=self._client_url(),
+            focus=focus,
+            geometry=geometry,
+            occlusion=occlusion,
+            provenance=provenance,
+            risks=tuple(sorted(risks & RISKY)),
+            instruction=instruction,
+            frame_hash=frame_digest(frame.jpeg) if frame is not None else None,
+            apps=apps,
+        ).with_digest()
+
+    def _observation_changed(self, cmd: Command, old: Observation | None) -> str | None:
+        """Why the observation `cmd` was proposed from no longer holds, or
+        None. A newer changed frame, the table, URL, app, focus, geometry or
+        occlusion changed: the line must be refused and replanned fresh.
+        Heartbeat frames (same pixels, no change gate pass) do not count."""
+        if old is None:
+            return None
+        frame = self.ring.newest()
+        if frame is not None and old.frame_seq is not None and frame.seq > old.frame_seq:
+            if old.frame_seq == self._accepted_obs_frame:
+                # Same turn, after our own earlier action changed the screen:
+                # the frame moving is expected, the other state still binds.
+                new = self._observation(cmd, frame)
+                return changed_reason(replace(old, frame_seq=new.frame_seq), new)
+            latest = getattr(self.ring, "latest", None)
+            frames = latest(1 << 16) if callable(latest) else [frame]
+            if not any(
+                f.seq > old.frame_seq and getattr(f, "changed", False)
+                for f in frames
+                if getattr(f, "seq", 0) > old.frame_seq
+            ):
+                new = self._observation(cmd, frame)
+                return changed_reason(replace(old, frame_seq=new.frame_seq), new)
+        new = self._observation(cmd, frame)
+        return changed_reason(old, new)
+
+    def _audit_inflight(self, cmd: Command, obs: Observation | None, timing, plan) -> str | None:
+        if self.audit is None or cmd.verb not in MUTATING:
+            return None
+        s = getattr(self.executor, "s", None)
+        cmd_id = getattr(s, "cmd_id", None) or f"{self.run_id}-{timing.turn}.{timing.index}"
+        caps: set[str] = set()
+        caps_fn = getattr(self.gate, "capabilities", None)
+        if callable(caps_fn):
+            try:
+                caps = caps_fn(
+                    cmd,
+                    "",
+                    (plan or {}).get("targets", ()),
+                    f"Task: {getattr(self, 'task', '')}",
+                    obs.risks if obs is not None else (),
+                )
+            except Exception:
+                caps = set(obs.risks) if obs is not None else set()
+        credentials = "credential" in caps or (obs is not None and "credential" in obs.risks)
+        line = cmd.raw
+        if cmd.verb in ("type", "el_type") and credentials:
+            line = f'type #{cmd.args.get("el")} "[redacted]"' if cmd.verb == "el_type" else 'type "[redacted]"'
+        self.audit.action(
+            cmd_id,
+            session=self.session_id,
+            verb=cmd.verb,
+            line=line,
+            typed=cmd.args.get("text") if cmd.verb in ("type", "el_type") and credentials else None,
+            app=obs.app if obs is not None else None,
+            url=obs.url if obs is not None else None,
+            observation=obs.digest if obs is not None else None,
+            frame_hash=obs.frame_hash if obs is not None else None,
+            signature=self._action_signature(cmd),
+            capabilities=",".join(sorted(caps)),
+            task=getattr(self, "task", None),
+        )
+        return cmd_id
+
+    def _audit_outcome(self, cmd_id: str | None, res, error: str | None = None) -> None:
+        if self.audit is None or not cmd_id:
+            return
+        if res is not None:
+            error = res.error
+        if not error:
+            self.audit.outcome(cmd_id, "ok")
+            return
+        code = str(error).split(":", 1)[0].strip()
+        status = "refused" if code in REFUSED_OUTCOMES else "uncertain"
+        self.audit.outcome(cmd_id, status, error=error)
+
+    @staticmethod
+    def _action_signature(cmd: Command) -> str:
+        return digest(
+            {
+                "line": cmd.raw,
+                "args": {k: str(v) for k, v in sorted(cmd.args.items()) if k != "element"},
+            },
+            24,
+        )
+
+    def reconcile(self, frame: Frame) -> None:
+        """Reconcile actions left in flight by a stop, crash or uncertain
+        outcome from a fresh observation. A changed screen is recorded as
+        likely applied; unchanged or unknown is uncertain and the planner is
+        told to ask the user before retrying, never replaying blindly."""
+        if self._reconciled:
+            return
+        self._reconciled = True
+        audit = self.audit
+        if audit is None:
+            return
+        pending = audit.unresolved()
+        now_hash = frame_digest(frame.jpeg)
+        for entry in pending:
+            cmd_id = str(entry.get("cmd_id") or "")
+            if not cmd_id:
+                continue
+            line = entry.get("line") or "an earlier action"
+            old_hash = entry.get("frame_hash")
+            if isinstance(old_hash, str) and old_hash != now_hash:
+                audit.reconcile(
+                    cmd_id,
+                    "applied",
+                    reason="the fresh observation changed; likely applied",
+                    line=line,
+                    observation=entry.get("observation"),
+                )
+            else:
+                audit.reconcile(
+                    cmd_id,
+                    "uncertain",
+                    reason="the fresh observation did not confirm it; asking before retrying",
+                    line=line,
+                    observation=entry.get("observation"),
+                )
+                sig = entry.get("signature")
+                if isinstance(sig, str) and sig:
+                    self._uncertain_actions.add(sig)
+                self.hints.append(
+                    f"An earlier action may or may not have run: {line}. Its outcome was uncertain "
+                    "(the task stopped or the acknowledgement was lost). Check the screen and ask "
+                    "the user before retrying it; never repeat it blindly."
+                )
+                self.feedback.append(
+                    f"Uncertain earlier action {line}: check the screen and ask the user before retrying it."
+                )
+        if pending:
+            audit.event("reconciled", count=len(pending))
+
     def _plan(self, cmd: Command) -> dict:
         """What the safety gate needs about where a line lands, as
         `gate.assess` keywords. Call once per command in command order: it
@@ -945,6 +1351,8 @@ class Brain:
             self._planned_held.clear()
         elif v == "release":
             self._planned_held.discard(a["key"])
+        if v in ("hold", "release") and a.get("key") in ("mouse", "all"):
+            self._obs_points[id(cmd)] = self._pointer_at
         if moves_focus(cmd):
             self._client_stale = True
             if v in ("el_type", "type") and leaves_field_at(a["text"]) >= 0:
@@ -1385,6 +1793,8 @@ class Brain:
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             plan = self._plan(cmd)
+            if cmd.observation is None and cmd.verb in (MUTATING | {"release", "move"}):
+                cmd.observation = self._observation(cmd, frame)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
@@ -1398,7 +1808,19 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            assessed = await assessment
+            if (
+                assessed.action == "allow"
+                and cmd.verb in MUTATING
+                and self._action_signature(cmd) in self._uncertain_actions
+            ):
+                assessed = replace(
+                    assessed,
+                    action="confirm",
+                    reason="this action may already have run (its outcome was uncertain); confirm before retrying",
+                    required=True,
+                )
+            verdict = await self._finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1407,6 +1829,10 @@ class Brain:
             timing.extra["risk_ms"] = round(verdict.decision_ms or 0, 1)
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
+            if self.audit is not None:
+                self.audit.event(
+                    "denied", line=cmd.raw, reason=verdict.reason, verb=cmd.verb, task=getattr(self, "task", None)
+                )
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             timing.dispatched_t = self.clock.now()
@@ -1433,12 +1859,34 @@ class Brain:
         refocus_error = refocus_error or await self._still_in_front(cmd)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
+        obs = getattr(cmd, "observation", None)
+        stale_obs = self._observation_changed(cmd, obs) if obs is not None else None
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
-        else:
-            res = await self.executor.execute(
-                replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
+        elif stale_obs:
+            res = ExecResult(cmd, error="stale_observation")
+            self.feedback.append(
+                f"{cmd.as_written} did not run: the observation changed ({stale_obs}). "
+                "Look at the fresh screenshot and plan from there."
             )
+            if self.audit is not None:
+                self.audit.event("stale_observation", line=cmd.raw, reason=stale_obs, cmd_id=None)
+        else:
+            cmd_id = self._audit_inflight(cmd, obs, timing, plan)
+            try:
+                res = await self.executor.execute(
+                    replace(cmd, args={**cmd.args, "ax_only": True}) if verdict.fast else cmd, frame
+                )
+            except asyncio.CancelledError:
+                self._audit_outcome(cmd_id, None, "cancelled while in flight")
+                raise
+            except Exception as exc:
+                self._audit_outcome(cmd_id, None, f"{type(exc).__name__}: {exc}")
+                raise
+            except BaseException as exc:
+                self._audit_outcome(cmd_id, None, type(exc).__name__)
+                raise
+            self._audit_outcome(cmd_id, res)
         if res.error == STOPPED_BEFORE_SEND:
             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
             return
@@ -1469,7 +1917,24 @@ class Brain:
             elif refocus_error := await self._still_in_front(cmd):
                 res = ExecResult(cmd, error=refocus_error)
             else:
-                res = await self.executor.execute(cmd, frame)
+                stale_again = self._observation_changed(cmd, obs) if obs is not None else None
+                if stale_again:
+                    res = ExecResult(cmd, error="stale_observation")
+                    self.feedback.append(
+                        f"{cmd.as_written} did not run: the observation changed ({stale_again}). "
+                        "Look at the fresh screenshot and plan from there."
+                    )
+                else:
+                    cmd_id = self._audit_inflight(cmd, obs, timing, plan)
+                    try:
+                        res = await self.executor.execute(cmd, frame)
+                    except asyncio.CancelledError:
+                        self._audit_outcome(cmd_id, None, "cancelled while in flight")
+                        raise
+                    except Exception as exc:
+                        self._audit_outcome(cmd_id, None, f"{type(exc).__name__}: {exc}")
+                        raise
+                    self._audit_outcome(cmd_id, res)
                 if res.error == STOPPED_BEFORE_SEND:
                     self._skip_stopped(cmd, timing, held)
                     return
@@ -1520,6 +1985,10 @@ class Brain:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
+        elif cmd.verb in MUTATING:
+            self._uncertain_actions.discard(self._action_signature(cmd))
+        if res.error is None and obs is not None and obs.frame_seq is not None:
+            self._accepted_obs_frame = obs.frame_seq
         self._finish_timing(timing)
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
@@ -1734,6 +2203,7 @@ class Brain:
         # their time against the client's reports instead.
         self._client_stale = False
         self._planned_held = set(self.gate.held)
+        self._obs_points.clear()
         self._plan_app = await self.front_bundle()
         table = self.table
         request_t = self.clock.now()
@@ -1757,6 +2227,9 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        ocr_table = (
+            bool(table) and bool(table.elements) and all(el.get("source") == "ocr" for el in table.elements.values())
+        )
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1774,6 +2247,7 @@ class Brain:
             space=self.space,
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
+            elements_ocr=ocr_table,
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
@@ -1795,6 +2269,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            ocr=ocr_table,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -1890,6 +2365,8 @@ class Brain:
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
+                if p.verb in (MUTATING | {"release", "move"}):
+                    p.observation = self._observation(p, frame)
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
@@ -2350,6 +2827,8 @@ class Brain:
     async def _run(self, task: str) -> RunResult:
         self.task = task
         start = self.clock.now()
+        if self.audit is not None:
+            self.audit.event("task_start", task=task, session=self.session_id, run=self.run_id)
         if self.tasks.active() is None:
             if self.note_task_id is None:
                 self.tasks.add(task, activate=True)
@@ -2362,6 +2841,7 @@ class Brain:
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
+        self.reconcile(self.ring.newest() or first)
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")
@@ -2586,6 +3066,15 @@ class Brain:
             commands=result.commands,
             error=result.error,
         )
+        if self.audit is not None:
+            self.audit.event(
+                "task_end",
+                task=task,
+                session=self.session_id,
+                run=self.run_id,
+                status=result.status,
+                error=result.error,
+            )
         return result
 
 

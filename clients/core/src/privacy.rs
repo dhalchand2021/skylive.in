@@ -63,12 +63,16 @@ pub struct CapturePlan {
     pub keep: Option<Vec<[f64; 4]>>,
     /// Private mode: number of the target's windows in the frame.
     pub windows: Option<u32>,
+    /// Excluded apps: these rects (global points) are blacked out of the frame.
+    pub hide: Vec<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// Private mode and the target has no on-screen window: capture nothing.
     NoTargetWindow,
+    /// Private mode and the bound app is excluded: capture nothing.
+    ExcludedTarget,
 }
 
 pub const CROP_PADDING_PT: f64 = 8.0;
@@ -104,22 +108,36 @@ pub(crate) fn private_display(binding: TargetBinding, displays: &[DisplayInfo], 
     None
 }
 
-/// Decide what one frame may show.
-pub fn plan_capture(
+/// Decide what one frame may show, with apps excluded from capture.
+/// Excluded apps' windows are never in a full-screen frame: their rects are
+/// blacked out of the region. In Private mode an excluded target shares
+/// nothing, and an excluded window of the target is never kept.
+pub fn plan_capture_excluding(
     scope: &CaptureScope,
     display_bounds: [f64; 4],
     windows: &[WindowInfo],
+    excluded: &[TargetBinding],
 ) -> Result<CapturePlan, Refusal> {
+    let hidden = |w: &WindowInfo| excluded.contains(&w.owner);
     let binding = match scope {
         CaptureScope::FullScreen { .. } => {
+            let hide = windows
+                .iter()
+                .filter(|w| w.on_screen && hidden(w) && w.rect[2] > 0.0 && w.rect[3] > 0.0)
+                .filter_map(|w| intersect(w.rect, display_bounds))
+                .collect();
             return Ok(CapturePlan {
                 region: display_bounds,
                 keep: None,
                 windows: None,
+                hide,
             });
         }
         CaptureScope::Private { binding, .. } => *binding,
     };
+    if excluded.contains(&binding) {
+        return Err(Refusal::ExcludedTarget);
+    }
     let mine: Vec<[f64; 4]> = windows
         .iter()
         .filter(|w| w.owner == binding && w.on_screen && w.rect[2] > 0.0 && w.rect[3] > 0.0)
@@ -138,16 +156,101 @@ pub fn plan_capture(
     let p = CROP_PADDING_PT;
     let region = intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds)
         .ok_or(Refusal::NoTargetWindow)?;
+    let hide = windows
+        .iter()
+        .filter(|w| w.on_screen && hidden(w) && w.owner != binding && w.rect[2] > 0.0 && w.rect[3] > 0.0)
+        .filter_map(|w| intersect(w.rect, region))
+        .collect();
     Ok(CapturePlan {
         region,
         windows: Some(mine.len() as u32),
         keep: Some(mine),
+        hide,
     })
+}
+
+/// Decide what one frame may show (no apps excluded).
+pub fn plan_capture(
+    scope: &CaptureScope,
+    display_bounds: [f64; 4],
+    windows: &[WindowInfo],
+) -> Result<CapturePlan, Refusal> {
+    plan_capture_excluding(scope, display_bounds, windows, &[])
 }
 
 /// Answers whether a pid is still the same process.
 pub trait ProcessProbe {
     fn start_time(&self, pid: u32) -> Option<u64>;
+}
+
+/// One text line from local screen OCR, its box `[x, y, w, h]` in pixels of
+/// the captured frame (origin top-left). The engine is the OS's own
+/// (Windows.Media.Ocr on Windows, Vision on macOS); no image or text leaves
+/// the computer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrLine {
+    pub text: String,
+    pub rect: [i64; 4],
+}
+
+/// Longest OCR line text, in characters.
+const MAX_OCR_TEXT: usize = 200;
+
+/// Builds the OCR element table from local OCR lines. Every row is screen
+/// text (`role: "text"`, `source: "ocr"`), untrusted like page text, never an
+/// app control. Whitespace collapses, text is capped at `MAX_TEXT` (200), and
+/// lines with no text, a positive-area box whose centre is outside the frame,
+/// or a box overlapping a secure (password) field frame are dropped. Rows are
+/// numbered in reading order, at most `MAX_ELEMENTS` (truncated when more).
+pub fn ocr_elements(lines: &[OcrLine], frame: [u32; 2], secure: &[[f64; 4]]) -> (Vec<AxElement>, bool) {
+    fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
+        a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+    }
+    let (fw, fh) = (frame[0] as i64, frame[1] as i64);
+    if fw <= 0 || fh <= 0 {
+        return (Vec::new(), false);
+    }
+    let mut found: Vec<(String, [i64; 4])> = Vec::new();
+    for line in lines {
+        let text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text: String = text.chars().take(MAX_OCR_TEXT).collect();
+        if text.is_empty() {
+            continue;
+        }
+        let [x, y, w, h] = line.rect;
+        if w <= 0 || h <= 0 {
+            continue;
+        }
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        if cx < 0 || cy < 0 || cx >= fw || cy >= fh {
+            continue;
+        }
+        let rect = [x as f64, y as f64, w as f64, h as f64];
+        if secure.iter().any(|s| overlaps(rect, *s)) {
+            continue;
+        }
+        found.push((text, line.rect));
+    }
+    // Reading order: on the same text line (within 8 px), left to right.
+    found.sort_by_key(|(_, r)| (r[1] / 8, r[0], r[1]));
+    let truncated = found.len() > MAX_ELEMENTS;
+    let table = found
+        .into_iter()
+        .take(MAX_ELEMENTS)
+        .enumerate()
+        .map(|(i, (title, [x, y, w, h]))| AxElement {
+            n: Some(i as u32 + 1),
+            role: "text".into(),
+            title: Some(title),
+            x,
+            y,
+            w,
+            h,
+            source: Some("ocr".to_string()),
+            ..Default::default()
+        })
+        .collect();
+    (table, truncated)
 }
 
 /// Checks every frame before it is sent. In Private mode the first frame from
@@ -168,6 +271,12 @@ impl FrameGuard {
     }
     pub fn tripped(&self) -> Option<&str> {
         self.tripped.as_deref()
+    }
+    /// Stop capture for the rest of the session, with this reason.
+    pub fn trip(&mut self, why: &str) {
+        if self.tripped.is_none() {
+            self.tripped = Some(why.to_string());
+        }
     }
     /// `owner` is the process the capture backend says the frame came from.
     pub fn allow(&mut self, owner: Option<TargetBinding>, probe: &dyn ProcessProbe) -> bool {
@@ -212,6 +321,15 @@ pub struct AxNode {
     /// button under "Delete Report 12? This cannot be undone." as a delete.
     pub dialog: bool,
     pub children: Vec<AxNode>,
+    /// "dom" for a web page element read from Chrome DevTools or Chromium's
+    /// accessibility tree through UI Automation; None for native rows.
+    pub source: Option<&'static str>,
+    /// A semantic locator of a DOM element (`role=button[name="Send"]`,
+    /// `#id` or `[data-testid=...]`): page text, untrusted.
+    pub locator: Option<String>,
+    /// The page's backend node id (Chrome DevTools): used only to act on a
+    /// DOM row, never sent to the brain.
+    pub backend_id: Option<i64>,
 }
 
 /// Longest `dialog` text, in characters (as on macOS).
@@ -318,16 +436,25 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             y: n.rect[1],
             w: n.rect[2],
             h: n.rect[3],
+            source: n.source.map(str::to_string),
+            locator: n.locator.clone(),
         })
         .collect();
     (table, truncated)
 }
 
-/// `client.state.frontmost_app`: the target's name when it is frontmost, else
-/// None. Another app's name never leaves the client.
-pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope) -> Option<String> {
+/// `client.state.frontmost_app`: with a target app, the target's name when
+/// it is frontmost, else None: another app's name is never sent. On the
+/// whole screen (no target), the frontmost app's own name, which per-app
+/// notes are matched by, or None when the client cannot name it.
+pub fn frontmost_for_wire(
+    frontmost: Option<TargetBinding>,
+    scope: &CaptureScope,
+    name_of: &dyn Fn(TargetBinding) -> Option<String>,
+) -> Option<String> {
     match scope {
         CaptureScope::Private { binding, name, .. } if frontmost == Some(*binding) => Some(name.clone()),
+        CaptureScope::FullScreen { .. } => frontmost.and_then(name_of),
         _ => None,
     }
 }
@@ -374,8 +501,39 @@ mod tests {
             CapturePlan {
                 region: [0.0, 0.0, 1920.0, 1080.0],
                 keep: None,
-                windows: None
+                windows: None,
+                hide: Vec::new()
             }
+        );
+    }
+
+    #[test]
+    fn excluded_apps_are_blacked_out_and_never_shared_in_private_mode() {
+        let win = |owner, rect, on_screen| WindowInfo { owner, rect, on_screen };
+        let windows = [
+            win(OTHER, [100.0, 100.0, 400.0, 300.0], true),
+            win(APP, [50.0, 50.0, 200.0, 100.0], true),
+        ];
+        let plan = plan_capture_excluding(
+            &CaptureScope::FullScreen { display: 1 },
+            [0.0, 0.0, 1024.0, 768.0],
+            &windows,
+            &[OTHER],
+        )
+        .unwrap();
+        assert_eq!(plan.region, [0.0, 0.0, 1024.0, 768.0]);
+        assert_eq!(plan.hide, vec![[100.0, 100.0, 400.0, 300.0]]);
+        assert_eq!(
+            plan_capture_excluding(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows, &[APP]),
+            Err(Refusal::ExcludedTarget)
+        );
+        assert_eq!(
+            plan_capture_excluding(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows, &[OTHER])
+                .unwrap()
+                .keep
+                .unwrap()
+                .len(),
+            1
         );
     }
 
@@ -537,11 +695,78 @@ mod tests {
 
     #[test]
     fn other_apps_names_never_reach_the_wire() {
-        assert_eq!(frontmost_for_wire(Some(APP), &private()), Some("FixtureApp".into()));
-        assert_eq!(frontmost_for_wire(Some(OTHER), &private()), None);
+        let names = |b: TargetBinding| (b == OTHER).then(|| "Notepad".to_string());
         assert_eq!(
-            frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }),
+            frontmost_for_wire(Some(APP), &private(), &names),
+            Some("FixtureApp".into())
+        );
+        assert_eq!(frontmost_for_wire(Some(OTHER), &private(), &names), None);
+        // Whole screen: the frontmost app's own name (per-app notes match
+        // it); with no target, only the app that is really in front.
+        assert_eq!(
+            frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }, &names),
+            Some("Notepad".into())
+        );
+        assert_eq!(
+            frontmost_for_wire(Some(APP), &CaptureScope::FullScreen { display: 1 }, &names),
+            None,
+            "a name the client cannot read is never guessed"
+        );
+        assert_eq!(
+            frontmost_for_wire(None, &CaptureScope::FullScreen { display: 1 }, &names),
             None
         );
+    }
+
+    #[test]
+    fn ocr_rows_are_untrusted_text_skipping_secure_fields_and_outside_lines() {
+        let line = |text: &str, rect| OcrLine {
+            text: text.into(),
+            rect,
+        };
+        let lines = [
+            line("  Search\tnow  ", [200, 120, 80, 20]),
+            line("", [0, 0, 10, 10]),
+            line("Go", [20, 10, 20, 10]),       // reading order on the top line
+            line("hunter2", [104, 56, 90, 20]), // over a secure field
+            line("Offscreen", [5000, 5000, 10, 10]),
+            line("Close", [300, 120, 40, 20]),
+        ];
+        let secure = [[100.0, 50.0, 160.0, 30.0]];
+        let (rows, truncated) = ocr_elements(&lines, [640, 400], &secure);
+        assert!(!truncated);
+        let names: Vec<_> = rows
+            .iter()
+            .map(|e| {
+                (
+                    e.n.unwrap(),
+                    e.role.as_str(),
+                    e.title.as_deref().unwrap(),
+                    e.source.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                (1, "text", "Go", Some("ocr")),
+                (2, "text", "Search now", Some("ocr")),
+                (3, "text", "Close", Some("ocr")),
+            ]
+        );
+        let wire = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(wire["role"], "text");
+        assert_eq!(wire["title"], "Go");
+        assert_eq!(wire["source"], "ocr");
+        assert!(wire.get("enabled").is_none(), "OCR rows are never controls");
+        let many: Vec<OcrLine> = (0..200)
+            .map(|i| line("word", [(i % 20) * 10, (i / 20) * 10, 8, 8]))
+            .collect();
+        let (rows, truncated) = ocr_elements(&many, [640, 400], &[]);
+        assert_eq!((rows.len(), truncated), (MAX_ELEMENTS, true));
+        let mut text = "x".repeat(300);
+        let (rows, _) = ocr_elements(&[line(&text, [0, 0, 20, 20])], [640, 400], &[]);
+        assert_eq!(rows[0].title.as_deref().unwrap().chars().count(), MAX_OCR_TEXT);
+        text.clear();
     }
 }

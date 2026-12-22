@@ -80,6 +80,26 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 
 
 @pytest.fixture(autouse=True)
+def _isolated_default_action_audit(monkeypatch):
+    """The action audit trail is local and persistent in a real data folder;
+    tests that use the shared default folder (no tmp_path data_dir) must not
+    see unresolved actions another test left there, so they get a fresh
+    in-memory trail. Tests that choose a data_dir still exercise the file."""
+    from freefall.config import Config
+    from freefall.safety.audit import ActionAudit
+
+    default = str(Config().data_dir)
+    real = ActionAudit.for_data_dir
+
+    def for_data_dir(data_dir):
+        if str(data_dir) == default:
+            return ActionAudit(None)
+        return real(data_dir)
+
+    monkeypatch.setattr(ActionAudit, "for_data_dir", staticmethod(for_data_dir))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Push to talk falls back to a speech model downloaded on this computer:
     tests never see the real models folder, or a developer's downloaded model

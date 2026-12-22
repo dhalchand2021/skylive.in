@@ -55,6 +55,18 @@ pub struct RawWindow {
     pub frame_host: bool,
 }
 
+/// The app name for an executable image path: its file name without the
+/// `.exe` suffix (`C:\...\Notepad.exe` -> `Notepad`), or None when empty.
+pub fn image_app_name(path: &str) -> Option<String> {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file)
+        .trim();
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
 /// The frame every Store (UWP) app is drawn in. It belongs to
 /// ApplicationFrameHost.exe, which all Store apps share.
 pub const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
@@ -78,6 +90,18 @@ pub const SHELL_CLASSES: [&str; 5] = [
 pub fn is_shell_window(class: &str) -> bool {
     SHELL_CLASSES.contains(&class)
 }
+
+/// The window class is Chromium's (Chrome, Edge, Vivaldi, Brave, Opera and
+/// Electron apps all create Chrome_WidgetWin_1 windows): a browser or
+/// Electron window whose DOM can be read, and whose accessibility tree UI
+/// Automation turns on when its render widget window is asked.
+pub fn is_chromium_class(class: &str) -> bool {
+    class.starts_with("Chrome_WidgetWin")
+}
+
+/// Chromium's render widget child window: the one whose UI Automation
+/// request turns the page's accessibility tree on.
+pub const CHROMIUM_RENDER_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 
 /// Window classes of a File Explorer folder window.
 pub const FOLDER_CLASSES: [&str; 2] = ["CabinetWClass", "ExploreWClass"];
@@ -192,6 +216,52 @@ pub fn exe_matches(image_path: &str, name: &str) -> bool {
         .or_else(|| want.strip_suffix(".EXE"))
         .unwrap_or(want);
     !want.is_empty() && stem.eq_ignore_ascii_case(want)
+}
+
+/// App instances excluded from capture: the visible windows whose executable
+/// matches any name (`--exclude-app NAME`, the `exclude=` setting), as their
+/// owners (pid plus start time).
+pub fn excluded_bindings(
+    windows: &[(isize, WindowInfo)],
+    names: &[String],
+    image: &dyn Fn(u32) -> Option<String>,
+) -> Vec<TargetBinding> {
+    let mut out: Vec<TargetBinding> = Vec::new();
+    for (_, w) in windows {
+        if !w.on_screen {
+            continue;
+        }
+        if !out.contains(&w.owner) && image(w.owner.pid).is_some_and(|p| names.iter().any(|n| exe_matches(&p, n))) {
+            out.push(w.owner);
+        }
+    }
+    out
+}
+
+/// The apps the tray picker offers: each distinct executable name among the
+/// visible windows, with the binding of its topmost instance, in z-order.
+pub fn running_apps(
+    windows: &[(isize, WindowInfo)],
+    image: &dyn Fn(u32) -> Option<String>,
+) -> Vec<(String, TargetBinding)> {
+    let mut out: Vec<(String, TargetBinding)> = Vec::new();
+    for (_, w) in windows {
+        if !w.on_screen {
+            continue;
+        }
+        let Some(path) = image(w.owner.pid) else {
+            continue;
+        };
+        let Some(name) = image_app_name(&path) else {
+            continue;
+        };
+        if !out.iter().any(|(n, b)| n.eq_ignore_ascii_case(&name) && *b == w.owner)
+            && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name))
+        {
+            out.push((name, w.owner));
+        }
+    }
+    out
 }
 
 /// Pick the app instance for `--private NAME`: the process of the topmost
@@ -637,7 +707,73 @@ mod tests {
     }
 
     #[test]
+    fn excluded_apps_are_their_visible_instances() {
+        let a = TargetBinding { pid: 1, start_time: 5 };
+        let b = TargetBinding { pid: 2, start_time: 6 };
+        let c = TargetBinding { pid: 3, start_time: 7 };
+        let w = |owner, on_screen| WindowInfo {
+            owner,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen,
+        };
+        let list = vec![(1, w(a, true)), (2, w(b, true)), (3, w(c, false)), (4, w(a, true))];
+        let image = |pid: u32| {
+            Some(
+                match pid {
+                    1 | 3 => r"C:\a\keepass.exe",
+                    2 => r"C:\b\notepad.exe",
+                    _ => "",
+                }
+                .to_string(),
+            )
+        };
+        let names = vec!["KeePass".to_string()];
+        assert_eq!(
+            excluded_bindings(&list, &names, &image),
+            vec![a],
+            "hidden windows and repeated instances are dropped"
+        );
+        assert!(excluded_bindings(&list, &[], &image).is_empty());
+    }
+
+    #[test]
+    fn running_apps_are_distinct_by_name_topmost_first() {
+        let a = TargetBinding { pid: 1, start_time: 5 };
+        let b = TargetBinding { pid: 2, start_time: 6 };
+        let w = |owner, on_screen| WindowInfo {
+            owner,
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen,
+        };
+        let list = vec![(1, w(b, true)), (2, w(a, true)), (3, w(b, true)), (4, w(b, false))];
+        let image = |pid: u32| {
+            Some(
+                if pid == 2 {
+                    r"C:\a\keepass.exe"
+                } else {
+                    r"C:\b\notepad.exe"
+                }
+                .to_string(),
+            )
+        };
+        assert_eq!(
+            running_apps(&list, &image),
+            vec![("keepass".to_string(), b), ("notepad".to_string(), a)]
+        );
+    }
+
+    #[test]
     fn finds_the_target_by_executable_name() {
+        assert_eq!(
+            image_app_name(r"C:\Windows\System32\notepad.exe").as_deref(),
+            Some("notepad")
+        );
+        assert_eq!(
+            image_app_name(r"C:\x\FREEFALL-Fixture.EXE").as_deref(),
+            Some("FREEFALL-Fixture")
+        );
+        assert_eq!(image_app_name(r"C:\x\.exe"), None);
+        assert_eq!(image_app_name(""), None);
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
         assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
         assert!(!exe_matches(r"C:\x\notepad++.exe", "notepad"));

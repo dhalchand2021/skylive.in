@@ -20,12 +20,25 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+#[rustfmt::skip]
+pub mod agent;
+pub mod app_notes;
 pub mod background;
 pub mod brain;
+pub mod credentials;
 pub mod frame;
+pub mod history;
 pub mod hooks;
+pub mod integrity;
 pub mod keys;
+pub mod open;
+pub mod pointer;
+pub mod sharing;
+#[rustfmt::skip]
+pub mod tray;
+pub mod theme;
 pub mod uia;
+pub mod update;
 pub mod winlist;
 
 #[cfg(windows)]
@@ -46,10 +59,15 @@ pub const CLIENT_NAME: &str = concat!(
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
         Some(name) => format!("only the windows of {name} (Private mode)"),
-        None => "your full screen (display 1)".into(),
+        None => format!("your full screen (display {})", a.display.unwrap_or(1)),
+    };
+    let hidden = if a.exclude.is_empty() {
+        String::new()
+    } else {
+        format!(" Apps hidden from capture: {}.", a.exclude.join(", "))
     };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what} with the brain at {} until this run ends.{hidden} \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
          Esc twice may not reach Freefall while a window running as administrator has focus; \
          click another window first, or close this terminal to stop.",
@@ -134,8 +152,13 @@ pub fn explain(error: String) -> String {
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
-    let monitor = win::monitor::Monitor::start()?;
+    let backends = win::backends(
+        target,
+        a.exclude.clone(),
+        a.mode == freefall_client_core::protocol::Mode::Background,
+        false,
+    )?;
+    let monitor = win::monitor::Monitor::start(None)?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),

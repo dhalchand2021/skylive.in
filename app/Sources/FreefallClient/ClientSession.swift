@@ -74,6 +74,14 @@ public struct SessionConfig {
     /// on by default). Full-screen capture only: Private mode frames never
     /// hold the drawing layer.
     public var drawingsVisible = true
+    /// Local screen OCR (Settings), off by default. When on, the OS's own
+    /// Vision engine reads screen text into an untrusted element table when
+    /// the accessibility table is empty and on full screen. No image or text
+    /// goes to a cloud OCR service.
+    public var ocr = false
+    /// Numbered Set-of-Mark markers on the copy of the screenshot sent to
+    /// the model (Settings), off by default.
+    public var setOfMark = false
     public init() {}
 }
 
@@ -266,6 +274,7 @@ public final class ClientSession {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
         }
+        if config.ocr && LocalOCR.available { c.append("ocr") }
         return c
     }
 
@@ -309,7 +318,8 @@ public final class ClientSession {
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            let key = self?.confirmKeys.removeValue(forKey: id)
+            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok, actionKey: key))
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
@@ -705,47 +715,157 @@ public final class ClientSession {
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
         if framesHeld != nil { heldFrames(nil, since: 0) }
-        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+        if config.setOfMark {
+            // The numbered copy needs the table first: its numbers must match
+            // the rows the brain gets with it (see sendMarked).
+            sendMarked(f)
+            return
+        }
+        deliver(f, jpeg: f.jpeg)
+        refreshElements(seq: f.seq, mapping: f.mapping)
+    }
+
+    /// Send one frame and its metadata (the copy may carry Set-of-Mark marks).
+    func deliver(_ f: CapturedFrame, jpeg: Data) {
+        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: jpeg))
         send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = f.mapping
+        latestFrame = (f.seq, f.jpeg)
         events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
+    }
+
+    // MARK: - Clipboard save and restore
+
+    func saveClipboard() {
+        guard savedClipboard == nil else { return }
+        let pb = NSPasteboard.general
+        var saved: [NSPasteboard.PasteboardType: Data] = [:]
+        for type in pb.types ?? [] {
+            if let d = pb.data(forType: type) { saved[type] = d }
+        }
+        if !saved.isEmpty { savedClipboard = saved }
+    }
+
+    func restoreClipboard() {
+        guard let saved = savedClipboard else { return }
+        savedClipboard = nil
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        for (type, data) in saved { pb.setData(data, forType: type) }
     }
 
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
     var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
+    /// The user's clipboard before Freefall's first copy or Insert in a task.
+    var savedClipboard: [NSPasteboard.PasteboardType: Data]?
+    /// Exact action keys of confirmations waiting for Now/Cancel.
+    var confirmKeys: [String: String] = [:]
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
+    /// The newest frame's JPEG, kept only for local OCR (never sent anywhere
+    /// else); replaced by every frame.
+    var latestFrame: (seq: UInt32, jpeg: Data)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
+
+    /// Password-field frames (global points) the OCR line at `centre` may be
+    /// read over: the bound app's fields in Private mode, else the app owning
+    /// the window at the line's centre (frames only, never a value).
+    func ocrFields(at centre: CGPoint, bound: pid_t?) -> [CGRect] {
+        if let bound { return SecureFields.rects(pid: bound) }
+        return drawLookup(centre, nil, true).fields
+    }
+
+    /// Reads the target app's accessibility table, or the local OCR table
+    /// when OCR is on and the accessibility table is empty (Private mode) or
+    /// on full screen. Runs off the main queue (never posts input).
+    func readElements(target: String?, bound: ProcessIdentity?, mapping: Mapping, jpeg: Data,
+                      secureAt: (CGPoint, pid_t?) -> [CGRect]) -> (entries: [ElementEntry<AXNode>], truncated: Bool)
+    {
+        var entries: [ElementEntry<AXNode>] = []
+        var truncated = false
+        if let target {
+            let app = AXSearch.app(target: target, bound: bound)
+            (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+        }
+        let ocrOn = config.ocr && LocalOCR.available
+        if ocrOn, target == nil || entries.isEmpty {
+            let lines = LocalOCR.recognize(jpeg: jpeg, width: mapping.shotW, height: mapping.shotH)
+            let (rows, cut) = OCRTable.rows(lines, frame: [mapping.shotW, mapping.shotH], mapping: mapping) {
+                centre in secureAt(centre, bound?.pid)
+            }
+            entries = rows.map { info in
+                ElementEntry(info: info, actionable: false,
+                             snapshot: OCRTable.snapshot(info, mapping: mapping), ref: AXNode.systemWide)
+            }
+            truncated = cut
+        }
+        return (entries, truncated)
+    }
+
+    /// With Set-of-Mark on: read the table first, draw its numbers on the
+    /// copy of the screenshot sent to the model (never on the screen), then
+    /// send the marked copy and the matching table together.
+    func sendMarked(_ f: CapturedFrame) {
+        let mapping = f.mapping
+        let target = config.targetApp
+        let ocrOn = config.ocr && LocalOCR.available
+        let bound = capturer?.bound
+        if (target == nil && !ocrOn) || (config.isPrivate && target != nil && bound == nil) {
+            deliver(f, jpeg: f.jpeg)
+            return
+        }
+        let jpeg = f.jpeg
+        axWork.async { [weak self] in
+            guard let self else { return }
+            let (entries, truncated) = self.readElements(target: target, bound: bound, mapping: mapping, jpeg: jpeg) {
+                centre, pid in self.ocrFields(at: centre, bound: pid)
+            }
+            let marks: [(Int, CGRect)] = entries.compactMap { e in
+                guard let n = e.info.n else { return nil }
+                return (n, CGRect(x: e.info.x, y: e.info.y, width: e.info.w, height: e.info.h))
+            }
+            let marked = Markers.draw(jpeg: jpeg, width: mapping.shotW, height: mapping.shotH, marks: marks) ?? jpeg
+            DispatchQueue.main.async {
+                guard self.connection.isOpen, !self.stopped, self.mayTalk else { return }
+                self.deliver(f, jpeg: marked)
+                self.publishTable(seq: f.seq, mapping: mapping, entries: entries, truncated: truncated)
+            }
+        }
+    }
 
     /// After each frame, read the target app's element table for it and send
     /// it when it changed (else a short `unchanged` note, so the brain knows
     /// the table it has still holds for this frame). Only with a target app:
     /// the table holds that app's elements and nothing else (in Private mode,
-    /// of the process instance the capture is bound to). One read at a time;
-    /// the newest frame waiting goes next.
+    /// of the process instance the capture is bound to). With local OCR on,
+    /// full-screen sessions send OCR-only tables, and Private mode falls back
+    /// to OCR when the accessibility table is empty. One read at a time; the
+    /// newest frame waiting goes next.
     func refreshElements(seq: UInt32, mapping: Mapping) {
-        guard config.targetApp != nil, !stopped else { return }
+        let target = config.targetApp
+        let ocrOn = config.ocr && LocalOCR.available
+        guard target != nil || ocrOn, !stopped else { return }
         let bound = capturer?.bound
-        if config.isPrivate && bound == nil { return }
+        if config.isPrivate && target != nil && bound == nil { return }
         if readingElements {
             pendingElements = (seq, mapping)
             return
         }
         readingElements = true
-        let target = config.targetApp
+        let jpeg = latestFrame?.jpeg ?? Data()
         axWork.async { [weak self] in
+            guard let self else { return }
             let t0 = Date()
-            let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated) = self.readElements(target: target, bound: bound, mapping: mapping, jpeg: jpeg) {
+                centre, pid in self.ocrFields(at: centre, bound: pid)
+            }
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
-                guard let self else { return }
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
@@ -945,6 +1065,10 @@ public final class ClientSession {
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if t.state == "done" || t.state == "stopped" {
+                    confirmKeys.removeAll()
+                    restoreClipboard()
+                }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -1017,13 +1141,15 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        if let key = r.action_key { confirmKeys[r.confirm_id] = key }
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
         } else {
+            let key = confirmKeys.removeValue(forKey: r.confirm_id)
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
-            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok))
+            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok, actionKey: key))
         }
     }
 
@@ -1119,7 +1245,8 @@ public final class ClientSession {
     /// limits), show it, then acknowledge. A refusal is an ordinary error
     /// (draw_secure_field, draw_limit, draw_paused); the brain only tells the
     /// model, the run goes on.
-    func runDraw(_ cmd: WireCommand, _ spec: DrawSpec, mapping: Mapping?, element: (node: AXNode, frame: CGRect)?, ticket: UUID) {
+    func runDraw(_ cmd: WireCommand, _ spec: DrawSpec, mapping: Mapping?,
+                 element: (node: AXNode?, frame: CGRect, pid: pid_t?)?, ticket: UUID) {
         func done(_ out: ExecOutcome) { if generation == ticket { finish(cmd, out) } }
         guard let o = overlay else {
             done(ExecOutcome(ok: true, via: "overlay", postedAt: clock.now()))
@@ -1163,8 +1290,8 @@ public final class ClientSession {
             // The window it sits on (it follows that window), and that app's
             // password fields: frames only, never values, never sent.
             guard let self else { return }
-            let pid = target.flatMap { Apps.find($0)?.processIdentifier } ?? element?.node.pid
-            let found = free ? (window: nil, fields: []) : self.drawLookup(center, pid, element == nil)
+            let pid = target.flatMap { Apps.find($0)?.processIdentifier } ?? element?.pid
+            let found = free ? (window: nil, fields: []) : self.drawLookup(center, pid, pid == nil || element == nil)
             let win = found.window
             let covers = SecureFields.covers(place, shape: spec.shape, fields: found.fields)
             DispatchQueue.main.async {
@@ -1181,7 +1308,7 @@ public final class ClientSession {
                     if spec.shape.isInk { start += o.model.trace(place.points, duration: drawTime) }
                 }
                 let item = DrawItem(spec: spec, place: place, start: start, drawTime: drawTime, window: win?.id,
-                                    onElement: element != nil)
+                                    onElement: element?.node != nil)
                 do {
                     try store.add(item, element: element?.node)
                 } catch DrawError.limit(let why) {
@@ -1208,6 +1335,14 @@ public final class ClientSession {
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
+        if let obs = cmd.observation {
+            let staleFrame = obs.frame_seq.map { bound in (latestFrame?.seq ?? bound) > bound } ?? false
+            let staleTable = obs.table.map { bound in lastTable?.id != bound } ?? false
+            if staleFrame || staleTable {
+                finish(cmd, ExecOutcome(ok: false, error: "stale_observation", via: "none"))
+                return
+            }
+        }
         // An Insert's `type` line, checked before any backend is picked.
         if insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
             insertPending = false
@@ -1216,6 +1351,7 @@ public final class ClientSession {
                 finish(cmd, ExecOutcome(ok: false, error: refusal, via: "none"))
                 return
             }
+            saveClipboard()
         }
         guard let backend = backend(for: cmd) else {
             finish(cmd, ExecOutcome(ok: false, error: "mode_unavailable", via: "none"))
@@ -1237,6 +1373,7 @@ public final class ClientSession {
         if case .copyRegion = command {
             // No screen point to act on, so no stale check: the picture is the
             // frame region the model chose, cut by the brain.
+            saveClipboard()
             finish(cmd, backend.copyPicture(cmd.image.flatMap { Data(base64Encoded: $0.png) }))
             return
         }
@@ -1298,6 +1435,29 @@ public final class ClientSession {
         if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
             o.model.fly(to: CGPoint(x: c.x, y: c.y))
         }
+        if entry.info.source == "ocr" {
+            // Local OCR text is screen text, not an app control: only a press
+            // clicks the centre of its box (through the same mode gate and
+            // password-field checks as a pixel click). It is never re-read
+            // through Accessibility.
+            work.async { [weak self] in
+                guard let self, self.generation == ticket else { return }
+                let out = backend.executeOcrElement(command, snapshot: entry.snapshot, mapping: mapping)
+                DispatchQueue.main.async {
+                    guard self.generation == ticket else { return }
+                    if out.ok, case .draw(let d) = command {
+                        self.runDraw(cmd, d, mapping: mapping,
+                                     element: (nil, CGRect(x: entry.snapshot.frame[0], y: entry.snapshot.frame[1],
+                                                           width: entry.snapshot.frame[2], height: entry.snapshot.frame[3]), nil),
+                                     ticket: ticket)
+                        return
+                    }
+                    if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
+                    self.finish(cmd, out)
+                }
+            }
+            return
+        }
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
@@ -1306,7 +1466,7 @@ public final class ClientSession {
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .draw(let d) = command, let area = out.area {
-                    self.runDraw(cmd, d, mapping: mapping, element: (entry.ref, area), ticket: ticket)
+                    self.runDraw(cmd, d, mapping: mapping, element: (entry.ref, area, entry.snapshot.pid), ticket: ticket)
                     return
                 }
                 if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
@@ -1369,6 +1529,8 @@ public final class ClientSession {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         insertPending = false
+        confirmKeys.removeAll()
+        restoreClipboard()
         if scope == .escape {
             voice.flush()
             escapePressed()

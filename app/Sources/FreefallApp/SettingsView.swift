@@ -109,6 +109,22 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            Section(header: FormHeader("Screen text and marks")) {
+                Toggle(isOn: $state.localOCR) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Read screen text on this Mac (OCR)")
+                        Text("Uses Apple's Vision when the accessibility table is empty, and on full screen. Text boxes are screen text, not app controls: a press clicks their box. Password fields are skipped, and nothing goes to a cloud OCR service. Off: accessibility only.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                Toggle(isOn: $state.setOfMark) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Numbered marks on the model's screenshot")
+                        Text("Draws each accessibility and OCR element's number on the copy of the screenshot sent to the model, never on your screen. Off: the copy is sent as captured.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+            }
             startupSection
             safetySection
             brainSection

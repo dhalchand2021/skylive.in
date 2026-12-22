@@ -32,6 +32,7 @@ import shutil
 import statistics
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import wave
@@ -39,7 +40,7 @@ from contextlib import AsyncExitStack, suppress
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .audio.sources import resample
+from .audio.sources import resample, write_wav
 from .config import Config
 from .console import pad
 
@@ -48,6 +49,11 @@ REQUEST = "Search for Jev, J E V. [[slnc 800]] Then open the second result."
 REQUEST_TEXT = "Search for Jev, J E V. Then open the second result."
 EXPECT_SEARCH = "Results for Jev"
 EXPECT_OPEN = "Opened Jev result 2"
+# The Windows fixture (clients/windows/src/bin/fixture.rs): a Name field and
+# a Press me button. `pressed name=Jev` on its stdout is the independent proof.
+WINDOWS_REQUEST_TEXT = "Type Jev in the name field and press the button."
+WINDOWS_EXPECT_PRESSED = "pressed name=Jev"
+WINDOWS_TARGET = "freefall-fixture"
 HEADER = struct.Struct(">BdI")
 WIRE_RATE = 24_000
 CHUNK_S = 0.04
@@ -94,11 +100,50 @@ class RunResult:
 
 # ------------------------------------------------------------------ audio
 def make_wav(text: str, out: Path) -> Path:
+    if sys.platform == "win32":
+        # The offline bench uses the scripted live and planner models, which
+        # only need a voiced request for VAD and speech timing. Pass --wav
+        # with a spoken request for real models.
+        n = int(1.2 * WIRE_RATE)
+        pcm = array.array(
+            "h", (int(0.3 * 32767 * math.sin(2 * math.pi * 220 * i / WIRE_RATE)) for i in range(n))
+        ).tobytes()
+        write_wav(out, pcm, WIRE_RATE)
+        return out
     aiff = out.with_suffix(".aiff")
     subprocess.run(["say", "-o", str(aiff), text], check=True)
     subprocess.run(["afconvert", "-f", "WAVE", "-d", f"LEI16@{WIRE_RATE}", "-c", "1", str(aiff), str(out)], check=True)
     aiff.unlink(missing_ok=True)
     return out
+
+
+def default_paths(root: Path) -> tuple[Path, Path]:
+    """The native client and fixture the bench uses when none is given."""
+    if sys.platform == "win32":
+        app_client = root / "app" / "build" / "freefall-client"
+        app_fixture = root / "app" / "build" / "FixtureApp.app"
+        dirs = [root / "clients" / "target" / "release", root / "clients" / "target" / "debug"]
+        client = next((d / "freefall-windows.exe" for d in dirs if (d / "freefall-windows.exe").is_file()), None)
+        if client is None and app_client.is_file():
+            client = app_client
+        if client is None and (found := shutil.which("freefall-windows")):
+            client = Path(found)
+        fixture = next((d / "freefall-fixture.exe" for d in dirs if (d / "freefall-fixture.exe").is_file()), None)
+        if fixture is None and app_fixture.is_dir():
+            fixture = app_fixture
+        # Tests and a mac-style checkout keep the binaries under app/build.
+        if client is None:
+            client = app_client
+        if fixture is None:
+            fixture = app_fixture
+        return client, fixture
+    return root / "app" / "build" / "freefall-client", root / "app" / "build" / "FixtureApp.app"
+
+
+def bench_missing(p: Path) -> str:
+    if sys.platform == "win32":
+        return f"missing {p}: build with cargo build -p freefall-windows --bin freefall-windows --bin freefall-fixture"
+    return f"missing {p}: build with `FREEFALL_CONFIG=debug app/scripts/bundle.sh`"
 
 
 def read_wav(path: Path) -> tuple[bytes, int]:
@@ -163,6 +208,8 @@ class Bench:
         self.hub = None
         self.port = 0
         self.server = None
+        self.fixture_proc = None
+        self.fixture_queue: asyncio.Queue[str] | None = None
 
     async def read_label(self, ident: str) -> str:
         p = await asyncio.create_subprocess_exec(
@@ -233,7 +280,75 @@ class Bench:
         self.server = await serve(self.hub.websocket, "127.0.0.1", 0, max_size=8 << 20, origins=[None])
         self.port = self.server.sockets[0].getsockname()[1]
 
+    async def calibrate_client(self, s) -> list[str]:
+        """Scripts for the offline planner on Windows (`fake:fixture`): the
+        fake model cannot see, so the one turn types into the fixture's Name
+        field and presses its button by element number, from the real AX
+        table the client just sent."""
+        els = await s.ax_query() or []
+        field = next((e for e in els if e.get("role") == "field" and e.get("enabled", True) is not False), None)
+        button = next(
+            (e for e in els if e.get("role") == "button" and e.get("title") == "Press me"),
+            None,
+        )
+        if field is None or button is None:
+            raise RuntimeError("calibration failed: the Windows fixture has no field and Press me button over AX")
+        if field.get("n") is None or button.get("n") is None:
+            raise RuntimeError("calibration failed: the Windows fixture elements have no table numbers")
+        return [f'type #{field["n"]} "Jev"\npress #{button["n"]}\ndone "pressed Jev"\n']
+
+    async def _read_fixture(self, proc) -> None:
+        assert proc.stdout is not None
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                return
+            if self.fixture_queue is not None:
+                await self.fixture_queue.put(line.decode(errors="replace").strip())
+
+    async def fixture_stop(self) -> None:
+        """Close the Windows fixture process (a fresh one opens each run)."""
+        proc, self.fixture_proc = self.fixture_proc, None
+        self.fixture_queue = None
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), 3)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+
     async def fixture_up(self) -> None:
+        if sys.platform == "win32":
+            await self.fixture_stop()
+            # A fresh fixture each run, its console hidden (the window is
+            # shown without taking the foreground when it can).
+            kwargs = {}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            proc = await asyncio.create_subprocess_exec(
+                str(self.fixture),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                **kwargs,
+            )
+            self.fixture_proc = proc
+            try:
+                line = await asyncio.wait_for(proc.stdout.readline(), 10)
+            except TimeoutError:
+                await self.fixture_stop()
+                raise RuntimeError("the Windows fixture did not come up") from None
+            if not line.startswith(b"ready pid="):
+                await self.fixture_stop()
+                raise RuntimeError(f"the Windows fixture did not come up: {line!r}")
+            self.fixture_queue = asyncio.Queue()
+            asyncio.create_task(self._read_fixture(proc))
+            await asyncio.sleep(0.3)  # let the window show before the client binds it
+            return
         subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
         await asyncio.sleep(0.5)
         subprocess.run(["open", "-g", "-n", str(self.fixture)], check=True)
@@ -243,7 +358,26 @@ class Bench:
                 return
         raise RuntimeError("FixtureApp did not come up (Accessibility permission for this terminal?)")
 
-    def client_args(self, client: str = "headless") -> list[str]:
+    def client_args(self, client: str = "headless", timeout_s: float = 30.0) -> list[str]:
+        if client not in CLIENTS:
+            raise ValueError(f"unknown client {client!r} ({', '.join(CLIENTS)})")
+        if sys.platform == "win32":
+            # The Windows client has no companion overlay: both choices run
+            # the same headless client, which stays connected for the run.
+            return [
+                str(self.freefall),
+                "--brain",
+                f"ws://127.0.0.1:{self.port}/v1/session",
+                "--mode",
+                "background",
+                "--private",
+                WINDOWS_TARGET,
+                "--stay",
+                "--seconds",
+                str(int(timeout_s) + 10),
+                "--fps",
+                "4",
+            ]
         args = [
             str(self.freefall),
             "connect",
@@ -262,18 +396,20 @@ class Bench:
         ]
         if client == "overlay":
             args.append("--overlay")  # the companion the app shows, flying to each action
-        elif client not in CLIENTS:
-            raise ValueError(f"unknown client {client!r} ({', '.join(CLIENTS)})")
         return args
 
-    async def client_up(self, log_path: Path, client: str = "headless"):
+    async def client_up(self, log_path: Path, client: str = "headless", timeout_s: float = 30.0):
         before = set(self.hub.sessions)
         async with AsyncExitStack() as startup:
             fh = startup.enter_context(log_path.open("w", encoding="utf-8"))
+            kwargs = {}
+            if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             proc = await asyncio.create_subprocess_exec(
-                *self.client_args(client),
+                *self.client_args(client, timeout_s),
                 stdout=fh,
                 stderr=subprocess.STDOUT,
+                **kwargs,
             )
 
             async def reap():
@@ -343,7 +479,7 @@ class Bench:
         self.cfg.provider = planner
         await self.fixture_up()
         tag = mode if client == "headless" else f"{mode}-{client}"
-        proc, s, fh = await self.client_up(self.out_dir / f"freefall-{tag}-{i}.log", client)
+        proc, s, fh = await self.client_up(self.out_dir / f"freefall-{tag}-{i}.log", client, timeout_s=timeout_s)
         tele = None
         guard = None
         watchdog = None
@@ -351,6 +487,9 @@ class Bench:
             guard = await assert_private(s)
             watchdog = asyncio.create_task(guard_watchdog(s, guard))
             (self.out_dir / f"frame-{tag}-{i}.jpg").write_bytes(s.ring.newest().jpeg)  # what the model will see
+            if mode == "planner" and sys.platform == "win32" and planner.startswith("fake:fixture"):
+                if not self.planner_scripts:
+                    self.planner_scripts = await self.calibrate_client(s)
             if mode == "planner":
                 tele = s.telemetry = Telemetry(self.out_dir / "runs", s.clock)
             else:
@@ -369,12 +508,23 @@ class Bench:
             while time.monotonic() < deadline:
                 if guard.tripped:
                     raise GuardTripped(guard.tripped)
-                if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
-                    r.search_done = s.clock.now()
-                if (await self.read_label("opened-label")) == EXPECT_OPEN:
-                    r.verified = s.clock.now()
-                    r.ok = True
-                    break
+                if sys.platform == "win32":
+                    # The Windows fixture reports the press on its stdout, on
+                    # its own: never from the brain's transcript.
+                    while self.fixture_queue is not None and not self.fixture_queue.empty():
+                        line = self.fixture_queue.get_nowait()
+                        if line == WINDOWS_EXPECT_PRESSED and r.verified is None:
+                            r.verified = s.clock.now()
+                            r.ok = True
+                    if r.verified is not None:
+                        break
+                else:
+                    if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
+                        r.search_done = s.clock.now()
+                    if (await self.read_label("opened-label")) == EXPECT_OPEN:
+                        r.verified = s.clock.now()
+                        r.ok = True
+                        break
                 await asyncio.sleep(0.05)
             stop.set()
             if guard.tripped:
@@ -499,7 +649,14 @@ async def assert_private(s):
     guard (its counts go in the run result). See freefall/privacy.py."""
     from .privacy import FrameGuard
 
-    els = await s.ax_query() or []
+    els = []
+    # The first UIA read on Windows can take longer than one AX timeout
+    # (the UI Automation cache is cold): retry briefly before refusing.
+    for _ in range(4):
+        els = await s.ax_query() or []
+        if els and s.ax_windows and s.ax_frame:
+            break
+        await asyncio.sleep(0.5)
     if not els or not s.ax_windows or not s.ax_frame:
         raise RuntimeError("no FixtureApp elements or windows over AX; refusing to send frames")
     guard = FrameGuard(s.ax_windows, size=tuple(s.ax_frame))
@@ -631,11 +788,12 @@ def _fmt(v, nd=0):
 
 async def bench_live(args, cfg: Config) -> int:
     root = Path(__file__).resolve().parents[2]
-    freefall = Path(args.freefall or root / "app/build/freefall-client")
-    fixture = Path(args.fixture or root / "app/build/FixtureApp.app")
+    default_client, default_fixture = default_paths(root)
+    freefall = Path(args.freefall or default_client)
+    fixture = Path(args.fixture or default_fixture)
     for p in (freefall, fixture):
         if not p.exists():
-            print(f"missing {p}: build with `FREEFALL_CONFIG=debug app/scripts/bundle.sh`")
+            print(bench_missing(p))
             return 2
     clients = [c.strip() for c in getattr(args, "clients", "headless").split(",") if c.strip()]
     if unknown := [c for c in clients if c not in CLIENTS]:
@@ -652,11 +810,13 @@ async def bench_live(args, cfg: Config) -> int:
     if args.live_provider.startswith("fake"):
         cfg.grounder = ""
     if args.planner.startswith("fake"):
-        cfg.stt = "fake:" + REQUEST_TEXT
+        cfg.stt = "fake:" + (WINDOWS_REQUEST_TEXT if sys.platform == "win32" else REQUEST_TEXT)
     if args.live_provider.startswith("fake") and args.planner.startswith("fake") and not args.decider:
         cfg.decider = "local"
     bench = Bench(cfg, freefall=freefall, fixture=fixture, out_dir=out_dir)
-    bench.planner_scripts = await bench.calibrate() if args.planner.startswith("fake:fixture") else []
+    bench.planner_scripts = (
+        await bench.calibrate() if args.planner.startswith("fake:fixture") and sys.platform != "win32" else []
+    )
     await bench.start_brain()
     results: list[RunResult] = []
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
@@ -693,7 +853,10 @@ async def bench_live(args, cfg: Config) -> int:
                     break
                 await asyncio.sleep(args.pause)
     finally:
-        subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
+        if sys.platform == "win32":
+            await bench.fixture_stop()
+        else:
+            subprocess.run(["pkill", "-x", "FixtureApp"], check=False)
         bench.server.close()
     print()
     print(table(results))

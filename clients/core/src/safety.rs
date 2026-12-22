@@ -126,12 +126,28 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// What a client answers to `confirm.request`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
+    /// A client without UI: every confirmation is denied. The default.
     #[default]
     Deny,
+    /// The page shows Now and Cancel, and the countdown denies.
+    Ask,
+    /// No UI is shown: every confirmation is approved.
     Approve,
+}
+
+/// The shorter of the brain's countdown and Settings' limit. A missing or
+/// nonsense value falls back to the other (10 s when both are).
+pub fn confirm_wait(requested: f64, limit: f64) -> f64 {
+    let cap = if limit.is_finite() && limit > 0.0 { limit } else { 10.0 };
+    let asked = if requested.is_finite() && requested > 0.0 {
+        requested
+    } else {
+        cap
+    };
+    asked.min(cap)
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?
@@ -226,5 +242,13 @@ mod tests {
         );
         assert!(check_mode(Mode::Guide, Some(Mode::Guide), true, true).is_err());
         assert_eq!(ConfirmPolicy::default(), ConfirmPolicy::Deny);
+        // The page's confirmation waits the shorter of the brain's countdown
+        // and Settings; nonsense falls back (10 s when both are).
+        assert_eq!(confirm_wait(60.0, 10.0), 10.0);
+        assert_eq!(confirm_wait(3.0, 10.0), 3.0);
+        assert_eq!(confirm_wait(-1.0, 4.0), 4.0);
+        assert_eq!(confirm_wait(f64::NAN, 0.0), 10.0);
+        assert_eq!(confirm_wait(f64::INFINITY, 5.0), 5.0);
+        assert_eq!(confirm_wait(2.0, f64::NAN), 2.0);
     }
 }

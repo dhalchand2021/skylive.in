@@ -201,6 +201,9 @@ class Command:
     # The line as the model wrote it, when `raw` was rewritten (coordinates
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
+    # The observation this line was proposed from (safety/observation.py);
+    # set by the brain before the gate, never parsed from a line.
+    observation: Any = None
 
     def summary(self) -> str:
         return self.raw

@@ -4,6 +4,7 @@
 //! here, so the mapping and the privacy rules are tested on any OS.
 
 use freefall_client_core::backend::AxAction;
+use freefall_client_core::dom as web;
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
@@ -69,6 +70,11 @@ pub mod property {
     /// Windows 10 1809 and later; added to the cache request when the
     /// system knows it (an older one refuses the id).
     pub const IS_DIALOG: i32 = 30174;
+    /// Chromium's DOM/ARIA role of a web element (UIA_AriaRolePropertyId)
+    /// and its ARIA properties string (UIA_AriaPropertiesPropertyId), read
+    /// for web content: DOM roles, names and ARIA text in the UIA path too.
+    pub const ARIA_ROLE: i32 = 30101;
+    pub const ARIA_PROPERTIES: i32 = 30102;
 
     pub const CACHED: [i32; 8] = [
         BOUNDING_RECTANGLE,
@@ -84,6 +90,10 @@ pub mod property {
     /// Cached too, each only when the system accepts it: they tell a dialog
     /// (`uia::is_dialog`), and an unknown one reads as "not a dialog".
     pub const DIALOG: [i32; 3] = [CLASS_NAME, WINDOW_IS_MODAL, IS_DIALOG];
+
+    /// Cached too, each only when the system accepts it: Chromium sets them
+    /// on web content (its ARIA role and properties); elsewhere empty.
+    pub const ARIA: [i32; 2] = [ARIA_ROLE, ARIA_PROPERTIES];
 }
 
 /// The window class of a classic Win32 dialog box (MessageBox, the common
@@ -149,6 +159,12 @@ pub struct UiaElement {
     pub is_dialog: bool,
     /// UIA_WindowIsModalPropertyId.
     pub is_modal: bool,
+    /// UIA_AriaRolePropertyId (Chromium web content: e.g. "button",
+    /// "textbox", "link"); empty elsewhere.
+    pub aria_role: String,
+    /// UIA_AriaPropertiesPropertyId (`key=value; ...`: description,
+    /// roledescription, valuetext, placeholder).
+    pub aria_properties: String,
     pub children: Vec<UiaElement>,
 }
 
@@ -160,13 +176,49 @@ fn non_empty(s: &str) -> Option<String> {
 /// node carries the app instance it belongs to and the core can drop nodes
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
+    // Chromium's ARIA role and properties mark web content: DOM roles,
+    // names and ARIA text read through UI Automation (the path without a
+    // loopback DevTools endpoint).
+    let web = !e.aria_role.trim().is_empty();
+    let aria = if web {
+        web::aria_properties(&e.aria_properties)
+    } else {
+        Vec::new()
+    };
+    let role = if web {
+        web::role_for(e.aria_role.trim()).unwrap_or_else(|| role(e.control_type))
+    } else {
+        role(e.control_type)
+    };
+    let aria_text = ["description", "roledescription"]
+        .iter()
+        .filter_map(|k| aria.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str()))
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let label = non_empty(&e.help_text).or_else(|| (!aria_text.is_empty()).then_some(aria_text));
+    let value = if e.is_password {
+        None
+    } else {
+        e.value
+            .clone()
+            .or_else(|| aria.iter().find(|(k, _)| k == "valuetext").map(|(_, v)| v.clone()))
+    };
+    let placeholder = aria
+        .iter()
+        .find(|(k, _)| k == "placeholder")
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.trim().is_empty());
+    let locator = web
+        .then(|| web::semantic_locator(web::locator_role(e.aria_role.trim()), &e.name, &e.automation_id, ""))
+        .flatten();
     AxNode {
-        role: role(e.control_type).to_string(),
+        role: role.to_string(),
         title: non_empty(&e.name),
-        label: non_empty(&e.help_text),
-        placeholder: None,
+        label,
+        placeholder,
         id: non_empty(&e.automation_id),
-        value: if e.is_password { None } else { e.value.clone() },
+        value,
         enabled: e.is_enabled,
         secure: e.is_password,
         owner: start_time(e.process_id).map(|start_time| TargetBinding {
@@ -180,6 +232,9 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         } else {
             e.children.iter().map(|c| to_ax(c, start_time)).collect()
         },
+        source: web.then_some("dom"),
+        locator,
+        backend_id: None,
     }
 }
 
@@ -226,6 +281,54 @@ pub fn locate<'a>(
         if n.role == el.role
             && (n.title.as_ref(), n.label.as_ref(), n.id.as_ref())
                 == (el.title.as_ref(), el.label.as_ref(), el.id.as_ref())
+            && close(n.rect[0], el.x)
+            && close(n.rect[1], el.y)
+            && close(n.rect[2], el.w)
+            && close(n.rect[3], el.h)
+        {
+            return Some(e);
+        }
+        e.children.iter().find_map(|c| walk(c, el, start_time, target))
+    }
+    roots.iter().find_map(|r| walk(r, el, start_time, target))
+}
+
+/// The live element of a DOM row read through UI Automation: same normalized
+/// role and accessible name, the DOM id when both know it, and a rect within
+/// 6 pixels (the DOM rect mapped from the viewport can differ by a pixel or
+/// two). Password fields and other processes are skipped as in `locate`.
+pub fn locate_dom<'a>(
+    roots: &'a [UiaElement],
+    el: &AxElement,
+    start_time: &dyn Fn(u32) -> Option<u64>,
+    target: TargetBinding,
+) -> Option<&'a UiaElement> {
+    fn walk<'a>(
+        e: &'a UiaElement,
+        el: &AxElement,
+        start_time: &dyn Fn(u32) -> Option<u64>,
+        target: TargetBinding,
+    ) -> Option<&'a UiaElement> {
+        if e.is_password || start_time(e.process_id) != Some(target.start_time) || e.process_id != target.pid {
+            return None;
+        }
+        let n = to_ax(
+            &UiaElement {
+                children: Vec::new(),
+                ..e.clone()
+            },
+            start_time,
+        );
+        let close = |a: i64, b: i64| (a - b).abs() <= 6;
+        let name_ok = match (n.title.as_deref(), el.title.as_deref()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        let id_ok = el.id.as_deref().is_none_or(|id| id == e.automation_id);
+        if n.role == el.role
+            && name_ok
+            && id_ok
             && close(n.rect[0], el.x)
             && close(n.rect[1], el.y)
             && close(n.rect[2], el.w)
@@ -357,6 +460,77 @@ mod tests {
         assert_eq!(names, vec![("field", "User".to_string()), ("button", "OK".to_string())]);
         assert_eq!(role(control::SPLIT_BUTTON), "button");
         assert_eq!(role(12345), "group");
+    }
+
+    #[test]
+    fn aria_roles_and_properties_give_dom_rows_and_locators_through_uia() {
+        let me = TargetBinding {
+            pid: 10,
+            start_time: 99,
+        };
+        let start = |pid: u32| (pid == 10).then_some(99);
+        let mut send = UiaElement {
+            control_type: control::BUTTON,
+            name: "Send report".into(),
+            is_enabled: true,
+            process_id: 10,
+            rect: [100, 100, 90, 30],
+            aria_role: "button".into(),
+            aria_properties: "description=Sends the report; roledescription=action button".into(),
+            ..Default::default()
+        };
+        send.automation_id = "send-report".into();
+        let mut pw = UiaElement {
+            control_type: control::EDIT,
+            name: "Password".into(),
+            is_password: true,
+            is_enabled: true,
+            process_id: 10,
+            rect: [100, 200, 200, 24],
+            aria_role: "textbox".into(),
+            aria_properties: "description=Your password".into(),
+            ..Default::default()
+        };
+        pw.value = Some("hunter2".into());
+        let chrome = UiaElement {
+            control_type: control::TAB_ITEM,
+            name: "Inbox".into(),
+            is_enabled: true,
+            process_id: 10,
+            rect: [10, 10, 60, 20],
+            ..Default::default()
+        };
+        let window = UiaElement {
+            control_type: control::WINDOW,
+            name: "App".into(),
+            is_enabled: true,
+            process_id: 10,
+            rect: [0, 0, 400, 300],
+            children: vec![chrome, send, pw],
+            ..Default::default()
+        };
+        let (table, _) = element_table(&[to_ax(&window, &start)], me, [400, 300]);
+        let button = table
+            .iter()
+            .find(|e| e.title.as_deref() == Some("Send report"))
+            .unwrap();
+        assert_eq!(button.role, "button");
+        assert_eq!(button.source.as_deref(), Some("dom"));
+        assert_eq!(button.locator.as_deref(), Some("role=button[name=\"Send report\"]"));
+        assert_eq!(button.label.as_deref(), Some("Sends the report; action button"));
+        // Browser chrome (no ARIA role) stays a plain accessibility row.
+        let tab = table.iter().find(|e| e.title.as_deref() == Some("Inbox")).unwrap();
+        assert_eq!(tab.source, None);
+        assert_eq!(tab.locator, None);
+        // A password field is never listed or read, even with an ARIA role.
+        assert!(!table.iter().any(|e| e.title.as_deref() == Some("Password")));
+        assert!(!format!("{table:?}").contains("hunter2"));
+        // Acting on a DOM row finds the live UIA element by role, name and rect.
+        let found = locate_dom(std::slice::from_ref(&window), button, &start, me).unwrap();
+        assert_eq!(found.name, "Send report");
+        let mut moved = button.clone();
+        moved.x += 20;
+        assert!(locate_dom(std::slice::from_ref(&window), &moved, &start, me).is_none());
     }
 
     #[test]

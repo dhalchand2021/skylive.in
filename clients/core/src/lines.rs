@@ -15,11 +15,13 @@
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
 //!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+//! Draw lines (`x-draw` in protocol/freefall-protocol.v1.json) never act:
+//! they place shapes, ink and the written answer card on the overlay,
+//! acknowledged with `observed.via` overlay, in every mode (Guide included).
+//! `point X Y ["label"]` shows a guide pointer; `clear` clears every drawing.
+//! The grammar and placements are in [`crate::draw`].
+
+use crate::draw::{self, DrawSpec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -86,7 +88,31 @@ pub enum Line {
     Open {
         target: String,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    /// Copy that part of the screenshot to the clipboard as a picture. The
+    /// picture comes with the command; no input events, but it acts.
+    Copy {
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+    },
+    /// `point X Y ["label"]`: a guide pointer on the overlay, never input.
+    Point {
+        x: i64,
+        y: i64,
+        label: Option<String>,
+    },
+    /// `point #N ["label"]`: a guide pointer at an element's centre.
+    PointElement {
+        n: u32,
+        label: Option<String>,
+    },
+    /// A draw line from `x-draw` (box, circle, arrow, pen, answer...).
+    Draw(DrawSpec),
+    /// `clear`: clear every drawing on the overlay.
+    ClearInk,
+    /// say, done, note, task, inspect, point "..." (pointer lane): nothing
+    /// is posted.
     NoInput {
         verb: String,
     },
@@ -114,7 +140,15 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(
+            self,
+            Line::NoInput { .. }
+                | Line::Wait { .. }
+                | Line::Draw(_)
+                | Line::ClearInk
+                | Line::Point { .. }
+                | Line::PointElement { .. }
+        )
     }
 }
 
@@ -126,7 +160,7 @@ fn tokens(rest: &str) -> impl Iterator<Item = &str> {
 
 /// A whole or decimal number in the i32 range, rounded half to even like the
 /// Python and Swift parsers. No exponents.
-fn int(tok: Option<&str>) -> Result<i64, String> {
+pub(crate) fn int(tok: Option<&str>) -> Result<i64, String> {
     let t = tok.ok_or("missing number")?;
     let unsigned = t.strip_prefix('-').unwrap_or(t);
     let (whole, part) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
@@ -165,7 +199,7 @@ fn is_quoted(s: &str) -> bool {
 /// The text of a line: quoted (`"` or `'`, with `\\ \" \' \n \t` escapes) or as
 /// written. An unknown escape stays as it is, so the client types exactly the
 /// text the brain checked.
-fn unquote(s: &str) -> Result<String, String> {
+pub(crate) fn unquote(s: &str) -> Result<String, String> {
     let s = s.trim();
     let Some(quote) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
         return Ok(s.into());
@@ -235,8 +269,66 @@ fn canonical(verb: &str) -> &str {
         "sleep" => "wait",
         "finish" => "done",
         "write" => "type",
+        "rect" | "rectangle" => "box",
+        "oval" => "ellipse",
+        "polyline" => "stroke",
+        "highlighter" => "marker",
+        "badge" => "step",
+        "eraser" => "erase",
+        "callout" => "card",
         v => v,
     }
+}
+
+/// The next word of a line (separated by spaces or commas) and what follows.
+fn next_word(rest: &str) -> (Option<&str>, &str) {
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+    if rest.is_empty() {
+        return (None, "");
+    }
+    let end = rest.find(|c: char| c.is_whitespace() || c == ',').unwrap_or(rest.len());
+    (Some(&rest[..end]), &rest[end..])
+}
+
+/// The optional quoted label after a point: None when absent, Err when the
+/// tail is not one short quoted string.
+fn point_label(raw: &str, what: &str) -> Result<Option<String>, String> {
+    let mut tail = raw.trim();
+    if let Some(t) = tail.strip_prefix(':') {
+        tail = t.trim();
+    }
+    if tail.is_empty() {
+        return Ok(None);
+    }
+    if !is_quoted(tail) {
+        return Err(format!("{what} takes an optional quoted label: {what} \"label\""));
+    }
+    let text = unquote(tail)?;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() > draw::MAX_LABEL || text.chars().any(char::is_control) {
+        return Err(format!("{what} takes an optional quoted label: {what} \"label\""));
+    }
+    Ok((!text.is_empty()).then_some(text))
+}
+
+/// `point X Y ["label"]`, `point #N ["label"]`, or the brain's pointer lane
+/// `point "..."`, which posts nothing.
+fn parse_point(rest: &str) -> Result<Line, String> {
+    if rest.starts_with('#') {
+        let (n, tail) = element_id(rest)?;
+        let label = point_label(tail, "point #N")?;
+        return Ok(Line::PointElement { n, label });
+    }
+    let (tx, r1) = next_word(rest);
+    let (ty, r2) = next_word(r1);
+    let (Some(tx), Some(ty)) = (tx, ty) else {
+        return Ok(Line::NoInput { verb: "point".into() });
+    };
+    let (Ok(x), Ok(y)) = (int(Some(tx)), int(Some(ty))) else {
+        return Ok(Line::NoInput { verb: "point".into() });
+    };
+    let label = point_label(r2, "point X Y")?;
+    Ok(Line::Point { x, y, label })
 }
 
 pub fn parse(line: &str) -> Result<Line, String> {
@@ -253,14 +345,38 @@ pub fn parse(line: &str) -> Result<Line, String> {
     }
     let word = word.to_ascii_lowercase();
     let right = matches!(word.as_str(), "rightclick" | "right_click");
-    let verb = canonical(&word);
-    let rest = rest.trim();
-    if verb == "focus" || (matches!(verb, "press" | "click" | "type") && rest.starts_with('#')) {
-        return element(verb, right, rest);
+    let mut verb = canonical(&word).to_string();
+    let mut rest = rest.trim();
+    if verb == "ink" {
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphabetic() || c == '_'))
+            .unwrap_or(rest.len());
+        let (sub, tail) = rest.split_at(end);
+        let subverb = canonical(&sub.to_ascii_lowercase()).to_string();
+        if sub.is_empty() || tail.starts_with(is_word) || !(draw::is_draw_verb(&subverb) || subverb == "clear") {
+            return Err("ink needs a shape: box, circle, arrow, line, pen, clear...".into());
+        }
+        verb = subverb;
+        rest = tail.trim();
+    }
+    if verb == "focus" || (matches!(verb.as_str(), "press" | "click" | "type") && rest.starts_with('#')) {
+        return element(&verb, right, rest);
+    }
+    if verb == "point" {
+        return parse_point(rest);
+    }
+    if verb == "clear" {
+        if rest.is_empty() {
+            return Ok(Line::ClearInk);
+        }
+        return Err("clear takes nothing".into());
+    }
+    if draw::DrawShape::parse(&verb).is_some() {
+        return draw::parse(&verb, rest).map(Line::Draw);
     }
     let quoted = rest.strip_prefix(':').unwrap_or(rest); // `type: "text"` is accepted too
     let mut toks = tokens(rest);
-    Ok(match verb {
+    Ok(match verb.as_str() {
         "move" => Line::Move {
             x: int(toks.next())?,
             y: int(toks.next())?,
@@ -315,7 +431,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
                 }
                 key = format!("mouse_{button}");
             }
-            if verb == "hold" {
+            if verb.as_str() == "hold" {
                 Line::Hold { key }
             } else {
                 Line::Release { key }
@@ -335,7 +451,22 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        "copy" => {
+            let (x, y, w, h) = (
+                int(toks.next())?,
+                int(toks.next())?,
+                int(toks.next())?,
+                int(toks.next())?,
+            );
+            if w < 8 || h < 8 {
+                return Err("copy needs W and H of at least 8".into());
+            }
+            if let Some(extra) = toks.next() {
+                return Err(format!("unknown copy option {extra}"));
+            }
+            Line::Copy { x, y, w, h }
+        }
+        "inspect" | "say" | "done" | "note" | "task" => Line::NoInput { verb: verb.clone() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })
@@ -474,6 +605,94 @@ mod tests {
             }
         );
         assert!(open.posts_input(), "open acts, so the mode gate applies");
+    }
+
+    #[test]
+    fn parses_copy() {
+        let copy = parse("copy 10 20 300 200").unwrap();
+        assert_eq!(
+            copy,
+            Line::Copy {
+                x: 10,
+                y: 20,
+                w: 300,
+                h: 200
+            }
+        );
+        assert_eq!(copy.point(), None, "copy has no single pointer point");
+        assert!(copy.posts_input(), "copy acts, so the mode gate applies");
+        assert!(!copy.is_element());
+        for bad in [
+            "copy 10 20 4 200",
+            "copy 10 20 300 4",
+            "copy 10 20 300",
+            "copy 1 2 8 8 x",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parses_draw_point_and_clear_lines_that_never_post_input() {
+        let boxed = parse("box 10 20 300 200 \"Save\" keep").unwrap();
+        match &boxed {
+            Line::Draw(spec) => {
+                assert_eq!(spec.shape, draw::DrawShape::Box);
+                assert_eq!(spec.nums, vec![10, 20, 300, 200]);
+                assert_eq!(spec.text.as_deref(), Some("Save"));
+                assert!(spec.keep);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!boxed.posts_input(), "drawings never act");
+        assert_eq!(parse("clear").unwrap(), Line::ClearInk);
+        assert!(!parse("clear").unwrap().posts_input());
+        assert!(parse("clear now").is_err());
+        // Aliases and the `ink` prefix.
+        assert!(matches!(parse("rect 1 2 30 40").unwrap(), Line::Draw(d) if d.shape == draw::DrawShape::Box));
+        assert!(matches!(parse("ink arrow 1 2 30 40").unwrap(), Line::Draw(d) if d.shape == draw::DrawShape::Arrow));
+        assert!(matches!(parse("ink clear").unwrap(), Line::ClearInk));
+        assert!(parse("ink sideways 1 2").is_err());
+        // `point X Y ["label"]`, `point #N ["label"]` show a guide pointer;
+        // the pointer lane `point "..."` stays a noop.
+        assert_eq!(
+            parse("point 100 200").unwrap(),
+            Line::Point {
+                x: 100,
+                y: 200,
+                label: None
+            }
+        );
+        assert_eq!(
+            parse("point 100 200 \"Save here\"").unwrap(),
+            Line::Point {
+                x: 100,
+                y: 200,
+                label: Some("Save here".into())
+            }
+        );
+        assert!(!parse("point 100 200").unwrap().posts_input());
+        assert_eq!(
+            parse("point #3 \"Save\"").unwrap(),
+            Line::PointElement {
+                n: 3,
+                label: Some("Save".into())
+            }
+        );
+        assert_eq!(
+            parse(r#"point "Show the button""#).unwrap(),
+            Line::NoInput { verb: "point".into() }
+        );
+        assert!(parse("point 100 200 label").is_err());
+        // Draw lines never post input and have no single pointer point.
+        assert_eq!(boxed.point(), None);
+        assert!(!boxed.is_element());
+        assert!(parse("box 1 2 3").is_err());
+        assert!(parse("circle 1 2").is_err());
+        assert!(parse("arrow 1 2 3").is_err());
+        assert!(parse("step 0 1 2").is_err());
+        assert!(parse("erase").is_err());
+        assert!(parse("label 1 2 \"Enter your password\"").is_err());
     }
 
     #[test]

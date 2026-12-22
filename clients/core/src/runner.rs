@@ -28,11 +28,30 @@ pub struct Args {
     pub text: Option<String>,
     pub mode: Mode,
     pub private: Option<String>,
+    /// The display to share (`--display N`); None = the primary, or for
+    /// `--private` the display showing most of the app.
+    pub display: Option<u32>,
+    /// Apps hidden from capture (`--exclude-app NAME`, the executable name).
+    pub exclude: Vec<String>,
+    /// `--drive-consent`: the user opted into Drive mode (it moves the real
+    /// pointer and types with the real keyboard).
+    pub drive_consent: bool,
     pub fake: bool,
     pub seconds: u64,
+    /// Stay connected without a request (a bench client): capture frames at
+    /// `fps` and answer the brain's commands until `--seconds` run out.
+    pub stay: bool,
+    /// Frames per second sent while staying connected (`--fps`, default 4).
+    pub fps: f64,
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Local screen OCR (`--ocr`): on-device engine only, never a cloud OCR
+    /// service; off by default.
+    pub ocr: bool,
+    /// Numbered Set-of-Mark markers on the copy of the screenshot sent to
+    /// the model (`--set-of-mark`); off by default.
+    pub set_of_mark: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -41,9 +60,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         text: None,
         mode: Mode::DryRun,
         private: None,
+        display: None,
+        exclude: Vec::new(),
+        drive_consent: false,
         fake: false,
         seconds: 30,
+        stay: false,
+        fps: 4.0,
         yes: false,
+        ocr: false,
+        set_of_mark: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -53,23 +79,44 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--text" => a.text = Some(value()?),
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
+            "--display" => {
+                let n: u32 = value()?.parse().map_err(|_| "display must be a number")?;
+                if n == 0 {
+                    return Err("display starts at 1".into());
+                }
+                a.display = Some(n);
+            }
+            "--exclude-app" => {
+                let name = value()?;
+                if name.trim().is_empty() || name.len() > 200 {
+                    return Err("--exclude-app needs an app name".into());
+                }
+                a.exclude.push(name.trim().to_string());
+            }
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--fps" => {
+                let fps: f64 = value()?.parse().map_err(|_| "fps must be a number")?;
+                if !(0.1..=30.0).contains(&fps) {
+                    return Err("fps must be between 0.1 and 30".into());
+                }
+                a.fps = fps;
+            }
+            "--stay" => a.stay = true,
+            "--drive-consent" => a.drive_consent = true,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--ocr" => a.ocr = true,
+            "--set-of-mark" => a.set_of_mark = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive moves the real pointer and types with the real keyboard: it is
+    // opt-in, as on macOS (`--drive-consent`), and the brain checks the
+    // consent in `session.create` too. Dry-run, Background and Guide need
+    // no consent; Guide never acts.
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err("drive mode needs --drive-consent (it moves your real pointer)".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -82,7 +129,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] \
+     [--mode dry-run|background|drive|guide] [--drive-consent] [--private NAME] \
+     [--display N] [--exclude-app NAME]... [--seconds N] [--stay] [--fps N] [--yes] \
+     [--ocr] [--set-of-mark]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -216,9 +266,17 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = a.drive_consent;
+    cfg.ocr = a.ocr;
+    cfg.set_of_mark = a.set_of_mark;
+    cfg.scope = CaptureScope::FullScreen {
+        display: a.display.unwrap_or(1),
+    };
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
-        let display = if cfg.platform.as_deref() == Some("windows") {
+        let display = if let Some(picked) = a.display {
+            picked
+        } else if cfg.platform.as_deref() == Some("windows") {
             match backends.capture.displays().as_slice() {
                 [] => return Err("no display".into()),
                 [only] => only.id,
@@ -245,33 +303,41 @@ pub fn run_with_output(
         output(format!("{NOT_VERIFIED} at {}", a.brain));
     }
     output(disclosure::line(&created, &disclosure::env_base_url));
-    // No request, no frame: a bare launch (the Linux menu entry, the Windows
-    // Start menu check) only checks the connection and sends no frame. The
-    // binaries give such a run the fake backends, so no screen backend (on
-    // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
-        output(NO_SCREEN_SENT.into());
-        return Ok(());
+    let outcome = if a.stay {
+        // A bench client stays without a request: it captures frames at
+        // `--fps` and answers the brain's commands until `--seconds` run
+        // out or Esc twice stops it.
+        c.capture_once()?;
+        wait_for_stay(&mut c, a)
+    } else {
+        // No request, no frame: a bare launch (the Linux menu entry, the
+        // Windows Start menu check) only checks the connection and sends no
+        // frame. The binaries give such a run the fake backends, so no screen
+        // backend (on Wayland, the screen-share dialog) is even opened.
+        let Some(text) = &a.text else {
+            output(NO_SCREEN_SENT.into());
+            return Ok(());
+        };
+        // Real runs: the user accepts the recipients before the first frame.
+        if let Some(gate) = &mut hooks.consent {
+            // A brain on another machine receives the screen itself.
+            let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
+            recipients.extend(disclosure::brain_recipient(&a.brain));
+            gate.check(&recipients, &mut output)?;
+        }
+        let sent = c.capture_once()?;
+        for line in log_lines("capture", c.log.drain(..)) {
+            output(line);
+        }
+        if !sent {
+            // A refused first capture (Private-mode plan or guard) used to leave
+            // no trace: the run exited 0 with nothing on screen (#793).
+            output("first capture sent no frame".into());
+        }
+        c.send_text(text)?;
+        let start = Instant::now();
+        wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
     };
-    // Real runs: the user accepts the recipients before the first frame.
-    if let Some(gate) = &mut hooks.consent {
-        // A brain on another machine receives the screen itself.
-        let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
-        recipients.extend(disclosure::brain_recipient(&a.brain));
-        gate.check(&recipients, &mut output)?;
-    }
-    let sent = c.capture_once()?;
-    for line in log_lines("capture", c.log.drain(..)) {
-        output(line);
-    }
-    if !sent {
-        // A refused first capture (Private-mode plan or guard) used to leave
-        // no trace: the run exited 0 with nothing on screen (#793).
-        output("first capture sent no frame".into());
-    }
-    c.send_text(text)?;
-    let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -302,6 +368,42 @@ pub fn run_with_output(
         output(line);
     }
     outcome
+}
+
+/// Stay connected without a request (a bench client): capture changed
+/// frames at `fps` and answer the brain's commands until `--seconds` run
+/// out or the user stops it (Esc twice). While the brain runs a live session
+/// the session's own frame pacing sends them.
+fn wait_for_stay<T: Transport>(c: &mut Client<T>, a: &Args) -> Result<(), String> {
+    let budget = Duration::from_secs(a.seconds);
+    let interval = Duration::from_secs_f64(1.0 / a.fps.max(0.1));
+    let start = Instant::now();
+    let mut last_frame = Instant::now();
+    loop {
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(());
+        }
+        c.poll_live()?;
+        if !c.live() && last_frame.elapsed() >= interval {
+            c.capture_once()?;
+            last_frame = Instant::now();
+        }
+        let event = c.pump(Duration::from_millis(50))?;
+        if c.stopped() {
+            return Ok(());
+        }
+        if let Some(BrainEvent::TaskUpdated(t)) = event
+            && t.state == "stopped"
+        {
+            // A stopped task is the brain's business: the bench client
+            // stays for the next request or live session.
+            let _ = c.release_input();
+        }
+        if start.elapsed() >= budget {
+            return Ok(());
+        }
+    }
 }
 
 /// Session log lines for the terminal, each with `prefix`. A run whose
@@ -757,20 +859,30 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default_and_drive_needs_opt_in_consent() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
+        assert!(!a.drive_consent);
         assert!(parse_args(&s(&["--text", "  "])).is_err());
+        // Drive moves the real pointer: refused without the explicit opt-in.
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        let a = parse_args(&s(&["--drive-consent", "--mode", "drive"])).unwrap();
+        assert_eq!((a.mode, a.drive_consent), (Mode::Drive, true));
+        // Background and Guide need no consent; Guide still never acts.
+        // Background acts only on one app: it needs --private.
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()
                 .contains("--private"),
             "full screen binds no app, so background could never act"
         );
+        let a = parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap();
+        assert_eq!((a.mode, a.drive_consent), (Mode::Background, false));
+        let a = parse_args(&s(&["--mode", "guide"])).unwrap();
+        assert_eq!((a.mode, a.drive_consent), (Mode::Guide, false));
         for mode in ["dry-run", "guide"] {
             assert!(parse_args(&s(&["--mode", mode])).is_ok(), "{mode} needs no --private");
         }
@@ -783,5 +895,23 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+        let a = parse_args(&s(&[
+            "--display",
+            "2",
+            "--exclude-app",
+            "1password",
+            "--exclude-app",
+            "keepass",
+        ]))
+        .unwrap();
+        assert_eq!(a.display, Some(2));
+        assert_eq!(a.exclude, s(&["1password", "keepass"]));
+        assert!(parse_args(&s(&["--display", "0"])).is_err());
+        assert!(parse_args(&s(&["--exclude-app", " "])).is_err());
+        let a = parse_args(&s(&["--stay", "--fps", "4", "--seconds", "12"])).unwrap();
+        assert!(a.stay && a.fps == 4.0 && a.seconds == 12);
+        assert!(parse_args(&s(&["--fps", "0"])).is_err());
+        assert!(parse_args(&s(&["--fps", "31"])).is_err());
+        assert!(parse_args(&s(&["--fps", "slow"])).is_err());
     }
 }
