@@ -183,8 +183,13 @@ _MARKED_SAFE = re.compile(r"\bpagó\b")
 
 def readings(text: str) -> list[str]:
     """`text` the four ways `risky` reads it: normalized, without combining
-    marks, and both with Cyrillic and Greek lookalike letters taken as Latin."""
-    n = normalize(text)
+    marks, and both with Cyrillic and Greek lookalike letters taken as Latin.
+
+    An underscore is read as a space here for the reason `risky` gives: it is
+    a word character, so a word boundary never finds the word in an
+    accessibility id. SENSITIVE_FIELD ends in \b(pin|key|keys|id|ids|dob|otp)\b,
+    which `ssh_key` and `my_pin` walked straight past."""
+    n = normalize(text).replace("_", " ")
     s = strip_marks(n)
     return [n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES)]
 
