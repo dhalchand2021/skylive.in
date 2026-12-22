@@ -27,6 +27,23 @@ file name, and why each did not count); titles can name your files, so edit
 them before sharing that list.
 Esc twice stops everything.
 
+Background mode can be told to leave an app alone until you bring it to the
+front. Both settings are off by default, and are read from the environment
+`freefall-windows` starts in:
+
+- `FREEFALL_BG_GUARD_TERMINALS=1` (or `true`, `yes`, `on`) covers terminals:
+  Windows Terminal, `conhost`, `OpenConsole`, `cmd`, `powershell`, `pwsh`,
+  `alacritty`, `wezterm-gui`, `mintty` and `kitty`.
+  Windows names a console window after the program in it, so list others, such
+  as `wsl` or `python`, below.
+- `FREEFALL_BG_GUARD_APPS=Code,notepad` covers the executables you list,
+  separated by commas, with or without `.exe`.
+
+Input to a covered app is refused with `off_target_window` unless the app is in
+front with a window on screen. Freefall never brings it forward itself. If you
+switch away part way through a click or key press, it finishes that press, or
+lets go of it, and sends nothing more.
+
 Command results and replies go to stdout. The exit status is 0 when the task
 is done, when you stopped it with Esc twice, or when there was no `--text`
 (a connection check); 1 when the brain stopped the task, `--seconds` ran out
