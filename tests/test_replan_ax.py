@@ -142,7 +142,9 @@ def test_a_dialog_drawn_only_in_pixels_is_asked_about():
     brain, _ = _brain(decider)
     _watch(brain, _same(2, 3, 4, 5), rects=(BANNER, BANNER, DIALOG, BANNER))
     asked = _asked(decider)
-    assert len(asked) == 2 and all(c["images"] == 1 for c in asked)  # the banner once, the dialog
+    # the banner once, the dialog — each time the frame the plan was
+    # written for goes with the changed frame (#1661 evidence)
+    assert len(asked) == 2 and all(c["images"] == 2 for c in asked)
     assert brain.replans_skipped == 2
 
 
@@ -187,5 +189,5 @@ def test_a_dialog_that_opens_is_still_asked_about_with_its_frame():
     tables = [_table(2, "e2", dialog), _table(3, "e2", dialog), _table(4, "e2", dialog)]
     _watch(brain, tables)
     asked = [c for c in decider.calls if "needs_replan" in c["questions"]]
-    assert asked and all(c["images"] == 1 for c in asked)
+    assert asked and all(c["images"] == 2 for c in asked)
     assert brain.replans_skipped == 0
