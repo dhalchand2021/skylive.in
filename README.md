@@ -549,6 +549,8 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 **What does `network (cache write failed)` mean in `freefall models`?** The list is fresh, but Freefall could not save it for offline use. Check that the `catalog` folder under your configured `data_dir` is writable, then retry with `--refresh`.
 
+**Will Freefall retry a failed model connection?** The planner can retry a temporary connection failure once per turn, only before it has sent any command from that turn to the dispatcher. A TLS certificate verification failure stops the task, even when the HTTP client reports it as a connection or read error. If an earlier action ran, check the app before repeating any steps.
+
 **Do I need Xcode?** No. The Command Line Tools build and test everything.
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
