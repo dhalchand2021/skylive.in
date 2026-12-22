@@ -1714,7 +1714,7 @@ class Session:
     async def call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
-        if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
+        if self.local and op in ("observe", "run_task", "act", "act_and_observe", "decide") and not self.capture:
             from ..capture.backends import make_backend
             from ..capture.capturer import Capturer
             from ..capture.displays import pick_display
@@ -1730,9 +1730,9 @@ class Session:
                 jpeg_quality=self.cfg.jpeg_quality,
                 gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
             ).start()
-        if self.local and op in ("act", "decide") and not await self.ring.wait_first():
+        if self.local and op in ("act", "act_and_observe", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
-        if op in ("act", "observe", "decide") and self.frames_held is not None:
+        if op in ("act", "act_and_observe", "observe", "decide") and self.frames_held is not None:
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
             raise ValueError(self.held_message())
         match op:
@@ -1744,6 +1744,8 @@ class Session:
                 return dict(
                     jpeg=f.b64(),
                     seq=f.seq,
+                    width=f.width,
+                    height=f.height,
                     label=self.status,
                     mode=self.mode,
                     tasks=await self.call("tasks"),
@@ -1779,9 +1781,11 @@ class Session:
                             log(f"refused run_task: {exc}")
                             raise
                 return await self.start(**args, user=False)  # an MCP client, not the user
-            case "act":
+            case "act" | "act_and_observe":
                 self.idle()
                 self.validate_mode(self.mode)
+                before_t = self.clock.now()
+                before_seq = self.ring.seq
 
                 async def act():
                     await self.fresh()
@@ -1789,13 +1793,33 @@ class Session:
 
                 self.job = asyncio.create_task(act())
                 try:
-                    return await self.job
+                    results = await self.job
                 except asyncio.CancelledError:
                     if asyncio.current_task().cancelling():
                         raise
                     raise ValueError("interrupted") from None
                 finally:
                     await self.label("Listening")
+                if op == "act":
+                    return results
+                wait_s = max(0.0, min(5.0, float(args.get("wait_ms", 800)) / 1000.0))
+                if wait_s > 0 and self.mode != "dry-run":
+                    await self.ring.wait_change_after(before_t, wait_s)
+                if self.frames_held is not None:
+                    raise ValueError(self.held_message())
+                f = self.ring.newest()
+                if f is None:
+                    raise ValueError("no screen frame")
+                return dict(
+                    results=results,
+                    jpeg=f.b64(),
+                    seq=f.seq,
+                    width=f.width,
+                    height=f.height,
+                    changed=f.seq > before_seq,
+                    label=self.status,
+                    mode=self.mode,
+                )
             case "decide":
                 # The newest frames go to the decider's model: the menu bar
                 # shows Thinking meanwhile, not idle (#108). A running task

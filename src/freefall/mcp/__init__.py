@@ -171,9 +171,25 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("tasks")
 
     @m.tool()
-    async def freefall_act(lines: list[str]) -> list[str]:
-        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
-        return await bridge.call("act", lines=lines)
+    async def freefall_act(
+        lines: list[str],
+        observe_after: bool = False,
+        wait_ms: int = 800,
+    ):
+        """Run validated command lines in order through safety in the current mode.
+        Grammar: click X Y [left|right|middle] [xN], double X Y, move X Y, drag X1 Y1 X2 Y2,
+        scroll X Y DX DY, type "text", press KEY[+KEY] (e.g. enter, ctrl+l, ctrl+t), wait MS.
+        Coordinates are JPEG pixels from freefall_observe (width x height).
+        Set observe_after=true to wait up to wait_ms for screen change and return the new JPEG
+        in the same call."""
+        if not observe_after:
+            return await bridge.call("act", lines=lines)
+        data = await bridge.call("act_and_observe", lines=lines, wait_ms=wait_ms)
+        jpeg = data.pop("jpeg")
+        return [
+            TextContent(type="text", text=json.dumps(data)),
+            ImageContent(type="image", data=jpeg, mimeType="image/jpeg"),
+        ]
 
     @m.tool()
     async def freefall_point(instruction: str) -> list[str]:
