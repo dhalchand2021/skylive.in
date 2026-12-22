@@ -35,7 +35,7 @@ cargo commands). It stops at the first problem:
 | Python | `make ci-python` | every test, with line coverage at or above the floor in the Makefile (macOS) |
 | Rust | `make ci-rust` | `cargo clippy -D warnings` (also for the Windows backends), every client test |
 | Swift | `make ci-swift` | `swift build` and `swift test` (macOS only) |
-| Security | `make ci-security` | gitleaks on the full history; pip-audit on every pin and lock; cargo-deny (advisories, licenses, crates.io only); actionlint, zizmor and the workflow policy; the leak scan |
+| Security | `make ci-security` | gitleaks on the full history; pip-audit on every pin and lock; cargo-deny (advisories, licenses, crates.io only); actionlint, zizmor and the workflow policy; the leak scan; the merge-conflict scan |
 
 `make fmt` formats Python and Rust and applies the safe lint fixes. The tools
 are pinned and checksum-verified into `.tools/` by `scripts/ci/tools.sh`
@@ -45,14 +45,18 @@ x86_64-pc-windows-msvc --toolchain 1.98.1`).
 
 Run `make tools` to install the full set. Individual CI targets install only
 their required binaries and share the same pinned Python tools environment
-when needed. The standalone `make ci-leaks` and `make ci-conflicts` scans
-use an existing project interpreter or Python 3.11+ on the path.
+when needed. `make ci-leaks` runs both tree scans (machine paths and personal
+emails, then merge conflict markers) and `make ci-conflicts` runs the conflict
+scan alone; both use an existing project interpreter or Python 3.11+ on the
+path.
 `make ci-workflows` checks the tool selection. To run just that check
 offline, use `sh scripts/ci/test_tools.sh`.
 
 Workflow policy (checked by `make ci-workflows`): no `pull_request_target`,
 every action pinned by full commit SHA, a read-only token by default, a
-timeout on every job, no `continue-on-error`. A test that cannot pass on
+timeout on every job, no `continue-on-error`, and every part of `make ci`
+run by a job. That last one fails the build when a new check is added to the
+gate and left to run only on a contributor's machine. A test that cannot pass on
 Windows yet is skipped by name in `tests/conftest.py` with its reason and
 issue, never the whole job.
 

@@ -172,3 +172,136 @@ def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
     text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
     problems = problems_of(gate, tmp_path, text)
     assert any("job a has no timeout-minutes" in p for p in problems), problems
+
+
+# ---------------------------------------------------------------- gate coverage
+# Every part of `make ci` must run in a CI job: a part no job runs is a check
+# that passes a pull request green and only ever runs on the contributor's
+# machine.
+CI_WORKFLOW = """\
+name: CI
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+{steps}"""
+
+MAKEFILE = """\
+ci: ci-lint ci-tests
+\t@echo "make ci: PASS"
+
+ci-lint:
+\truff check .
+
+ci-tests:
+\tpytest
+"""
+
+
+def gate_tree(tmp_path, makefile, steps):
+    """A throwaway checkout: this Makefile, and one workflow whose steps are `steps`."""
+    (tmp_path / "Makefile").write_text(makefile)
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True, exist_ok=True)
+    (workflows / "ci.yml").write_text(CI_WORKFLOW.format(steps=steps))
+    return tmp_path
+
+
+def test_every_part_of_make_ci_runs_in_a_ci_job(gate):
+    assert gate.uncovered_gate_targets() == []
+
+
+def test_the_conflict_scan_is_reached_from_a_job(gate):
+    """ci-conflicts has no job of its own: the leak-scan job runs the tree scans."""
+    assert "ci-leaks" in gate.workflow_make_targets()
+    assert "ci-conflicts" in gate.make_prerequisites(gate.ROOT / "Makefile")["ci-leaks"]
+
+
+def test_a_gate_target_no_job_runs_is_reported(gate, tmp_path):
+    root = gate_tree(tmp_path, MAKEFILE, "      - run: make ci-lint\n")
+    assert gate.uncovered_gate_targets(root) == ["Makefile: ci-tests is part of make ci but no workflow job runs it"]
+
+
+def test_a_target_only_printed_by_a_script_is_not_covered(gate, tmp_path):
+    """`echo "make ci-lint"` names the target and runs nothing: a make call is a
+    command, not a word inside one."""
+    root = gate_tree(tmp_path, MAKEFILE, "      - run: echo make ci-lint is not run here\n")
+    assert gate.uncovered_gate_targets(root) == [
+        "Makefile: ci-lint is part of make ci but no workflow job runs it",
+        "Makefile: ci-tests is part of make ci but no workflow job runs it",
+    ]
+
+
+def test_a_target_a_scheduled_workflow_runs_is_not_covered(gate, tmp_path):
+    """Coverage is what a pull request is checked by. A job that only runs on a
+    schedule does not check the pull request that changes the file."""
+    root = gate_tree(tmp_path, MAKEFILE, "      - run: make ci\n")
+    path = root / ".github" / "workflows" / "ci.yml"
+    path.write_text(path.read_text().replace("  pull_request:\n", '  schedule:\n    - cron: "0 4 * * 1"\n'))
+
+    assert gate.uncovered_gate_targets(root) == [
+        "Makefile: ci-lint is part of make ci but no workflow job runs it",
+        "Makefile: ci-tests is part of make ci but no workflow job runs it",
+    ]
+
+
+def test_a_prerequisite_of_a_target_a_job_runs_is_covered(gate, tmp_path):
+    makefile = "ci: ci-lint\nci-lint: ci-style\nci-style:\n\truff check .\n"
+    root = gate_tree(tmp_path, makefile, "      - run: make ci-lint\n")
+    assert gate.uncovered_gate_targets(root) == []
+
+
+def test_an_umbrella_target_is_covered_by_the_parts_a_job_runs(gate, tmp_path):
+    """ci-security runs no check of its own: it stands for the scans it lists."""
+    makefile = (
+        "ci: ci-security\n"
+        "ci-security: ci-leaks ci-conflicts\n"
+        "ci-leaks:\n\tpython3 scripts/ci/gate.py leaks\n"
+        "ci-conflicts:\n\tpython3 scripts/ci/gate.py conflicts\n"
+    )
+    root = gate_tree(tmp_path, makefile, "      - run: make ci-leaks\n")
+    assert gate.uncovered_gate_targets(root) == [
+        "Makefile: ci-conflicts is part of make ci but no workflow job runs it"
+    ]
+
+
+def test_a_comment_that_says_make_ci_covers_nothing(gate, tmp_path):
+    root = gate_tree(tmp_path, MAKEFILE, "      - run: echo ok  # make ci\n      # make ci\n")
+    assert sorted(gate.uncovered_gate_targets(root)) == [
+        "Makefile: ci-lint is part of make ci but no workflow job runs it",
+        "Makefile: ci-tests is part of make ci but no workflow job runs it",
+    ]
+
+
+def test_a_block_scalar_run_step_counts(gate, tmp_path):
+    root = gate_tree(tmp_path, MAKEFILE, "      - run: |\n          echo start\n          make ci-tests\n")
+    assert gate.uncovered_gate_targets(root) == ["Makefile: ci-lint is part of make ci but no workflow job runs it"]
+
+
+def test_the_make_variable_counts_as_a_call(gate, tmp_path):
+    root = gate_tree(tmp_path, MAKEFILE, "      - run: $(MAKE) ci-lint ci-tests\n")
+    assert gate.uncovered_gate_targets(root) == []
+
+
+def test_a_wrapped_prerequisite_line_still_counts(gate, tmp_path):
+    makefile = "ci: ci-lint \\\n    ci-tests\nci-lint:\n\truff check .\nci-tests:\n\tpytest\n"
+    root = gate_tree(tmp_path, makefile, "      - run: make ci-lint ci-tests\n")
+    assert gate.uncovered_gate_targets(root) == []
+
+
+def test_a_variable_is_not_a_target(gate, tmp_path):
+    makefile = "PY := .venv/bin/python\nci: ci-lint\nci-lint:\n\t$(PY) -m ruff check .\n"
+    root = gate_tree(tmp_path, makefile, "      - run: make ci-lint\n")
+    assert gate.make_prerequisites(root / "Makefile") == {"ci": {"ci-lint"}, "ci-lint": set()}
+    assert gate.uncovered_gate_targets(root) == []
+
+
+def test_a_makefile_with_no_ci_target_fails_closed(gate, tmp_path):
+    root = gate_tree(tmp_path, "test:\n\tpytest\n", "      - run: make test\n")
+    assert gate.uncovered_gate_targets(root) == ["Makefile: the ci target has no prerequisites to check"]

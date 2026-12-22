@@ -262,7 +262,7 @@ ci-swift: ci-swift-lint
 		swift build --package-path app && app/scripts/test.sh; \
 	else echo "swift: macOS only, skipped on $$(uname -s)"; fi
 
-ci-security: ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
+ci-security: ci-secrets ci-deps ci-workflows ci-leaks
 
 # Secrets anywhere in the git history (.gitleaksignore lists the reviewed false positives).
 ci-secrets: tools-gitleaks
@@ -294,7 +294,11 @@ ci-workflows: tools-python tools-actionlint
 	$(TPY)/zizmor --no-progress --min-severity low .github
 	$(TPY)/python scripts/ci/gate.py workflows
 
-ci-leaks:
+# The tree scans, run by the leak-scan job: machine paths and personal emails,
+# then merge conflict markers. docs/ is skipped by the leak scan (the website
+# is generated from a template), so the conflict scan is the only one that
+# reads it; a marker committed there has no other job that would see it.
+ci-leaks: ci-conflicts
 	$(LEAK_SCAN)
 
 # Merge conflict markers in any tracked text file, docs/ included (stdlib only).
