@@ -6,7 +6,7 @@ use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
-use crate::atspi::{self, Listed, PRESS_ACTIONS, Source};
+use crate::atspi::{self, Listed, Source};
 
 pub struct AtspiAx<S: Source> {
     pub src: S,
@@ -47,11 +47,11 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             element.label.as_ref(),
             rect,
         )
-        .ok_or("stale_target")?
-        .obj
-        .clone();
+        .ok_or("stale_target")?;
+        let preferred = atspi::press_actions(&found.role);
+        let found = found.obj.clone();
         match action {
-            AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
+            AxAction::Press => self.src.do_action(&found, preferred).map(|_| "ax-press"),
             AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
             AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
         }
