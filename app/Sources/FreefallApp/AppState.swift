@@ -466,7 +466,7 @@ final class AppState: ObservableObject {
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
             provider = saved
-            model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
+            model = BrainLaunch.provider(named: saved).resolvedModel(d.string(forKey: "model"))
         } else if Self.existingInstall(d) {
             // An install from before the first-model pick saved the provider
             // only when it changed: its implicit choice was OpenAI. Keep it
@@ -858,6 +858,22 @@ final class AppState: ObservableObject {
     /// Applies a provider or model change; replaced in tests to count calls.
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
 
+    /// The selection the Mac app will actually use if this provider is picked.
+    func modelForProvider(_ name: String, restoring previous: String? = nil) -> String {
+        let option = BrainLaunch.provider(named: name)
+        if option.name == "Demo" { return option.defaultModel }
+        let saved = name == provider ? model : defaults.string(forKey: "lastModel." + option.vendor)
+        return option.resolvedModel(previous ?? saved ?? ModelChoice.preselectedModel(provider: name))
+    }
+
+    func selectProvider(_ name: String, restoring previous: String? = nil) {
+        // On upgrade the current choice is stored only in the old provider/model pair.
+        if provider != name { defaults.set(model, forKey: "lastModel." + BrainLaunch.provider(named: provider).vendor) }
+        let next = modelForProvider(name, restoring: previous)
+        provider = name
+        model = next
+    }
+
     /// Onboarding's model cards. On Run onboarding again while connected, the
     /// running brain and session switch to the new model at once, so frames
     /// never keep going to the old company while the menu bar names the new
@@ -867,12 +883,7 @@ final class AppState: ObservableObject {
         providerPickedForMe = false  // the user chose, even the card the app had picked
         if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
         guard provider != name else { return }
-        if name == "Demo" {
-            useDemoModel()
-        } else {
-            provider = name
-            model = ModelChoice.preselectedModel(provider: name)
-        }
+        selectProvider(name)
         applyBrainSettings()
     }
 
@@ -1054,8 +1065,7 @@ final class AppState: ObservableObject {
 
     /// Onboarding's "Use the Demo model": the scripted model, no key, no network.
     func useDemoModel() {
-        provider = "Demo"
-        model = BrainLaunch.provider(named: "Demo").defaultModel
+        selectProvider("Demo")
     }
 
     /// A safe first run: a dry-run session (nothing is posted to any app) with

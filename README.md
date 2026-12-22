@@ -383,6 +383,8 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 ## Use any model
 
+The Mac app remembers your model for each provider. For example, after trying another provider, selecting **Local** again restores your Ollama model.
+
 | Provider string | Uses |
 |---|---|
 | `openai:<model>` | OpenAI Responses API, streamed |
