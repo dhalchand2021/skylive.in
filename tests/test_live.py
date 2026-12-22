@@ -1329,29 +1329,40 @@ def test_live_agent_cancels_inflight_tool_on_tool_cancel():
     asyncio.run(run())
 
 
-def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("spec", "key_account"),
+    [
+        ("gemini-live:gemini-live-1", "GEMINI_API_KEY"),
+        ("gemini-duplex:gemini-live-duplex-1", "GEMINI_API_KEY"),
+        ("openai-realtime:gpt-realtime-2.1", "OPENAI_API_KEY"),
+    ],
+)
+def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys, spec, key_account):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     async def run():
         s, _ = local_session()
         s.owner = True  # the app that started the brain names the user's Live choice
         s.emit = AsyncMock()
         try:
-            spec = "gemini-live:gemini-4-live"
             await s.receive(json.dumps({"type": "live.start", "data": {"provider": spec}}))
             assert s.live is None
             event = s.emit.await_args
             assert event.args == ("live.state",) and event.kwargs["on"] is False
             assert event.kwargs["provider"] == spec
-            assert "GEMINI_API_KEY" in event.kwargs["error"]
+            assert "Settings > Models > API keys" in event.kwargs["error"]
+            assert key_account in event.kwargs["error"]
             await s.receive(json.dumps({"type": "live.start", "data": {}}))
             assert s.live is not None
         finally:
             await s.close()
 
     asyncio.run(run())
-    assert "GEMINI_API_KEY" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert key_account in err
+    assert err.count("Live startup failed (") == 1
 
 
 def test_live_connection_failure_closes_backend_and_redacts_error(monkeypatch, capsys):

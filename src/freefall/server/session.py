@@ -1446,6 +1446,7 @@ class Session:
 
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
+        from ..live.base import MissingLiveKey
 
         if self.live is not None or self.guard_tripped():
             return
@@ -1509,12 +1510,14 @@ class Session:
                 # Say why (no key, a dead proxy) instead of a bare "cannot start".
                 # redact() scrubs URL credentials and the proxy passwords in use.
                 reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
+                if self.owner and isinstance(exc, MissingLiveKey):
+                    reason = f"Add {exc.account} in Settings > Models > API keys, then try Live again."
                 first_reason = first_reason or reason
                 print(f"Live startup failed ({redact(candidate)}): {reason}", file=sys.stderr, flush=True)
                 if backend is not None:
                     with suppress(Exception):  # keep the original startup error
                         await backend.close()
-                if n + 1 < len(candidates):
+                if not isinstance(exc, MissingLiveKey) and n + 1 < len(candidates):
                     continue
                 name = redact(spec)
                 await self.emit("live.state", on=False, provider=name, error=first_reason)

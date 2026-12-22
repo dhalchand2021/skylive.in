@@ -999,8 +999,11 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
+            self.liveDetail = l.error
+            if l.on, self.liveDetail == nil, let provider = l.provider {
+                self.liveDetail = "\(provider.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps"
+            }
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text

@@ -23,7 +23,7 @@ from websockets.exceptions import ConnectionClosed
 from ..config import ws_proxy
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage
+from .base import LiveEvent, MissingLiveKey, Usage
 
 
 def usage_from(u: dict[str, Any]) -> Usage:
@@ -52,6 +52,7 @@ class OpenAIRealtimeBackend:
     prefers_crops = True
     keep_images = 2
     vendor = "openai"
+    key_account = "OPENAI_API_KEY"
     function_call_event = "response.output_item.done"
 
     def __init__(
@@ -65,7 +66,7 @@ class OpenAIRealtimeBackend:
         transcribe: str | None = "gpt-4o-mini-transcribe",
     ):
         if not api_key:
-            raise ProviderError(f"no {self.vendor} API key")
+            raise MissingLiveKey(self.vendor, self.key_account)
         self.model = model
         self.name = f"{self.vendor}-realtime:{model}"
         self._key = api_key
