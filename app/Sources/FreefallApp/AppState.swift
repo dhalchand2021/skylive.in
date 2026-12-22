@@ -266,6 +266,21 @@ final class AppState: ObservableObject {
     /// default) and never in a quiet session.
     var liveVoice: Bool { voiceOn && !quietSessions }
 
+    /// Speech-to-text custom words (Settings > Voice): raw editor text. The
+    /// sanitized/capped list is persisted and applied only by
+    /// `applySttCustomWords()` (Save button or focus loss), never per keystroke.
+    @Published var sttCustomWordsText: String = ""
+    /// The words last saved and given to the brain.
+    private(set) var savedCustomWords: [String] = []
+    /// The editor's parsed words (what Save would persist).
+    var sttCustomWords: [String] { BrainLaunch.parseCustomWords(sttCustomWordsText) }
+    /// True when the editor differs from what was last saved.
+    var sttCustomWordsDirty: Bool { sttCustomWords != savedCustomWords }
+    /// Set when Save ran during a task: the brain restart waits for it to end.
+    @Published var pendingBrainRestart = false
+    /// Short caption in Settings when a saved change waits for a running task.
+    @Published var sttCustomWordsNote: String?
+
     var speechSettings: SpeechSettings {
         SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
@@ -331,7 +346,9 @@ final class AppState: ObservableObject {
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
     @Published var status: ConnectionStatus = .off
-    @Published var label: BuddyState = .idle
+    @Published var label: BuddyState = .idle {
+        didSet { if label != oldValue { applyPendingBrainRestartIfIdle() } }
+    }
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
     @Published var listening = false
@@ -517,6 +534,9 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
+        let storedCustomWords = BrainLaunch.normalizeCustomWords(d.stringArray(forKey: "sttCustomWords") ?? [])
+        sttCustomWordsText = storedCustomWords.joined(separator: "\n")
+        savedCustomWords = storedCustomWords
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
@@ -813,7 +833,7 @@ final class AppState: ObservableObject {
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          customWords: self.savedCustomWords, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -855,8 +875,44 @@ final class AppState: ObservableObject {
         DispatchQueue.global().async { self.brain.stop() }
     }
 
-    /// Applies a provider or model change; replaced in tests to count calls.
+    /// Applies a provider, model, voice or custom-words change; replaced in
+    /// tests to count calls.
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
+
+    // MARK: - Custom words
+
+    /// True while a task is running: restarting the brain now would stop it.
+    var hasActiveTask: Bool {
+        TaskBook.activeIndex(session: brainSession, in: tasks) != nil
+            || label == .thinking || label == .working || label == .waiting
+    }
+
+    /// Save the custom words typed in Settings and apply them to the brain.
+    /// Called by the Save button (or focus loss), never per keystroke.
+    /// While a task runs, the words are persisted and the restart is deferred
+    /// until the task finishes (or the next connect).
+    func applySttCustomWords() {
+        let words = sttCustomWords
+        guard words != savedCustomWords else { return }
+        savedCustomWords = words
+        defaults.set(words, forKey: "sttCustomWords")
+        guard !hasActiveTask else {
+            pendingBrainRestart = true
+            sttCustomWordsNote = "Saved. The new words apply after the current task finishes."
+            return
+        }
+        pendingBrainRestart = false
+        sttCustomWordsNote = nil
+        applyBrainSettings()
+    }
+
+    /// Runs a custom-words restart that was deferred while a task was running.
+    func applyPendingBrainRestartIfIdle() {
+        guard pendingBrainRestart, !hasActiveTask else { return }
+        pendingBrainRestart = false
+        sttCustomWordsNote = nil
+        applyBrainSettings()
+    }
 
     /// Onboarding's model cards. On Run onboarding again while connected, the
     /// running brain and session switch to the new model at once, so frames
@@ -968,6 +1024,10 @@ final class AppState: ObservableObject {
                 self.needsDisclosure = true
                 self.showDisclosure()
                 return
+            }
+            if self.pendingBrainRestart {  // a fresh brain already has the saved words
+                self.pendingBrainRestart = false
+                self.sttCustomWordsNote = nil
             }
             self.rememberedTaskIDs.removeAll()
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
@@ -1500,7 +1560,12 @@ final class AppState: ObservableObject {
             remember(task: t.title)
         }
         HistoryStore.save(tasks, session: brainSession)
+        // A First Look that just ended is cleared here before a deferred
+        // custom-words restart runs, so brainSettingsChanged() sees
+        // !disclosureAccepted && !firstLook and stops the Demo brain instead
+        // of connecting and opening the disclosure prematurely.
         demoProgress(t)
+        applyPendingBrainRestartIfIdle()
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {

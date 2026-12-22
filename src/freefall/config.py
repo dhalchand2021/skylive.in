@@ -69,6 +69,30 @@ FREEFALL_ENVS = {
 # A config file is a page of settings, not a data file: cap what is read so a
 # path that is a device or a runaway file cannot be pulled into memory.
 MAX_CONFIG_BYTES = 1024 * 1024
+MAX_STT_CUSTOM_WORDS = 100
+
+
+def normalize_stt_custom_words(values: Any) -> list[str]:
+    """Clean custom words: strings only, trimmed, non-empty, deduped
+    case-insensitively (first spelling wins), capped at MAX_STT_CUSTOM_WORDS."""
+    if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+        raise ValueError(f"config 'stt_custom_words' must be a list of strings, got {values!r}")
+    words: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        word = raw.strip()
+        if not word:
+            continue
+        key = word.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        words.append(word)
+        if len(words) >= MAX_STT_CUSTOM_WORDS:
+            break
+    return words
+
+
 CWD_CONFIG = Path("freefall.toml")
 CONFIG_PATHS = [
     Path.home() / ".config" / "freefall" / "config.toml",
@@ -105,6 +129,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "provider",
         "stt",
         "stt_early",
+        # Custom STT words go into transcription prompts and rewrite
+        # transcripts, so a cloned repo may not set them.
+        "stt_custom_words",
         # Live mode streams screen frames and the microphone to live_provider,
         # and sends screen crops to the grounder.
         "live_provider",
@@ -256,6 +283,7 @@ class Config:
     # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
     # = detect. Sent to the transcription call and named in the planner prompt.
     stt_language: str = ""
+    stt_custom_words: list[str] = field(default_factory=list)
     partial_every_s: float = 1.0
     # Start transcribing in the pause before push to talk is released (or the
     # VAD closes an utterance), so the transcript is ready sooner
@@ -306,6 +334,9 @@ class Config:
     kept_local: list[str] = field(default_factory=list, repr=False, compare=False)
     # How the app's planner choice and the user's config met (`_app_provider`).
     provider_note: str = field(default="", repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self.stt_custom_words = normalize_stt_custom_words(self.stt_custom_words)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -464,6 +495,15 @@ def _coerce(current: Any, raw: str, env: str = "") -> Any:
     return raw
 
 
+def _stt_custom_words_from_env(raw: str) -> list[str]:
+    """FREEFALL_STT_CUSTOM_WORDS accepts one word per line or commas (the
+    Settings editor writes one per line). Only this variable splits newlines;
+    other list variables keep their comma-separated meaning."""
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    parts = [item.strip() for line in lines for item in line.split(",") if item.strip()]
+    return normalize_stt_custom_words(parts)
+
+
 class ConfigError(ValueError):
     """A config file could not be opened or parsed."""
 
@@ -576,7 +616,10 @@ def load_config(
         env = f"FREEFALL_{f.name.upper()}"
         raw = os.environ.get(env)
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
+            if f.name == "stt_custom_words":
+                setattr(cfg, f.name, _stt_custom_words_from_env(raw))
+            else:
+                setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw, env))
             named.add(f.name)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
@@ -584,6 +627,7 @@ def load_config(
             named.add(name)
     if overrides:
         named |= _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    cfg.stt_custom_words = normalize_stt_custom_words(cfg.stt_custom_words)
     if app_provider and not (overrides or {}).get("provider"):
         _app_provider(cfg, app_provider, "provider" in named)
         named.add("provider")

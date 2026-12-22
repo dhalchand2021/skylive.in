@@ -311,8 +311,8 @@ def test_gemini_stt_mocked(monkeypatch):
     assert seen["mime"] == "audio/wav"
 
 
-def _stt_capture(monkeypatch, spec, env=None):
-    """Transcribe through a mocked endpoint and return (text, headers seen)."""
+def _stt_capture(monkeypatch, spec, env=None, config=None):
+    """Transcribe through a mocked endpoint and return (text, request seen)."""
     from unittest.mock import patch
 
     import httpx
@@ -329,12 +329,13 @@ def _stt_capture(monkeypatch, spec, env=None):
     def handler(req: httpx.Request) -> httpx.Response:
         seen["url"] = str(req.url)
         seen["auth"] = req.headers.get("authorization")
+        seen["content"] = req.content
         return httpx.Response(200, json={"text": "open notes"})
 
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
         with patch.object(stt_mod, "client", return_value=mock_client):
-            rec = stt_mod.make_stt(spec, Config())
+            rec = stt_mod.make_stt(spec, config or Config())
             text = asyncio.run(rec.transcribe(tone(0.1), RATE))
     finally:
         asyncio.run(mock_client.aclose())
@@ -421,3 +422,312 @@ def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
 
     asyncio.run(run())
     assert len(seen) == 1, "the long one never left the Mac"
+
+
+def _form_field(content: bytes, name: str):
+    import re
+
+    match = re.search(rb'name="' + name.encode() + rb'"\r?\n\r?\n(.*?)\r?\n--', content, re.S)
+    return match.group(1).decode("utf-8") if match else None
+
+
+def test_apply_custom_words_corrects_near_matches_and_keeps_punctuation():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("deploy Kubernetis, then check.", ["Kubernetes"]) == "deploy Kubernetes, then check."
+    assert apply_custom_words("deploy to Kubernetis", ["Kubernetes"]) == "deploy to Kubernetes"
+    assert apply_custom_words("open visual studio kode", ["Visual Studio Code"]) == "open Visual Studio Code"
+
+
+@pytest.mark.parametrize("custom_words", [["Velora", "Veloro"], ["Veloro", "Velora"]])
+def test_apply_custom_words_fuzzy_tie_is_order_independent(custom_words):
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("Open Velori.", custom_words) == "Open Velori."
+    assert apply_custom_words("Open veloro.", custom_words) == "Open Veloro."
+    assert apply_custom_words("Open Velorax.", custom_words) == "Open Velora."
+
+
+def test_apply_custom_words_phrase_fuzzy_tie_does_not_rewrite_shorter_word():
+    from freefall.audio.stt import apply_custom_words
+
+    assert (
+        apply_custom_words("open visual studoi", ["Visual Studio", "Visual Studox", "Visual Studoy", "Visuals"])
+        == "open visual studoi"
+    )
+
+
+def test_apply_custom_words_keeps_combining_marks_with_their_word():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("रवि", ["रवि"]) == "रवि"
+    assert apply_custom_words("रवाना", ["रवि"]) == "रवाना"
+
+
+def test_apply_custom_words_matches_nfd_text_to_nfc_custom_word():
+    import unicodedata
+
+    from freefall.audio.stt import apply_custom_words
+
+    nfd = unicodedata.normalize("NFD", "open café")
+    assert nfd != "open café"
+    assert apply_custom_words(nfd, ["Café"]) == "open Café"
+
+
+def test_apply_custom_words_corrects_custom_words_embedded_in_cjk_tokens():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("打开freefall", ["Freefall"]) == "打开Freefall"
+    assert apply_custom_words("打开 freefall", ["Freefall"]) == "打开 Freefall"
+    assert apply_custom_words("在kubernetes中", ["Kubernetes"]) == "在Kubernetes中"
+    assert apply_custom_words("部署，kubernetes。", ["Kubernetes"]) == "部署，Kubernetes。"
+    assert apply_custom_words("豆包seed", ["豆包Seed"]) == "豆包Seed"
+    assert apply_custom_words("用豆包seed", ["豆包Seed"]) == "用豆包Seed"
+    assert apply_custom_words("在freefall和kubernetes中", ["Freefall", "Kubernetes"]) == "在Freefall和Kubernetes中"
+    assert apply_custom_words("用豆包seed", ["Seed", "豆包Seed"]) == "用豆包Seed"
+    assert apply_custom_words("打开freefall", ["Freefall", "Fall"]) == "打开Freefall"
+    assert apply_custom_words("打开cafe\u0301", ["Café"]) == "打开Café"
+    assert apply_custom_words("打开c++", ["C++"]) == "打开C++"
+    assert apply_custom_words("打开c++语言", ["C++"]) == "打开C++语言"
+    # Korean particles, Japanese iteration mark, Thai, multi-char casefold, and untouched NFD prefix.
+    assert apply_custom_words("freefall을 열어줘", ["Freefall"]) == "Freefall을 열어줘"
+    assert apply_custom_words("kubernetes에서", ["Kubernetes"]) == "Kubernetes에서"
+    assert apply_custom_words("時々freefall", ["Freefall"]) == "時々Freefall"
+    assert apply_custom_words("เปิดfreefall", ["Freefall"]) == "เปิดFreefall"
+    assert apply_custom_words("打开straße", ["Strasse"]) == "打开Strasse"
+    assert apply_custom_words("打开i\u0307stanbul", ["İstanbul"]) == "打开İstanbul"
+    assert apply_custom_words("か\u3099freefall", ["Freefall"]) == "か\u3099Freefall"
+
+
+def test_apply_custom_words_never_fuzzy_matches_or_splits_unspaced_script_tokens():
+    import unicodedata
+
+    from freefall.audio.stt import _is_unspaced_script, _near_match, apply_custom_words
+
+    assert _is_unspaced_script("打") and _is_unspaced_script("あ") and _is_unspaced_script("カ")
+    assert _is_unspaced_script("을") and _is_unspaced_script("々") and _is_unspaced_script("ｶ")
+    assert _is_unspaced_script("ㄅ") and _is_unspaced_script("ก") and _is_unspaced_script("ກ")
+    assert _is_unspaced_script("ក") and _is_unspaced_script("က")
+    assert not _is_unspaced_script("a") and not _is_unspaced_script("र")
+    assert not _near_match("打开freefall", "Freefall")
+    assert not _near_match("kubernetes에서", "Kubernetes")
+    assert apply_custom_words("打开kubernetis", ["Kubernetes"]) == "打开kubernetis"
+    assert apply_custom_words("用豆包sead", ["豆包Seed"]) == "用豆包sead"
+    assert apply_custom_words("kubernetis에서", ["Kubernetes"]) == "kubernetis에서"
+    assert apply_custom_words("打开freefalls", ["Freefall"]) == "打开freefalls"
+    assert apply_custom_words("用myfreefall", ["Freefall"]) == "用myfreefall"
+    assert apply_custom_words("用豆包seeds", ["豆包Seed"]) == "用豆包seeds"
+    assert apply_custom_words("打开freefall", ["Fall"]) == "打开freefall"
+    assert apply_custom_words("打开maß", ["Ass"]) == "打开maß"
+    assert apply_custom_words("用gpt4写", ["GPT"]) == "用gpt4写"
+    # Unchanged matches must keep NFD bytes intact.
+    assert apply_custom_words("豆包か\u3099", ["豆包"]) == "豆包か\u3099"
+    nfd = unicodedata.normalize("NFD", "打开 café")
+    assert apply_custom_words(nfd, ["Freefall"]) == nfd
+
+
+def test_iter_words_keeps_c_plus_plus_c_sharp_and_apostrophes():
+    from freefall.audio.stt import _iter_words, apply_custom_words
+
+    assert [w for _, _, w in _iter_words("C++ C# don't don\u2019t Freefall")] == [
+        "C++",
+        "C#",
+        "don't",
+        "don\u2019t",
+        "Freefall",
+    ]
+    assert apply_custom_words("i use c++ and c#", ["C++", "C#"]) == "i use C++ and C#"
+    assert apply_custom_words("they say don't loudly", ["Don't"]) == "they say Don't loudly"
+
+
+def test_apply_custom_words_exact_case_insensitive_matches_adopt_spelling():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("tell tess and anna", ["Tess", "Anna"]) == "tell Tess and Anna"
+    assert (
+        apply_custom_words("ask jev about kubernetes and groq", ["Jev", "Kubernetes", "Groq"])
+        == "ask Jev about Kubernetes and Groq"
+    )
+    assert apply_custom_words("open freefall", ["Freefall"]) == "open Freefall"
+    # Exact matches still work even when the word is a common English word.
+    assert apply_custom_words("open the windows", ["Windows"]) == "open the Windows"
+
+
+def test_apply_custom_words_never_rewrites_common_words_for_short_names():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("yes, delete it", ["Tess"]) == "yes, delete it"
+    assert apply_custom_words("open Safari and Mail", ["Anna"]) == "open Safari and Mail"
+    assert apply_custom_words("make a new note", ["Mike"]) == "make a new note"
+    assert apply_custom_words("save the file", ["Dave"]) == "save the file"
+    assert apply_custom_words("running late", ["Kate"]) == "running late"
+    assert apply_custom_words("grow the window", ["Groq"]) == "grow the window"
+    assert apply_custom_words("next tab", ["Nest"]) == "next tab"
+
+
+def test_apply_custom_words_leaves_unrelated_words_untouched():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("the cat sat on the mat", ["car"]) == "the cat sat on the mat"
+    assert apply_custom_words("the cat sat on the mat", ["Jev"]) == "the cat sat on the mat"
+    assert apply_custom_words("open Safari now", ["OpenAI"]) == "open Safari now"
+    assert apply_custom_words("nothing here", []) == "nothing here"
+    # Common English words are never fuzzy-replaced, even by a 6+ letter word.
+    assert apply_custom_words("open the window", ["Windows"]) == "open the window"
+
+
+def test_near_match_checks_length_before_folding_repeats():
+    from freefall.audio.stt import _near_match
+
+    # Folding would make these alike, but the raw lengths are under 6 letters.
+    assert not _near_match("Tesss", "Tess")
+    assert not _near_match("Annaaa", "Anna")
+    assert not _near_match("Jeeeev", "Jev")
+    # Raw lengths pass 6, but folding collapses below the post-fold guard.
+    assert not _near_match("aaaaaa", "aaaaab")
+    # Doubled letters still count once for genuinely long words.
+    assert _near_match("Kubernetes", "Kuberneetes")
+
+
+def test_apply_custom_words_normalizes_and_caps_entries():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("open jeff", ["  ", "", "\t"]) == "open jeff"
+    assert apply_custom_words("open jeff", [" Jev "]) == "open jeff"  # short words only match exactly
+    assert apply_custom_words("open jev", [" Jev "]) == "open Jev"
+    assert apply_custom_words("jev and JEV", ["Jev", "jev"]) == "Jev and Jev"
+    first_hundred = [f"Term{i:03d}" for i in range(100)]
+    assert apply_custom_words("term000 and term099", first_hundred) == "Term000 and Term099"
+    assert apply_custom_words("zanzibarian", first_hundred + ["Zanzibarian"]) == "zanzibarian"
+
+
+def test_config_custom_words_normalization_env_and_toml(tmp_path, monkeypatch):
+    import pytest
+
+    from freefall.config import MAX_STT_CUSTOM_WORDS, Config, load_config
+
+    path = tmp_path / "custom.toml"
+    path.write_text('stt_custom_words = [" Jev ", "jev", "", "Kubernetes"]\n', encoding="utf-8")
+    assert load_config(path).stt_custom_words == ["Jev", "Kubernetes"]
+
+    empty = tmp_path / "empty.toml"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("FREEFALL_STT_CUSTOM_WORDS", "Jev\nKubernetes, jev , ")
+    assert load_config(empty).stt_custom_words == ["Jev", "Kubernetes"]
+    monkeypatch.delenv("FREEFALL_STT_CUSTOM_WORDS")
+    words = [f"Word{i}" for i in range(150)]
+    assert len(load_config(empty, {"stt_custom_words": words}).stt_custom_words) == MAX_STT_CUSTOM_WORDS
+
+    with pytest.raises(ValueError, match="stt_custom_words"):
+        Config(stt_custom_words="not a list")
+    with pytest.raises(ValueError, match="stt_custom_words"):
+        load_config(path, {"stt_custom_words": "not a list"})
+    bad = tmp_path / "bad.toml"
+    bad.write_text('stt_custom_words = "Jev"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="stt_custom_words"):
+        load_config(bad)
+
+
+def test_a_cloned_repo_config_cannot_set_custom_words(tmp_path, monkeypatch, capsys):
+    import freefall.config as config
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    user = tmp_path / "user.toml"
+    user.write_text('stt_custom_words = ["UserWord"]\n', encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_PATHS", [user, config.CWD_CONFIG])
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("FREEFALL_STT_CUSTOM_WORDS", raising=False)
+    (repo / "freefall.toml").write_text('stt_custom_words = ["RepoWord"]\nmax_turns = 7\n', encoding="utf-8")
+    cfg = config.load_config()
+    assert cfg.stt_custom_words == ["UserWord"] and cfg.max_turns == 7
+    assert "stt_custom_words" in capsys.readouterr().err
+    # The user's own config (or --config) and the real environment still set it.
+    assert config.load_config(user).stt_custom_words == ["UserWord"]
+    assert config.load_config(repo / "freefall.toml").stt_custom_words == ["RepoWord"]
+    monkeypatch.setenv("FREEFALL_STT_CUSTOM_WORDS", "EnvWord")
+    assert config.load_config().stt_custom_words == ["EnvWord"]
+
+
+def test_only_stt_custom_words_env_splits_newlines(tmp_path, monkeypatch):
+    from freefall.config import load_config
+
+    empty = tmp_path / "empty.toml"
+    empty.write_text("", encoding="utf-8")
+    monkeypatch.setenv("FREEFALL_STT_CUSTOM_WORDS", "Jev\nKubernetes, jev , ")
+    monkeypatch.setenv("FREEFALL_EXCLUDE_BUNDLE_IDS", "com.a.app\ncom.b.app,com.c.app")
+    cfg = load_config(empty)
+    assert cfg.stt_custom_words == ["Jev", "Kubernetes"]
+    # Other list env vars keep the standard comma-only meaning (no newline
+    # splitting and no trimming).
+    assert cfg.exclude_bundle_ids == ["com.a.app\ncom.b.app", "com.c.app"]
+
+
+def test_openai_compatible_stt_sends_custom_words_prompt(monkeypatch):
+    from freefall.config import Config
+
+    cfg = Config(stt_custom_words=["Jev", "Kubernetes"])
+    text, seen = _stt_capture(monkeypatch, "openai-compatible:local-stt", config=cfg)
+    assert text == "open notes"
+    assert _form_field(seen["content"], "prompt") == "Jev, Kubernetes"
+
+
+def test_openai_stt_sends_custom_words_prompt(monkeypatch):
+    from freefall.config import Config
+
+    cfg = Config(stt_custom_words=["Jev"])
+    _, seen = _stt_capture(monkeypatch, "openai:gpt-4o-mini-transcribe", {"OPENAI_API_KEY": "test-key"}, config=cfg)
+    assert _form_field(seen["content"], "prompt") == "Jev"
+
+
+def test_openai_compatible_stt_omits_empty_prompt(monkeypatch):
+    from freefall.config import Config
+
+    _, seen = _stt_capture(monkeypatch, "openai-compatible:local-stt", config=Config())
+    assert _form_field(seen["content"], "prompt") is None
+    _, seen = _stt_capture(monkeypatch, "openai-compatible:local-stt", config=Config(stt_custom_words=["  ", ""]))
+    assert _form_field(seen["content"], "prompt") is None
+
+
+def test_gemini_stt_prompt_and_post_correction_include_custom_words(monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    seen = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        seen["prompt"] = body["contents"][0]["parts"][1]["text"]
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": "I opened jev on Kubernetis"}]}}]}
+        )
+
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with patch.object(stt_mod, "client", return_value=mock_client):
+            rec = stt_mod.make_stt("gemini:gemini-3.5-flash-lite", Config(stt_custom_words=["Jev", "Kubernetes"]))
+            text = asyncio.run(rec.transcribe(tone(0.1), RATE))
+    finally:
+        asyncio.run(mock_client.aclose())
+
+    assert text == "I opened Jev on Kubernetes"
+    assert "Jev" in seen["prompt"] and "Kubernetes" in seen["prompt"]
+    assert seen["prompt"].startswith(stt_mod.GeminiTranscription._PROMPT)
+
+
+def test_voice_pipeline_post_corrects_fake_stt_transcripts(tmp_path):
+    from freefall.audio import make_stt
+    from freefall.config import Config
+
+    path = tmp_path / "speech.wav"
+    write_wav(path, silence(0.3) + tone(2.0) + silence(0.8), RATE)
+    cfg = Config(stt="fake:open jev in kubernetis", stt_custom_words=["Jev", "Kubernetes"])
+    finals = []
+    pipe = VoicePipeline(make_stt(cfg.stt, cfg), None, on_final=finals.append)
+    asyncio.run(pipe.run(wav_chunks(path, realtime=False)))
+    assert finals == ["open Jev in Kubernetes"]
