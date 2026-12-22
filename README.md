@@ -9,12 +9,48 @@
 <p align="center">
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Omarchy-Hyprland%20%2B%20Quickshell-E85D2A" alt="Omarchy: Hyprland + Quickshell">
+  <img src="https://img.shields.io/badge/Rust-Companion%20Daemon-black?logo=rust" alt="Rust Companion Daemon">
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Windows-preview-0078D4" alt="Windows preview">
   <img src="https://img.shields.io/badge/Linux-preview-555555" alt="Linux preview">
 </p>
 
-<p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
+<p align="center"><b>Freefall for Omarchy — ultra-low-latency Linux Wayland companion built in Rust + Quickshell.</b></p>
+
+> [!NOTE]
+> **About this fork:** [`freefall-omarchy-optimized`](https://github.com/takuya-fujimura/freefall-omarchy-optimized) is an **Omarchy-optimized** fork of [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall). Alongside upstream's macOS app and Python brain, it adds a native **Rust + Quickshell Wayland companion** tailored for **Omarchy (Hyprland)** — live-themed from `~/.local/state/omarchy/current/theme/colors.toml`, with razor-sharp Omarchy UI, a native Omarchy Top Bar widget (`WidgetButton` + `PopupCard`), speculative vision pre-warm, zero-disk PipeWire voice capture, and pure-Rust `/dev/uinput` pointer execution.
+
+<p align="center">
+  <img src="clients/linux-companion/assets/omarchy-demo.gif" alt="Freefall for Omarchy animated UI tour: Onboarding, Popover, 7-pane Settings, and Drop pointer Bezier flight" width="760">
+</p>
+
+| Onboarding (7-Step Wizard) | Popover | 7-Pane Settings |
+| :---: | :---: | :---: |
+| <img src="clients/linux-companion/assets/omarchy-onboarding.png" alt="Freefall for Omarchy Onboarding" width="280"> | <img src="clients/linux-companion/assets/omarchy-popover.png" alt="Freefall for Omarchy Popover" width="215"> | <img src="clients/linux-companion/assets/omarchy-settings.png" alt="Freefall for Omarchy Settings" width="305"> |
+
+### Quickstart on Omarchy
+
+```bash
+git clone https://github.com/takuya-fujimura/freefall-omarchy-optimized && cd freefall-omarchy-optimized
+
+# 1. Build the Rust companion daemon
+cd clients/rust-agent && cargo build --release && cd ../..
+
+# 2. (Optional) Install the Omarchy Top Bar widget
+cp -r clients/linux-companion/omarchy-plugin ~/.config/omarchy/plugins/freefall.companion
+
+# 3. Launch Freefall Companion (starts loopback daemon + Wayland Drop overlay)
+./clients/linux-companion/freefall-companion start
+```
+
+- **Full Omarchy setup, Hyprland keybindings, `/dev/uinput` permissions, and architecture:** [`clients/linux-companion/README.md`](clients/linux-companion/README.md)
+- **Model-agnostic:** Works with any OpenAI-compatible Vision LLM and STT endpoint (local vLLM / llama.cpp / OpenRouter / OpenAI, `http://` or `https://` with TLS).
+- **Safe by default:** Starts in **Dry-run** mode, blocks destructive/out-of-bounds actions in a Rust safety gate, and stores config at `$XDG_CONFIG_HOME/freefall/config.json` (`0600`).
+
+---
+
+<p align="center"><b>Upstream Freefall: The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
 
 <p align="center">
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">

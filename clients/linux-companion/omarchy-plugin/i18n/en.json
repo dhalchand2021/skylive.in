@@ -1,0 +1,15 @@
+{
+  "tooltip.running": "Freefall (%1) — Click for menu",
+  "tooltip.stopped": "Freefall (Stopped) — Click to start",
+  "status.running": "Running",
+  "status.stopped": "Stopped",
+  "action.start": "Start Freefall",
+  "action.stop": "Quit Freefall",
+  "action.panel": "Toggle Panel",
+  "action.voice": "Voice Talk",
+  "action.abort": "Stop Task / Clear",
+  "action.settings": "Settings (Local LLM)...",
+  "action.onboarding": "Onboarding...",
+  "section.mode": "Execution Mode",
+  "section.shortcuts": "Shortcuts"
+}

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Freefall · Test workspace</title>
+<style>
+body{font:18px system-ui;background:#f0f3f7;color:#203147;max-width:900px;margin:5vh auto;padding:0 24px}
+section{background:white;border:1px solid #cbd6e4;border-radius:14px;padding:24px;margin:16px 0}
+button,input,select{font:inherit;padding:10px 16px;margin:6px;border-radius:7px;border:1px solid #99aac2}
+button{color:white;background:#234e86;cursor:pointer}button:hover{background:#3268ab}
+output{display:block;font:16px monospace;margin:12px 0;min-height:24px}
+h2{font-size:20px}label{margin-right:18px}input:focus,button:focus{outline:3px solid #e58428}
+</style>
+<h1>Test workspace</h1>
+<section>
+<h2>Library</h2>
+<form id="search"><input placeholder="Search library" aria-label="Search library" autocomplete="off"><button>Search</button></form>
+<div id="items"></div>
+<output id="selection"></output>
+<button id="pin">Pin selection</button><button id="open">Open selection</button>
+<output id="record"></output>
+</section>
+<section>
+<h2>Settings</h2>
+<button id="settings">Show settings</button>
+<div id="options" hidden>
+<label><input type="checkbox" id="compact">Compact</label>
+<label><input type="checkbox" id="alerts">Alerts</label>
+<button id="save">Save settings</button>
+</div>
+<output id="saved"></output>
+</section>
+<section>
+<h2>Scratchpad</h2>
+<input id="note" placeholder="Note" aria-label="Note"><button id="store">Store note</button>
+<output id="stored"></output>
+</section>
+<script>
+const el = id => document.getElementById(id);
+let selected = "";
+function show(query) {
+  selected = "";
+  el("items").replaceChildren();
+  el("selection").value = "No selection";
+  for (const name of ["Amber", "Birch", "Coral"]) {
+    if (!name.toLowerCase().includes(query.toLowerCase())) continue;
+    const button = document.createElement("button");
+    button.textContent = name;
+    button.onclick = () => {
+      selected = name;
+      el("selection").value = "Selected " + name;
+    };
+    el("items").append(button);
+  }
+  if (!el("items").children.length) el("items").textContent = "No matches";
+}
+el("search").onsubmit = event => {event.preventDefault(); show(event.target.elements[0].value);};
+for (const action of ["pin", "open"]) el(action).onclick = () => {
+  el("record").value = selected ? action + " " + selected : "Select an item first";
+};
+el("settings").onclick = () => {el("options").hidden = false;};
+el("save").onclick = () => {
+  el("saved").value = "Saved: " + ["compact","alerts"].filter(id => el(id).checked).join(", ");
+};
+el("store").onclick = () => {el("stored").value = "Stored: " + el("note").value;};
+window.onpageshow = () => {
+  document.querySelectorAll("input").forEach(input => {input.checked = false; if (input.type === "text") input.value = "";});
+  document.querySelectorAll("output").forEach(out => {out.value = "";});
+  el("options").hidden = true;
+  show("");
+};
+</script>
+</html>
