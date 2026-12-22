@@ -44,6 +44,22 @@ def doctor(monkeypatch, capsys):
     return run
 
 
+def test_doctor_shows_the_display_argument_even_when_device_ids_are_reversed(doctor, monkeypatch):
+    from freefall.capture import displays
+    from freefall.types import DisplayGeometry
+
+    monitors = [
+        DisplayGeometry(2, 0, 0, 1920, 1080, 1, is_main=True),
+        DisplayGeometry(1, -1280, 0, 1280, 720, 1, is_main=False),
+    ]
+    monkeypatch.setattr(displays, "list_displays", lambda: monitors)
+    _, output = doctor()
+    assert "--display 1 (id 2 main): origin (0,0)" in output
+    assert "--display 2 (id 1): origin (-1280,0)" in output
+    assert displays.pick_display(1) is monitors[0]
+    assert displays.pick_display(2) is monitors[1]
+
+
 @pytest.mark.parametrize("provider", ["gemini:selected", "google:selected"])
 def test_ping_uses_configured_model_even_with_alias(doctor, provider):
     calls, output = doctor("--ping", provider=provider)

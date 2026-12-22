@@ -779,10 +779,11 @@ def cmd_doctor(args) -> int:
 
         print("\nDisplays:")
         unit = "px" if sys.platform == "win32" else "pt"
-        for d in list_displays():
+        for index, d in enumerate(list_displays(), 1):
             main = " main" if d.is_main else ""
             print(
-                f"  id {d.display_id}{main}: origin ({d.x:.0f},{d.y:.0f}) {d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
+                f"  --display {index} (id {d.display_id}{main}): origin ({d.x:.0f},{d.y:.0f}) "
+                f"{d.width_pt:.0f}x{d.height_pt:.0f} {unit} @{d.scale:g}x"
             )
         cx, cy = cursor_position()
         print(f"  cursor at ({cx:.0f},{cy:.0f})")
@@ -1460,7 +1461,9 @@ def build_parser() -> argparse.ArgumentParser:
             metavar="VENDOR=ENV",
             help="read VENDOR's key from env var ENV (e.g. anthropic=MY_CLAUDE_KEY)",
         )
-        sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
+        sp.add_argument(
+            "--display", type=int, help="0 = display under cursor (default), N = position shown by freefall doctor"
+        )
         sp.add_argument(
             "--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)"
         )
