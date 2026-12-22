@@ -514,6 +514,26 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 
+### What Freefall keeps on your Mac
+
+Everything Freefall stores is in `~/.freefall`, plus a `runs/` folder where you start it unless `--runs-dir` says otherwise. Nothing in this table leaves the Mac, and this is the whole list.
+
+| Path | Holds | Grows | Safe to delete |
+|---|---|---|---|
+| `app-notes.json` | Your per-app notes, at most 10 apps of 5 notes | No | Yes, or run `freefall notes clear` |
+| `app-notes.json.lock` | Empty file that keeps two writers apart | No | Only while Freefall is not running |
+| `tasks.sqlite` | Tasks, notes and history written by the command line | One row per task and note | Yes, and the history goes with it |
+| `catalog/<vendor>.json` | The last model list fetched, kept for offline use | No, one file per vendor | Yes, it is fetched again |
+| `runs/*.jsonl` | One timing log per session, with typed text | Newest 50 kept, older ones removed | Yes |
+| `control-<port>.json`, `control-<port>.sock` | Where the app finds its brain, and the token for it | No, removed when the brain stops | Only while Freefall is not running |
+| `acting.lock` | Keeps two agents from typing into the same screen | No | Only while Freefall is not running |
+| `chatgpt-workdir/` | The working folder handed to the Codex CLI for a ChatGPT plan | Whatever that CLI writes there | Yes, while Freefall is not running |
+| `memory.json` | The recent tasks and stated preferences the app sends with the prompt | No, 12 tasks and 12 preferences | Yes, or clear it in Settings |
+
+Speech models are not in this folder: they go to `models/` on Linux and to `~/Library/Application Support/Freefall/models` on macOS, one folder per model, and can be removed in Settings > Voice. Your keys are in the login Keychain, never in a file.
+
+Uninstalling the app leaves all of the above. To remove everything Freefall wrote, quit it, delete `~/.freefall` and `~/Library/Application Support/Freefall`, and delete the Freefall entry in Keychain Access.
+
 ## Safety
 
 Freefall acts for you and stays out of your way, and you can always stop it:
