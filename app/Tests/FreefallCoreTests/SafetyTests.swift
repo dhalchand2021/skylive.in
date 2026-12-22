@@ -121,6 +121,30 @@ import Testing
         #expect(d == [.ignore, .ignore, .ignore, .interrupt])
     }
 
+    @Test func suppressedMouseMoveDoesNotInterruptWhileExplicitInputStillDoes() {
+        var a = InputArbiter()
+        a.suppressMouseMove(until: 11.5)
+        // Passive pointer moves right after clicking Now are ignored.
+        let moves = run(&a, [
+            (ObservedInput(kind: .mouseMove, time: 10.0, x: 0, y: 0), true),
+            (ObservedInput(kind: .mouseMove, time: 10.1, x: 20, y: 0), true),
+            (ObservedInput(kind: .mouseMove, time: 10.2, x: 40, y: 0), true),
+            (ObservedInput(kind: .mouseMove, time: 11.4, x: 80, y: 0), true),
+        ])
+        #expect(moves == [.ignore, .ignore, .ignore, .ignore])
+        // Explicit user input still interrupts immediately during the grace window.
+        #expect(a.observe(ObservedInput(kind: .keyDown, keyCode: 0, time: 10.5), agentBusy: true) == .interrupt)
+        #expect(a.observe(ObservedInput(kind: .mouseDown, time: 10.6), agentBusy: true) == .interrupt)
+        #expect(a.observe(ObservedInput(kind: .scroll, time: 10.7), agentBusy: true) == .interrupt)
+        // Once the grace window ends, motion requires a fresh moveThreshold burst.
+        let after = run(&a, [
+            (ObservedInput(kind: .mouseMove, time: 11.55, x: 100, y: 0), true),
+            (ObservedInput(kind: .mouseMove, time: 11.60, x: 110, y: 0), true),
+            (ObservedInput(kind: .mouseMove, time: 11.65, x: 120, y: 0), true),
+        ])
+        #expect(after == [.ignore, .ignore, .interrupt])
+    }
+
     @Test func escapeTwiceKillsEvenWhenIdle() {
         var a = InputArbiter()
         let esc = Keys.escapeKeyCode
