@@ -166,4 +166,9 @@ def test_live_and_mcp_act_refuse_the_line_before_it_gets_a_command_id(monkeypatc
 
     sent, confirmed, ids = asyncio.run(go())
     assert sent == [] and ids == 0
-    assert confirmed == ["type (1001 characters) (refused: too long for Windows Drive)"]
+    # One result per line the caller sent: the refused type line stops the
+    # batch, and `press return` is reported as not run rather than dropped.
+    assert confirmed == [
+        "type (1001 characters) (refused: too long for Windows Drive)",
+        "press return (skipped: an earlier line was refused)",
+    ]

@@ -347,7 +347,12 @@ def test_guide_refuses_open_lines_from_act():
     async def run():
         async with client(mode="guide") as (ws, s):
             out = await s.call("act", lines=['open "Safari"', "scroll 10 10 0 40"])
-            assert out == ['open "Safari" (refused: guide mode never acts)']  # the batch stops at the first refusal
+            # The batch stops at the first refusal, and the line it stopped is
+            # reported too: the caller gets one result per line it sent.
+            assert out == [
+                'open "Safari" (refused: guide mode never acts)',
+                "scroll 10 10 0 40 (skipped: an earlier line was refused)",
+            ]
             assert not s.acted
 
     asyncio.run(run())
