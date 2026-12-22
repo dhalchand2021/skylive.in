@@ -123,6 +123,7 @@ def _key_vendor(spec: str) -> str | None:
         "off",  # push to talk turned off (audio/stt.py OffSTT)
         "nemotron",
         "ollama",
+        "omlx",
         "lmstudio",
         "vllm",
         "openai-compatible",
@@ -346,7 +347,10 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
         httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
         httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
     ):
-        for vendor in ("ollama", "lmstudio", "vllm"):
+        # oMLX and vLLM share port 8000. Probe oMLX only when selected,
+        # so doctor does not send its optional key on unrelated checks.
+        selected, _ = split_spec(cfg.provider)
+        for vendor in ("ollama", "lmstudio", "omlx" if selected == "omlx" else "vllm"):
             try:
                 url = cfg.base_url(vendor)
             except ValueError as exc:
@@ -367,6 +371,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
 
 LOCAL_SERVERS = {
     "ollama": ("Ollama", "ollama serve"),
+    "omlx": ("oMLX", "start the oMLX server"),
     "lmstudio": ("LM Studio", "start the server in LM Studio"),
     "vllm": ("vLLM", "vllm serve <model>"),
 }
@@ -399,6 +404,7 @@ APP_PROVIDERS = {
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
     "local": "ollama",
+    "omlx": "omlx",
     "demo": "fake",
 }
 # Set by Freefall.app on the brain it starts: the key env var names it supplied

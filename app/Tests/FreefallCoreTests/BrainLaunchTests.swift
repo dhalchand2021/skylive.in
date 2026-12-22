@@ -224,3 +224,16 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
 }
+
+extension BrainLaunchTests {
+    @Test func omlxPlanner() {
+        let data = Data(#"{"data":[{"id":"text","model_type":"llm"},{"id":"org/vision","model_type":"vlm"},{"id":"unknown"}]}"#.utf8)
+        #expect(BrainLaunch.omlxVisionModels(data) == ["org/vision"])
+        #expect(BrainLaunch.omlxVisionModels(Data()) == [])
+        #expect(BrainLaunch.spec(provider: "oMLX", model: "org/vision") == "omlx:org/vision")
+        #expect(Disclosure.recipients(provider: "oMLX", liveProvider: nil, openAIKey: false).isEmpty)
+        let remote = "https://gpu.lan/v1"
+        #expect(Disclosure.notesRecipient(provider: "oMLX", model: nil, localBaseURL: remote) == "the oMLX server at gpu.lan")
+        #expect(Disclosure.recipient(spec: "omlx:m", baseURL: { _ in remote }) == "the oMLX server at gpu.lan")
+    }
+}

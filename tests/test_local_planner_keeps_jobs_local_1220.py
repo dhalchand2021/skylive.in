@@ -41,7 +41,7 @@ def test_defaults_are_hosted():
     assert HOSTED_STT.startswith("openai:")
 
 
-@pytest.mark.parametrize("provider", ["ollama:qwen3-vl:8b", "lmstudio:m", "vllm:m", "openai-compatible:m"])
+@pytest.mark.parametrize("provider", ["ollama:qwen3-vl:8b", "omlx:m", "lmstudio:m", "vllm:m", "openai-compatible:m"])
 def test_a_local_planner_keeps_the_safety_check_and_voice_local(env, provider):
     if provider.startswith("openai-compatible"):
         env.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:9000/v1")

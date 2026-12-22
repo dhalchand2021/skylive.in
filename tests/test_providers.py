@@ -115,6 +115,20 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_omlx_streams_with_its_own_optional_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "ok"}}]}]))
+    cfg = cfg_with(monkeypatch, OMLX_API_KEY="", OPENAI_COMPATIBLE_API_KEY="other-gateway")
+    assert collect(get_provider("omlx:mlx-community/vision", cfg)) == ["ok"]
+    assert str(seen[0].url) == "http://127.0.0.1:8000/v1/chat/completions"
+    assert "authorization" not in seen[0].headers
+    body = json.loads(seen[0].content)
+    assert body["model"] == "mlx-community/vision"
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    monkeypatch.setenv("OMLX_API_KEY", "fixture-omlx")
+    collect(get_provider("omlx:vision", cfg))
+    assert seen[1].headers["authorization"] == "Bearer fixture-omlx"
+
+
 def test_ollama_uses_ollama_api_key_when_set(mock, monkeypatch):
     # public #1276, #1283.
     seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 1\n"}}]}]))

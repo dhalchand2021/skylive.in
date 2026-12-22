@@ -74,3 +74,20 @@ def test_local_servers_sends_bearer_auth_when_ollama_api_key_is_set(monkeypatch)
     assert seen_headers[11434] == f"Bearer {token}"
     assert seen_headers[1234] is None and seen_headers[8000] is None
     assert status_with_key["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
+
+
+def test_doctor_checks_omlx_only_when_selected(monkeypatch):
+    monkeypatch.setenv("OMLX_API_KEY", "fixture-omlx")
+    monkeypatch.setenv("FREEFALL_OMLX_BASE_URL", "http://127.0.0.1:8123/v1")
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.port, request.headers.get("authorization")))
+        return httpx.Response(200, json={"data": [{"id": "vision"}]})
+
+    transport = httpx.MockTransport(handler)
+    assert "omlx" not in dict(asyncio.run(_local_servers(Config(), transport)))
+    assert all(port != 8123 and key != "Bearer fixture-omlx" for port, key in seen)
+    status = dict(asyncio.run(_local_servers(Config(provider="omlx:vision"), transport)))
+    assert status["omlx"] == "reachable at http://127.0.0.1:8123/v1 (1 models)"
+    assert seen[-1] == (8123, "Bearer fixture-omlx")
