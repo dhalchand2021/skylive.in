@@ -19,6 +19,7 @@ public enum Disclosure {
         case "vercel": return "Vercel"
         case "groq": return "Groq"  // speech-to-text
         case "jev", "typesafe": return "TypeSafe"  // the Jev safety check
+        case "drex": return "Nace"  // the Drex safety check
         default: return nil
         }
     }
@@ -82,7 +83,7 @@ public enum Disclosure {
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
         if offlineSpecs.contains(vendor) { return nil }
         if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
-        if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
+        if vendor == "jev" || vendor == "typesafe" || vendor == "drex", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
@@ -143,6 +144,7 @@ public enum Disclosure {
         switch vendor {
         case "gemini-decision", "gemini": return "Google"  // gemini:gemini-decision-2 too
         case "jev", "typesafe": return rest.hasPrefix("openrouter:") ? "OpenRouter" : "TypeSafe"
+        case "drex": return rest.hasPrefix("openrouter:") ? "OpenRouter" : "Nace"
         case "structured":
             guard let inner = rest.split(separator: ":").first else { return nil }
             return inner.lowercased() == "openai" ? nil : company(vendor: String(inner))

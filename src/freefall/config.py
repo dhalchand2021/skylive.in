@@ -38,6 +38,8 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "ollama": ["OLLAMA_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
+    # Nace Drex (decide/drex.py); DREX_API_KEY is the name Nace's docs also use.
+    "nace": ["NACE_API_KEY", "DREX_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
     "dexter": ["FREEFALL_DEXTER_KEY"],
@@ -499,8 +501,9 @@ def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
 # prefix ("openrouter:google/..." goes to Google, "openrouter:anthropic/..."
 # to Anthropic), so the vendor alone does not say who gets the screen.
 ROUTING_VENDORS = frozenset({"openrouter", "vercel"})
-# Specs that wrap another spec: "structured:<provider spec>", "jev:openrouter:<model>".
-WRAPPING_VENDORS = {"structured": "structured", "jev": "jev", "typesafe": "jev"}
+# Specs that wrap another spec: "structured:<provider spec>", "jev:openrouter:<model>",
+# "drex:openrouter:<model>".
+WRAPPING_VENDORS = {"structured": "structured", "jev": "jev", "typesafe": "jev", "drex": "drex"}
 
 
 def _service(spec: str) -> tuple[str, ...]:

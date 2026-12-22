@@ -136,12 +136,13 @@ def _key_vendor(spec: str) -> str | None:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
-    if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
+    if vendor in {"jev", "typesafe", "drex"} and rest.startswith("openrouter:"):
         return "openrouter"
     return {
         "openai-decisions": "openai",
         "decisions": "openai",
         "jev": "typesafe",
+        "drex": "nace",
         "gemini-decision": "gemini",
         "claude": "anthropic",
         "google": "gemini",
@@ -799,6 +800,7 @@ def cmd_doctor(args) -> int:
         "vercel",
         "openai-compatible",
         "typesafe",
+        "nace",
         "deepgram",
     ):
         src = cfg.api_key_source(vendor)

@@ -289,6 +289,8 @@ import Testing
         #expect(r(["structured:openrouter:google/gemini-2.5-flash"]) == ["OpenRouter (Google model)"])
         #expect(r(["jev:openrouter:typesafe/jev-1.14"]) == ["OpenRouter"])
         #expect(r(["jev"]) == ["TypeSafe"])
+        #expect(r(["drex"]) == ["Nace"])
+        #expect(r(["drex:openrouter:nace-ai/drex-max-v2"]) == ["OpenRouter"])
         #expect(r(["groq:whisper-large-v3"]) == ["Groq"])
         #expect(r(["someco:model"]) == ["someco"])  // unknown here: named by its id, never left out
         #expect(r([Disclosure.unknownSpeechSpec]) == ["an unknown speech-to-text service"])
@@ -318,6 +320,8 @@ import Testing
         #expect(Disclosure.deciderCompany("gemini:gemini-decision-2") == "Google")
         #expect(Disclosure.deciderCompany("jev") == "TypeSafe")
         #expect(Disclosure.deciderCompany("jev:openrouter:typesafe/jev-1.14") == "OpenRouter")
+        #expect(Disclosure.deciderCompany("drex") == "Nace")
+        #expect(Disclosure.deciderCompany("drex:openrouter:nace-ai/drex-max-v2") == "OpenRouter")
         // The default OpenAI Decisions checker is named by the OpenAI key, as before; offline ones by nobody.
         for spec in ["openai:gpt-6-luna", "structured:openai:gpt-6-luna", "local", "nemotron", "fake", "", "  "] {
             #expect(Disclosure.deciderCompany(spec) == nil)

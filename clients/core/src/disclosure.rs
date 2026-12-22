@@ -40,6 +40,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "vercel" => "Vercel",
         "groq" => "Groq",
         "jev" | "typesafe" => "TypeSafe",
+        "drex" => "Nace",
         _ => return None,
     })
 }
@@ -108,7 +109,7 @@ pub fn recipient(spec: &str, base_url: &dyn Fn(&str) -> Option<String>) -> Optio
     if vendor == "structured" {
         return recipient(rest, base_url); // structured:<provider spec>
     }
-    if (vendor == "jev" || vendor == "typesafe") && rest.to_ascii_lowercase().starts_with("openrouter:") {
+    if matches!(vendor.as_str(), "jev" | "typesafe" | "drex") && rest.to_ascii_lowercase().starts_with("openrouter:") {
         return Some("OpenRouter".into());
     }
     if let Some(label) = self_hosted(&vendor) {
@@ -291,6 +292,11 @@ mod tests {
             Some("OpenRouter")
         );
         assert_eq!(recipient("jev", &none).as_deref(), Some("TypeSafe"));
+        assert_eq!(recipient("drex", &none).as_deref(), Some("Nace"));
+        assert_eq!(
+            recipient("drex:openrouter:nace-ai/drex-max-v2", &none).as_deref(),
+            Some("OpenRouter")
+        );
         assert_eq!(recipient("groq:whisper-large-v3", &none).as_deref(), Some("Groq"));
         assert_eq!(recipient("whisper-local", &none), None);
         for local in ["parakeet:v3", "canary:180m-flash", "whisper:small", "off"] {
