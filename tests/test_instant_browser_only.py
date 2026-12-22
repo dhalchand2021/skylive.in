@@ -44,6 +44,8 @@ BROWSERS = [
     "Safari Technology Preview",
     "Google Chrome",
     "Google Chrome Canary",
+    "torbrowser",
+    "mullvadbrowser",
     "chrome.exe",
     "Chromium",
     "Firefox",
