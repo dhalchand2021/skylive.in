@@ -313,6 +313,23 @@ def test_normalize_gemini_key_aliases():
     assert normalize_gemini_key("UnknownKeyXYZ") is None
 
 
+@pytest.mark.parametrize(
+    ("action", "args", "expected"),
+    [
+        ("press_key", {"key": "+"}, ["press plus"]),
+        ("press_key", {"key": "plus"}, ["press plus"]),
+        ("hotkey", {"keys": ["cmd", "+"]}, ["press cmd+plus"]),
+        ("key_combination", {"keys": "Control_L++"}, ["press control+plus"]),
+        ("key_combination", {"keys": "Control_L+Shift_L++"}, ["press control+shift+plus"]),
+    ],
+)
+def test_the_plus_key_is_not_eaten_by_the_combo_separator(action, args, expected):
+    lines = action_to_lines(action, args, width=1280, height=800)
+    assert lines == expected
+    for line in lines:
+        assert isinstance(parse_line(line, width=1280, height=800), Command)
+
+
 # ---------------------------------------------------------------------------
 # Mocked HTTP SSE tests for GeminiComputerUseProvider
 # ---------------------------------------------------------------------------

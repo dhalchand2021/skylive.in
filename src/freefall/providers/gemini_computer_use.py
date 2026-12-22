@@ -128,6 +128,21 @@ def normalize_gemini_key(raw: str) -> str | None:
     return "backspace" if sys.platform == "win32" and key == "delete" else key
 
 
+def _split_combo(raw: str) -> list[str]:
+    """Split a Gemini key combo on "+"; a trailing "++" is the plus key itself."""
+    raw = raw.strip()
+    if raw == "+":
+        return ["+"]
+    if raw.endswith("++"):
+        return [p for p in raw[:-2].split("+") if p] + ["+"]
+    return [p for p in raw.split("+") if p]
+
+
+def _press_line(keys: list[str]) -> str:
+    """A `press` line: "+" is the combo separator, so the plus key is spelled "plus"."""
+    return "press " + "+".join("plus" if key == "+" else key for key in keys)
+
+
 def _extract_xy(
     args: Mapping[str, Any], width: int, height: int, x_key: str = "x", y_key: str = "y"
 ) -> tuple[int, int] | None:
@@ -277,12 +292,12 @@ def action_to_lines(
         norm = normalize_gemini_key(raw_key) if isinstance(raw_key, str) else None
         if norm is None:
             return [_unsupported_say(action, data, f"unknown key {raw_key!r}")]
-        return [f"press {norm}"]
+        return [_press_line([norm])]
 
     if action in {"hotkey", "key_combination"}:
         raw_keys = data.get("keys")
         if isinstance(raw_keys, str):
-            parts = [p for p in raw_keys.split("+") if p]
+            parts = _split_combo(raw_keys)
         elif isinstance(raw_keys, list):
             parts = [str(p) for p in raw_keys]
         else:
@@ -295,7 +310,7 @@ def action_to_lines(
             if norm is None:
                 return [_unsupported_say(action, data, f"unknown key {p!r} in {raw_keys!r}")]
             normalized.append(norm)
-        return [f"press {'+'.join(normalized)}"]
+        return [_press_line(normalized)]
 
     if action == "key_down":
         raw_key = data.get("key")
