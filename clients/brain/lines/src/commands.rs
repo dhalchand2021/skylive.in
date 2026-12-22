@@ -261,15 +261,69 @@ fn unterminated_quote(text: &str) -> bool {
     true
 }
 
+/// Which characters may close an argument, given the one that opened it. A
+/// straight delimiter closes only on itself, so `type "她说“你好”"` keeps the pair
+/// inside; a curly opener closes on its own closing form or the straight one.
+fn closers(opener: char) -> &'static [char] {
+    match opener {
+        '"' => &['"'],
+        '\'' => &['\''],
+        '“' => &['”', '"'],
+        '„' => &['“', '"'],
+        '‘' => &['’', '\''],
+        _ => &['’', '\''],
+    }
+}
+
+/// Straighten smart quotes used as delimiters, leaving the text between them as
+/// typed. Mirrors `_straighten_delimiters` in src/freefall/commands.py (#1768).
+fn straighten_delimiters(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut opener: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match opener {
+            None => {
+                if let Some(straight) = straight_of(c) {
+                    opener = Some(c);
+                    out.push(straight);
+                } else if c == '"' || c == '\'' {
+                    opener = Some(c);
+                    out.push(c);
+                } else {
+                    out.push(c);
+                }
+            }
+            Some(o) => {
+                if c == '\\' {
+                    out.push(c);
+                    if let Some(n) = chars.next() {
+                        out.push(n);
+                    }
+                    continue;
+                }
+                if closers(o).contains(&c) {
+                    out.push(straight_of(o).unwrap_or(o));
+                    opener = None;
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn straight_of(c: char) -> Option<char> {
+    match c {
+        '“' | '„' => Some('"'),
+        '‘' | '’' => Some('\''),
+        _ => None,
+    }
+}
+
 fn clean(line: &str) -> String {
-    let s: String = line
-        .chars()
-        .map(|c| match c {
-            '“' | '”' | '„' => '"',
-            '‘' | '’' => '\'',
-            c => c,
-        })
-        .collect();
+    let s = straighten_delimiters(line);
     let r = res();
     let s = strip(&s).to_string();
     let s = r.prefix.sub(&s, 1, |_| String::new());
