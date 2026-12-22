@@ -41,6 +41,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -166,11 +167,190 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
 _SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+_WIN_EXE_SUFFIXES = {".exe", ".cmd", ".bat", ".com"}
+_CODEX_NAMES = ("codex.exe", "codex.cmd", "codex.bat") if sys.platform == "win32" else ("codex",)
+# Well-known Windows SIDs that may own or write a trusted CLI (plus the current user).
+_WIN_TRUSTED_SIDS = {
+    "S-1-5-18",  # LocalSystem
+    "S-1-5-32-544",  # Builtin Administrators
+    "S-1-3-0",  # Creator Owner (template ACEs on folders)
+    "S-1-3-4",  # Owner Rights (applies only to the already-verified owner)
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",  # TrustedInstaller
+}
+# Access-mask bits that let a principal modify, replace, delete, or take ownership of a file/folder.
+_WIN_WRITE_MASK = (
+    0x00000002  # FILE_WRITE_DATA / FILE_ADD_FILE
+    | 0x00000004  # FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+    | 0x00000040  # FILE_DELETE_CHILD
+    | 0x00000100  # FILE_WRITE_ATTRIBUTES
+    | 0x00010000  # DELETE
+    | 0x00040000  # WRITE_DAC
+    | 0x00080000  # WRITE_OWNER
+    | 0x10000000  # GENERIC_ALL
+    | 0x40000000  # GENERIC_WRITE
+)
+_WIN_USER_SID: str | None = None
+
+
+def _win_ownership_available() -> bool:
+    return sys.platform == "win32"
+
+
+def _win_sid_to_str(advapi32: Any, kernel32: Any, sid_ptr: Any) -> str | None:
+    import ctypes
+
+    if not sid_ptr:
+        return None
+    str_ptr = ctypes.c_void_p()
+    if not advapi32.ConvertSidToStringSidW(sid_ptr, ctypes.byref(str_ptr)):
+        return None
+    try:
+        return ctypes.wstring_at(str_ptr.value) if str_ptr.value else None
+    finally:
+        if str_ptr.value:
+            kernel32.LocalFree(str_ptr)
+
+
+def _win_current_user_sid() -> str | None:
+    global _WIN_USER_SID
+    if _WIN_USER_SID is not None:
+        return _WIN_USER_SID
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        return None
+    try:
+        needed = wintypes.DWORD(0)
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            return None
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(token, 1, buf, needed.value, ctypes.byref(needed)):
+            return None
+        sid_ptr = ctypes.c_void_p.from_buffer(buf).value
+        _WIN_USER_SID = _win_sid_to_str(advapi32, kernel32, sid_ptr)
+        return _WIN_USER_SID
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _win_safe_owner(path: Path) -> bool:
+    """NTFS ownership & DACL check: owned by this user/SYSTEM/Admins/TrustedInstaller
+    and no untrusted principal has an allow ACE granting write, delete, or ACL change."""
+    import ctypes
+    from ctypes import wintypes
+
+    user_sid = _win_current_user_sid()
+    if not user_sid:
+        return False
+    trusted = _WIN_TRUSTED_SIDS | {user_sid}
+
+    class _AclSizeInfo(ctypes.Structure):
+        _fields_ = [
+            ("AceCount", wintypes.DWORD),
+            ("AclBytesInUse", wintypes.DWORD),
+            ("AclBytesFree", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetAclInformation.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
+    advapi32.GetAclInformation.restype = wintypes.BOOL
+    advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.GetAce.restype = wintypes.BOOL
+
+    owner_sid = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    sd = ctypes.c_void_p()
+    # SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION=1 | DACL_SECURITY_INFORMATION=4
+    rc = advapi32.GetNamedSecurityInfoW(
+        str(path), 1, 1 | 4, ctypes.byref(owner_sid), None, ctypes.byref(dacl), None, ctypes.byref(sd)
+    )
+    if rc != 0:
+        return False
+    try:
+        owner_str = _win_sid_to_str(advapi32, kernel32, owner_sid.value)
+        if owner_str not in trusted or not dacl.value:
+            return False
+        info = _AclSizeInfo()
+        if not advapi32.GetAclInformation(dacl.value, ctypes.byref(info), ctypes.sizeof(info), 2):
+            return False
+        for idx in range(info.AceCount):
+            ace_ptr = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl.value, idx, ctypes.byref(ace_ptr)) or not ace_ptr.value:
+                return False
+            ace_type = ctypes.c_ubyte.from_address(ace_ptr.value).value
+            if ace_type != 0:  # ACCESS_ALLOWED_ACE_TYPE
+                continue
+            mask = wintypes.DWORD.from_address(ace_ptr.value + 4).value
+            if mask & _WIN_WRITE_MASK:
+                sid_str = _win_sid_to_str(advapi32, kernel32, ctypes.c_void_p(ace_ptr.value + 8))
+                if sid_str not in trusted:
+                    return False
+        return True
+    except OSError:
+        return False
+    finally:
+        if sd.value:
+            kernel32.LocalFree(sd)
+
+
+def _system_path() -> list[str]:
+    if sys.platform == "win32":
+        root = os.environ.get("SystemRoot") or r"C:\Windows"
+        return [os.path.join(root, "System32"), root]
+    return list(_SYSTEM_PATH)
 
 
 def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
+    if sys.platform == "win32":
+        return [
+            str(home / ".local/bin"),
+            str(home / "AppData/Roaming/npm"),
+            str(home / ".npm-global/bin"),
+            str(home / ".bun/bin"),
+            str(home / ".volta/bin"),
+            str(home / ".cargo/bin"),
+        ]
     dirs = [
         str(home / ".local/bin"),
         "/opt/homebrew/bin",
@@ -185,8 +365,8 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
-    if not hasattr(os, "getuid"):
+    """Platforms without POSIX getuid or Windows NTFS ACL checks cannot trust a CLI."""
+    if not hasattr(os, "getuid") and not _win_ownership_available():
         return (
             "Freefall could not find a trusted Codex CLI because file ownership checks "
             "are unavailable on this platform. Choose another provider."
@@ -195,9 +375,11 @@ def ownership_issue() -> str | None:
 
 
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root/SYSTEM/admins or this user, not writable by untrusted local principals."""
     if ownership_issue():
         return False
+    if sys.platform == "win32":
+        return _win_safe_owner(path)
     try:
         st = path.stat()
     except OSError:
@@ -220,6 +402,8 @@ def trusted_executable(path: str | Path) -> str | None:
         return None
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
+    if sys.platform == "win32" and real.suffix.lower() not in _WIN_EXE_SUFFIXES:
+        return None
     if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
         return str(p)
     return None
@@ -231,8 +415,9 @@ def _path_dirs(env: dict[str, str]) -> list[str]:
         cwd = os.path.realpath(os.getcwd())
     except OSError:
         cwd = None
+    raw = env.get("PATH") or (env.get("Path") if sys.platform == "win32" else "") or ""
     out = []
-    for entry in env.get("PATH", "").split(os.pathsep):
+    for entry in raw.split(os.pathsep):
         if not entry or not os.path.isabs(entry) or os.path.realpath(entry) == cwd:
             continue
         out.append(entry)
@@ -260,9 +445,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        for name in _CODEX_NAMES:
+            found = trusted_executable(os.path.join(folder, name))
+            if found:
+                return found
     return None
 
 
@@ -289,6 +475,18 @@ _ENV_KEEP = {
     "all_proxy",
     "__CF_USER_TEXT_ENCODING",
 }
+_WIN_ENV_KEEP = {
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "PATHEXT",
+    "SYSTEMDRIVE",
+}
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
@@ -296,12 +494,16 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if sys.platform == "win32":
+        keep = {k.upper() for k in _ENV_KEEP} | _WIN_ENV_KEEP
+        out = {k: v for k, v in env.items() if k.upper() in keep or k.upper().startswith("LC_")}
+    else:
+        out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
         *_candidate_dirs(home or Path.home()),
-        *_SYSTEM_PATH,
+        *_system_path(),
     ]
     path: list[str] = []
     for f in folders:

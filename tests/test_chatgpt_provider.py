@@ -12,13 +12,12 @@ import stat
 import sys
 from io import BytesIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
+from ws_test_server import socket_dir, ws_connection
 
 from freefall.cli import _key_vendor, chatgpt_plan_check
 from freefall.config import Config
@@ -31,9 +30,30 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+EXE_NAME = "codex.cmd" if sys.platform == "win32" else "codex"
+
+
+def _lock_win_dir(folder: Path) -> None:
+    """Strip inherited %TEMP% ACEs on Windows so test fixtures start owner-only."""
+    if sys.platform != "win32":
+        return
+    user_sid = chatgpt._win_current_user_sid()
+    assert user_sid, "could not resolve current Windows user SID"
+    subprocess.run(
+        [
+            "icacls",
+            str(folder),
+            "/inheritance:r",
+            "/grant:r",
+            f"*{user_sid}:(OI)(CI)F",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "/grant:r",
+            "*S-1-5-32-544:(OI)(CI)F",
+        ],
+        check=True,
+        capture_output=True,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -50,19 +70,25 @@ def codex(tmp_path, monkeypatch):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
-    if sys.platform == "win32":
-        pytest.skip("no Codex is trusted on Windows yet")
-    exe = tmp_path / "bin" / "codex"
-    exe.parent.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _lock_win_dir(bin_dir)
     settings = tmp_path / "stub-settings.json"
     log = tmp_path / "codex.jsonl"
-    exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy\n"
+    runner_py = (
+        f"import json, os, runpy\n"
         f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
-        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
-        encoding="utf-8",
+        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n"
     )
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    if sys.platform == "win32":
+        runner = tmp_path / "run_stub.py"
+        runner.write_text(runner_py, encoding="utf-8")
+        exe = bin_dir / "codex.cmd"
+        exe.write_text(f'@echo off\r\n"{sys.executable}" "{runner}" %*\r\n', encoding="utf-8")
+    else:
+        exe = bin_dir / "codex"
+        exe.write_text(f"#!{sys.executable}\n" + runner_py, encoding="utf-8")
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
 
     def mode(value):
         settings.write_text(json.dumps({"CODEX_STUB_LOG": str(log), "CODEX_STUB_MODE": value}), encoding="utf-8")
@@ -95,23 +121,58 @@ def collect(provider, messages=MSGS, images=(FRAME,)):
 
 # ------------------------------------------------------------------ finding and sign-in
 def make_exe(path: Path, mode=0o755) -> Path:
+    if sys.platform == "win32" and path.suffix.lower() not in chatgpt._WIN_EXE_SUFFIXES:
+        path = path.with_suffix(".cmd")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    _lock_win_dir(path.parent)
+    path.write_text("@echo off\r\n" if sys.platform == "win32" else "#!/bin/sh\n", encoding="utf-8")
     path.chmod(mode)
     return path
 
 
-@posix_only
 def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     home = tmp_path / "home"
-    exe = make_exe(home / ".local/bin/codex")
-    # The GUI app's bare PATH has no codex; ~/.local/bin is searched too.
-    assert chatgpt.find_codex(None, env={"PATH": "/usr/bin:/bin"}, home=home) == str(exe)
-    assert chatgpt.find_codex(None, env={"PATH": "/usr/bin"}, home=tmp_path / "nobody") is None
+    exe = make_exe(home / ".local/bin" / EXE_NAME)
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    _lock_win_dir(empty_dir)
+    empty_path = str(empty_dir)
+    # A bare fixture PATH has no codex; ~/.local/bin is searched too without relying on host folders.
+    assert chatgpt.find_codex(None, env={"PATH": empty_path}, home=home) == str(exe)
+    assert chatgpt.find_codex(None, env={"PATH": empty_path}, home=tmp_path / "nobody") is None
     # An explicit absolute path wins and must be a trusted executable file.
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(exe)), env={}, home=home) == str(exe)
     assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(tmp_path / "missing")), env={}, home=home) is None
+
     assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": str(exe)}, home=tmp_path / "x") == str(exe)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows .exe discovery case")
+def test_windows_find_codex_discovers_exe_in_isolated_fixture_folders(tmp_path):
+    """Isolated Windows .exe discovery alongside the .cmd round trip, independent of host PATH."""
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    _lock_win_dir(empty_dir)
+    nobody = tmp_path / "nobody"
+
+    # Candidate folder (AppData/Roaming/npm) discovers codex.exe and prefers .exe over .cmd.
+    home = tmp_path / "home"
+    npm_dir = home / "AppData" / "Roaming" / "npm"
+    cmd_bin = make_exe(npm_dir / "codex.cmd")
+    exe_bin = make_exe(npm_dir / "codex.exe")
+    assert cmd_bin.exists()
+    assert chatgpt.find_codex(None, env={"PATH": str(empty_dir)}, home=home) == str(exe_bin)
+
+    # PATH fixture folder discovers codex.exe and ignores non-executable files like bare `codex`.
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    _lock_win_dir(tools)
+    (tools / "codex").write_text("not an exe", encoding="utf-8")
+    assert chatgpt.find_codex(None, env={"PATH": str(tools)}, home=nobody) is None
+    path_exe = make_exe(tools / "codex.exe")
+    assert chatgpt.find_codex(None, env={"PATH": str(tools)}, home=nobody) == str(path_exe)
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(path_exe)), env={}, home=nobody) == str(path_exe)
+    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": str(path_exe)}, home=nobody) == str(path_exe)
 
 
 def unexpected_status(_):
@@ -119,9 +180,10 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
-    exe = make_exe(tmp_path / "bin/codex")
+    """Platforms without getuid or Windows ACL checks cannot establish trust."""
+    exe = make_exe(tmp_path / "bin" / EXE_NAME)
     monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.setattr(chatgpt, "_win_ownership_available", lambda: False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
     monkeypatch.delenv("FREEFALL_CODEX_BIN", raising=False)
@@ -141,22 +203,22 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
         collect(get_provider("codex:", cfg))
 
 
-@posix_only
 def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monkeypatch):
     """PATH=. or an empty PATH entry must not pick ./codex from wherever the brain runs."""
     work = tmp_path / "work"
-    planted = make_exe(work / "codex")
+    planted = make_exe(work / EXE_NAME)
     monkeypatch.chdir(work)
     nobody = tmp_path / "nobody"
-    for path in [".", "", ":", "./", "work", f"{work}", f"::{work}:", "bin:."]:
+    sep = os.pathsep
+    for path in [".", "", sep, "./", "work", f"{work}", f"{sep}{sep}{work}{sep}", f"bin{sep}."]:
         assert chatgpt.find_codex(None, env={"PATH": path}, home=nobody) is None, path
     # A relative explicit choice is refused too, even though ./codex exists.
-    assert chatgpt.find_codex(SimpleNamespace(codex_bin="codex"), env={}, home=nobody) is None
-    assert chatgpt.find_codex(SimpleNamespace(codex_bin="./codex"), env={}, home=nobody) is None
-    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": "codex"}, home=nobody) is None
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=EXE_NAME), env={}, home=nobody) is None
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=f"./{EXE_NAME}"), env={}, home=nobody) is None
+    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": EXE_NAME}, home=nobody) is None
     # An absolute PATH folder that is not the current folder is fine.
-    other = make_exe(tmp_path / "tools/codex")
-    assert chatgpt.find_codex(None, env={"PATH": f".:{other.parent}"}, home=nobody) == str(other)
+    other = make_exe(tmp_path / "tools" / EXE_NAME)
+    assert chatgpt.find_codex(None, env={"PATH": f".{sep}{other.parent}"}, home=nobody) == str(other)
     assert planted.exists()
 
 
@@ -175,18 +237,30 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
     assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
 
 
-@posix_only
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     home = tmp_path / "home"
-    installed = make_exe(home / ".local/bin/codex")
-    shadow = make_exe(tmp_path / "early/codex")
+    installed = make_exe(home / ".local/bin" / EXE_NAME)
+    shadow = make_exe(tmp_path / "early" / EXE_NAME)
     assert chatgpt.find_codex(None, env={"PATH": str(shadow.parent)}, home=home) == str(installed)
 
 
-@posix_only
 @pytest.mark.parametrize("what", ["file", "folder", "link-target"])
 def test_codex_others_can_replace_is_refused(tmp_path, what):
     nobody = tmp_path / "nobody"
+    if sys.platform == "win32":
+        if what == "link-target":
+            pytest.skip("symlinks need Developer Mode or Administrator on Windows")
+        exe = make_exe(tmp_path / what / EXE_NAME)
+        assert chatgpt.trusted_executable(exe) == str(exe)
+        target = exe if what == "file" else exe.parent
+        subprocess.run(["icacls", str(target), "/grant", "*S-1-1-0:(W)"], check=True, capture_output=True)
+        try:
+            assert chatgpt.trusted_executable(exe) is None
+            assert chatgpt.find_codex(None, env={"PATH": str(exe.parent)}, home=nobody) is None
+            assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(exe)), env={}, home=nobody) is None
+        finally:
+            subprocess.run(["icacls", str(target), "/remove", "*S-1-1-0"], check=False, capture_output=True)
+        return
     if what == "file":
         exe = make_exe(tmp_path / "a/codex", 0o757)  # world-writable file
     elif what == "folder":
@@ -249,7 +323,16 @@ def test_login_status_runs_only_the_cli(codex):
     assert chatgpt.login_status(codex.exe) == "chatgpt"
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
     env = set(codex.entries()[0]["env"]) - {"CODEX_STUB_LOG", "CODEX_STUB_MODE"}
-    assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
+    if sys.platform == "win32":
+        allowed = (
+            {k.upper() for k in chatgpt._ENV_KEEP}
+            | chatgpt._WIN_ENV_KEEP
+            | {"PATH", "PROMPT", "CMDCMDLINE"}
+            | {k for k in env if k.upper().startswith("LC_")}
+        )
+        assert {k.upper() for k in env} <= allowed
+    else:
+        assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
 
 
 def test_doctor_reports_presence_and_sign_in_without_tokens(codex):
@@ -400,7 +483,7 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-for-codex-0000")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-0000")
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENAI_API_KEY")
-    monkeypatch.setenv("PATH", f".:{codex.home}/bin:/usr/bin")
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(codex.home / "bin"), chatgpt._system_path()[0]]))
     collect(provider_for(codex))
     runs = [e for e in codex.entries() if "argv" in e]
     kinds = {
@@ -741,7 +824,10 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     assert methods[5] == "thread/start"  # the MCP check (two pages) passes before any thread starts
     start = sent[methods.index("thread/start")]["params"]
     assert Path(start["cwd"]) == codex.home / "data" / "chatgpt-workdir"  # an empty folder, not the user's project
-    assert oct(Path(start["cwd"]).stat().st_mode & 0o777) == "0o700"
+    if sys.platform == "win32":
+        assert Path(start["cwd"]).is_dir()
+    else:
+        assert oct(Path(start["cwd"]).stat().st_mode & 0o777) == "0o700"
     assert not list(Path(start["cwd"]).iterdir())
 
 
@@ -835,11 +921,8 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         hub = Hub(cfg)
         events = []
         try:
-            with TemporaryDirectory(dir="/tmp") as tmp:
-                async with (
-                    unix_serve(hub.websocket, tmp + "/ws"),
-                    unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
-                ):
+            with socket_dir() as tmp:
+                async with ws_connection(hub.websocket, tmp + "/ws") as ws:
                     await send(
                         ws,
                         "session.create",
