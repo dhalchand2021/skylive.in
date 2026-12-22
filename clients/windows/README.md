@@ -4,6 +4,45 @@ The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
 
+## Install the Windows preview
+
+For [v0.3.0](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.0),
+download `Freefall-windows-x64.msi` and `SHA256SUMS` from the same release.
+The x64 installer includes the client, the brain and Python. You don't need
+to install Python or Rust separately. Screen capture requires
+Windows 10 version 1903 or later and a desktop with a working display driver.
+
+**Before opening the MSI**, run this in PowerShell in the download folder.
+
+```powershell
+$hash = (Get-FileHash -LiteralPath .\Freefall-windows-x64.msi -Algorithm SHA256 -ErrorAction Stop).Hash
+(Get-Content -LiteralPath .\SHA256SUMS -ErrorAction Stop) -contains "$hash  Freefall-windows-x64.msi"
+```
+
+Expect `True`. If you get `False` or an error, stop and check the files and
+release version. A match checks the download against the published checksum.
+It doesn't verify the publisher. The v0.3.0 MSI is unsigned, so SmartScreen
+may warn. Keep Windows protections enabled. If Windows reports a threat or
+your organization blocks installation, stop and check with your administrator.
+
+Open the MSI and follow the setup pages. This installs for all users and may
+require administrator approval. After setup finishes, open **Freefall** from
+Start. The launcher waits up to a minute for the bundled brain to respond.
+If it times out, open **Freefall brain** on the taskbar to see the error.
+
+If setup feels slow, report which step took time (download, MSI progress or
+first launch), roughly how long it took, your Windows version and any warning
+title. Leave out personal paths, keys and full logs.
+
+## Command line
+
+With the v0.3.0 MSI, use `freefall-windows` for tasks and `freefall-brain`
+to start the brain separately. The [installer](#packaging) puts those two
+commands on `PATH`. The Start menu uses the interactive `freefall.cmd` launcher.
+The MSI does not put the Python CLI (`freefall run`) on `PATH`.
+To check both names without starting a task, open a new PowerShell window
+and run `Get-Command freefall-windows.exe, freefall-brain.cmd`.
+
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
