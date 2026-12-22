@@ -261,6 +261,30 @@ def test_groq_stt_defaults_and_qwen_planner_think_off(monkeypatch):
         assert seen_b[0]["reasoning_effort"] == "none" and seen_b[0]["enable_thinking"] is False
         assert seen_b[1]["reasoning_effort"] == "none" and "enable_thinking" not in seen_b[1]
 
+        # Localized Chinese 400 error on reasoning fields also triggers clean retry.
+        seen_c: list[dict] = []
+
+        def handler_zh_reject(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.content)
+            seen_c.append(body)
+            if "enable_thinking" in body:
+                return httpx.Response(400, json={"error": {"message": "不支持的参数"}})
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b'data: {"choices":[{"delta":{"content":"done \\"ok\\"\\n"}}]}\n\ndata: [DONE]\n\n',
+            )
+
+        monkeypatch.setattr(
+            _http, "client", lambda _url: httpx.AsyncClient(transport=httpx.MockTransport(handler_zh_reject))
+        )
+        p3 = get_provider("openai-compatible:qwen3.8-max", Config())
+        p3.base_url = "http://127.0.0.1:8000/v1"
+        out3 = "".join([c async for c in p3.stream([Message("user", "hi")])])
+        assert 'done "ok"' in out3
+        assert len(seen_c) == 2
+        assert seen_c[0]["enable_thinking"] is False and "enable_thinking" not in seen_c[1]
+
     asyncio.run(verify_selective_fallback())
 
 

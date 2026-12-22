@@ -472,11 +472,12 @@ def main() -> int:
                         except Exception:
                             changed_max_tokens = False
                     gen_cfg = getattr(getattr(model, "model", None), "generation_config", None)
-                    prev_gen_max = getattr(gen_cfg, "max_new_tokens", None) if gen_cfg is not None else None
+                    has_gen_attr = gen_cfg is not None and hasattr(gen_cfg, "max_new_tokens")
+                    prev_gen_max = getattr(gen_cfg, "max_new_tokens", None) if has_gen_attr else None
                     changed_gen_max = (
                         req_max_tokens is not None
-                        and gen_cfg is not None
-                        and isinstance(prev_gen_max, int)
+                        and has_gen_attr
+                        and (prev_gen_max is None or isinstance(prev_gen_max, int))
                         and prev_gen_max != req_max_tokens
                     )
                     if changed_gen_max:

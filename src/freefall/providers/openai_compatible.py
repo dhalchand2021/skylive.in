@@ -146,11 +146,15 @@ class OpenAICompatibleProvider:
                 "think",
                 "unknown field",
                 "unknown parameter",
+                "invalid parameter",
                 "unrecognized",
                 "unexpected",
                 "extra_forbidden",
                 "not supported",
                 "unsupported",
+                "不支持",
+                "未知参数",
+                "无效参数",
             )
         )
 

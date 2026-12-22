@@ -102,6 +102,7 @@ thread_local! {
     /// The last window in front that is not Freefall's or the taskbar's:
     /// where Background mode acts and what an answer would go into.
     static LAST_FOREGROUND: Cell<isize> = const { Cell::new(0) };
+    static RESTORING_FOCUS: Cell<bool> = const { Cell::new(false) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -1147,6 +1148,14 @@ impl App {
                 && IsWindowEnabled(target_hwnd).as_bool()
                 && !IsIconic(target_hwnd).as_bool()
             {
+                struct Guard;
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        RESTORING_FOCUS.set(false);
+                    }
+                }
+                RESTORING_FOCUS.set(true);
+                let _guard = Guard;
                 let _ = SetForegroundWindow(target_hwnd);
             }
         }
@@ -2377,7 +2386,7 @@ unsafe extern "system" fn popover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             })
         }
         WM_ACTIVATE => {
-            if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+            if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE && !RESTORING_FOCUS.get() {
                 // Transient, like the Mac popover: clicking elsewhere closes it.
                 with_app(|a| {
                     a.hide_popover();

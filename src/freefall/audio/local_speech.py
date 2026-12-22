@@ -108,25 +108,33 @@ _QWEN_ASR_CONTEXT_MIN_SPEECH_DBFS = -36.0
 _QWEN_ASR_CONTEXT_MIN_VOICED_RATIO = 0.25
 
 
-_ECHO_SPLIT = re.compile(r"[\s,，、。！!？?;；:：]+")
+_ECHO_PUNCT_SPLIT = re.compile(r"[,，、。！!？?;；:：]+")
+_ECHO_WS_SPLIT = re.compile(r"[\s,，、。！!？?;；:：]+")
 
 
 def is_qwen_context_echo(text: str, context: str, *, audio_s: float = 0.0, speech_dbfs: float = 0.0) -> bool:
     """True when Qwen3-ASR hallucinated by echoing its hotword `context` prompt or
     emitting an implausible character burst on very quiet audio.
 
-    Uses exact comma/space token overlap and contiguous context-order runs rather
-    than raw substring counting so natural multi-word commands (such as
-    "打开谷歌浏览器新建标签页搜索百度") are never falsely rejected.
+    Uses exact comma/punctuation phrase overlap (preserving multi-word English
+    hotwords like "New tab"), space-separated token overlap, and contiguous
+    context-order runs rather than raw substring counting so natural multi-word
+    commands (such as "打开谷歌浏览器新建标签页搜索百度") are never falsely rejected.
     """
     clean = " ".join((text or "").split()).strip()
     if not clean:
         return False
     if context:
-        terms = [t.strip().casefold() for t in context.split(",") if len(t.strip()) >= 2]
+        terms = [" ".join(t.split()).casefold() for t in context.split(",") if len(t.strip()) >= 2]
         if terms:
             term_set = set(terms)
-            tokens = [tok for tok in _ECHO_SPLIT.split(clean.casefold()) if tok]
+            low = clean.casefold()
+            phrases = [" ".join(p.split()) for p in _ECHO_PUNCT_SPLIT.split(low) if p.strip()]
+            if len(phrases) >= 5:
+                exact_phrases = sum(1 for p in phrases if p in term_set)
+                if exact_phrases >= 5 and exact_phrases / len(phrases) >= 0.6:
+                    return True
+            tokens = [tok for tok in _ECHO_WS_SPLIT.split(low) if tok]
             if len(tokens) >= 5:
                 exact_hits = sum(1 for tok in tokens if tok in term_set)
                 if exact_hits >= 5 and exact_hits / len(tokens) >= 0.6:
@@ -2023,9 +2031,10 @@ class Qwen3ASRModelRunner:
                 )
                 else ""
             )
-            # Bound max_new_tokens proportionally to trimmed audio length so quiet/noisy
-            # clips cannot stall GPU decoding for 5+ seconds generating 130+ junk tokens.
-            max_tokens = max(24, min(256, int(trimmed_s * 18) + 16))
+            # Bound max_new_tokens proportionally to trimmed audio length (leaving room
+            # for Qwen3-ASR's ~5-token language header) so quiet/noisy clips cannot
+            # stall GPU decoding for 5+ seconds generating 130+ junk tokens.
+            max_tokens = max(32, min(256, int(trimmed_s * 20) + 20))
             req: dict[str, object] = {
                 "cmd": "transcribe",
                 "wav_path": str(wav_path),

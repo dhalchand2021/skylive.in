@@ -168,7 +168,7 @@ _ZH_TASKY = re.compile(
     r"(?:然后|并且|并|再|接着|去|把|给|里|中|搜索|查找|找一下|输入|打字|写入|填写|发送|发给|点击|点开|"
     r"看看|播放|登录|购买|下单|下载|安装|卸载|删除|修改|编辑|[，,；;？?！!：:])"
 )
-_ZH_TYPE = re.compile(r"^(?:输入(?!法)|打字(?!机)|写入)(?:一下)?\s*[:：,，]?\s*(.+)$")
+_ZH_TYPE = re.compile(r"^(?:输入(?!法)|打字(?!机)|写入)(.*)$")
 _ZH_TYPE_TASKY = re.compile(
     r"(?:然后|并且|接着|之后|搜索|查找|找一下|点击|点开|打开|关闭|保存|发送|发给|提交|登录|"
     r"换行|回车|删除|清空|购买|下单|全选|复制|粘贴|退格|剪切|撤销|重做|新建|切换|最小化|最大化|"
@@ -177,6 +177,7 @@ _ZH_TYPE_TASKY = re.compile(
 _ZH_TYPE_PLACEHOLDER = re.compile(
     r"^(?:一?[个段句行篇条份]|这个|那个|你的|我的|一些|什么|内容|文字|文本|密码|账号|用户名|验证码|"
     r"网址|地址|链接|邮箱|手机号|电话|名字|姓名|标题|文件名|关键词|关键字|日期|时间|"
+    r"不了|不上|不动|不行|失败|错误|有误|完毕|完成|好了|框|栏|区|位置|模式|状态|"
     r"到|进|在|给|把|向|往|文档|文件|表格|笔记)"
 )
 _ZH_OPEN = re.compile(r"^(?:打开|启动)(?:一下)?\s*(.+)$")
@@ -694,7 +695,12 @@ def match(
     # Chinese single-clause dictation `输入 <text>` / `写入 <text>` / `打字 <text>`,
     # mirroring English `type <text>` while routing multi-step or placeholder requests to the planner.
     if not zh_mapped and (m_zh_type := _ZH_TYPE.match(zh_clean)):
-        raw_body = m_zh_type.group(1).strip()
+        raw_tail = m_zh_type.group(1).strip()
+        if raw_tail.startswith("一下"):
+            raw_tail = raw_tail.removeprefix("一下").strip()
+        raw_body = raw_tail.lstrip(" \t:：,，").strip()
+        if not raw_body:
+            return None
         q = _quoted(raw_body)
         if q is not None:
             body = q

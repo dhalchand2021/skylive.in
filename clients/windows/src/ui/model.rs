@@ -1233,6 +1233,16 @@ pub fn mode_note(m: Mode) -> &'static str {
 
 pub const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Drive, Mode::Guide];
 
+fn normalize_app_stem(name: &str) -> &str {
+    let trimmed = name.trim();
+    let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    if base.len() >= 4 && base[base.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &base[..base.len() - 4]
+    } else {
+        base
+    }
+}
+
 /// Whether Drive mode may restore foreground focus from Freefall's hidden
 /// popover back to `target_app`. In Private (`CaptureMode::App`) mode, only
 /// windows belonging to the bound `private_app` may be brought forward so
@@ -1249,8 +1259,8 @@ pub fn should_restore_drive_target(
     if capture_mode != crate::ui::store::CaptureMode::App {
         return true;
     }
-    let want = private_app.trim();
-    let Some(got) = target_app.map(str::trim).filter(|s| !s.is_empty()) else {
+    let want = normalize_app_stem(private_app);
+    let Some(got) = target_app.map(normalize_app_stem).filter(|s| !s.is_empty()) else {
         return false;
     };
     !want.is_empty() && got.eq_ignore_ascii_case(want)
@@ -2042,12 +2052,24 @@ mod tests {
             "",
             Some("WPS")
         ));
-        // Private mode fails closed: only restores focus to the bound private_app.
+        // Private mode fails closed: only restores focus to the bound private_app (stem or .exe/path).
         assert!(should_restore_drive_target(
             Mode::Drive,
             CaptureMode::App,
             "Notepad",
             Some("notepad")
+        ));
+        assert!(should_restore_drive_target(
+            Mode::Drive,
+            CaptureMode::App,
+            r"C:\Windows\System32\notepad.exe",
+            Some("Notepad")
+        ));
+        assert!(should_restore_drive_target(
+            Mode::Drive,
+            CaptureMode::App,
+            "notepad.EXE",
+            Some("notepad.exe")
         ));
         assert!(!should_restore_drive_target(
             Mode::Drive,

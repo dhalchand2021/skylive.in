@@ -1601,6 +1601,10 @@ def test_qwen_context_echo_filter_blocks_hotword_dump_and_preserves_normal_speec
     # Truncated echo (after max_new_tokens cap) is still caught by exact-token & contiguous-run checks.
     truncated_echo = "记事本, 浏览器, 谷歌浏览器, Edge, Chrome, WPS, 微信, 钉钉"
     assert local_speech.is_qwen_context_echo(truncated_echo, ctx, audio_s=1.2, speech_dbfs=-30.0) is True
+    # Multi-word English hotword list echo (out of order) is also caught via comma-phrase overlap.
+    ctx_en = local_speech.qwen_asr_context("en")
+    en_echo = "Task Manager, New tab, Address bar, File Explorer, New window"
+    assert local_speech.is_qwen_context_echo(en_echo, ctx_en, audio_s=1.5, speech_dbfs=-30.0) is True
     # Quiet noise burst emitting 40 chars in 0.8s without hotwords is also rejected.
     assert local_speech.is_qwen_context_echo("我" * 40, "", audio_s=0.8, speech_dbfs=-42.0) is True
     # Normal spoken desktop commands using MANY overlapping hotwords MUST NOT be falsely rejected!
