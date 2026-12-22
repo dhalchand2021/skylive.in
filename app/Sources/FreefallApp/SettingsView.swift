@@ -180,12 +180,22 @@ struct SettingsView: View {
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+                    if state.provider == GitHubCopilot.providerName {
+                        CopilotModelPicker(state: state)
+                    } else {
+                        TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
+                            .onSubmit { state.brainSettingsChanged() }
+                    }
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
-            ChatGPTPlanRow(state: state)
+            if state.provider == GitHubCopilot.providerName {
+                GitHubCopilotRow(state: state)
+                ChatGPTPlanRow(state: state)
+            } else {
+                ChatGPTPlanRow(state: state)
+                GitHubCopilotRow(state: state)
+            }
         }
     }
 

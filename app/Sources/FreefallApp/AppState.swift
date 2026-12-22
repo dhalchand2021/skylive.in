@@ -351,6 +351,9 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// The Copilot CLI account and catalog are only held in memory.
+    @Published var copilot = GitHubCopilot.Catalog(signIn: .unchecked)
+    var copilotStatusTool: ([String]) throws -> BrainLaunch.Command = { try BrainProcess.tool($0) }
     /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
     @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
     /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
@@ -734,6 +737,7 @@ final class AppState: ObservableObject {
     // MARK: - Session
 
     private var connectionAttempt = UUID()
+    private var waitingForCopilotModel = false
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
@@ -753,6 +757,16 @@ final class AppState: ObservableObject {
             status = .off
             needsDisclosure = true
             showDisclosure()
+            return
+        }
+        waitingForCopilotModel = provider == GitHubCopilot.providerName &&
+            (model.isEmpty || (copilot.signIn == .signedIn && selectedCopilotModel == nil))
+        if waitingForCopilotModel {
+            let why = "Choose a GitHub Copilot model in Settings > Models."
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
@@ -837,6 +851,7 @@ final class AppState: ObservableObject {
         }
         switch BrainLaunch.settingsChange(brainRunning: brainIsRunning(), sessionOpen: session != nil) {
         case .nothing:
+            if waitingForCopilotModel { connect() }
             return
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)
@@ -858,7 +873,7 @@ final class AppState: ObservableObject {
     /// Applies a provider or model change; replaced in tests to count calls.
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
 
-    /// Onboarding's model cards. On Run onboarding again while connected, the
+    /// Settings and onboarding's model choices. On Run onboarding again while connected, the
     /// running brain and session switch to the new model at once, so frames
     /// never keep going to the old company while the menu bar names the new
     /// one; on a first run nothing is connected yet and nothing else happens.
