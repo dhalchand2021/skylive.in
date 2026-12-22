@@ -30,7 +30,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
     let suite = "ai.freefall.app.listening-watch-tests"
     let store = UserDefaults(suiteName: suite)!
     store.removePersistentDomain(forName: suite)
-    let s = AppState(store: store, mic: mic)
+    let s = AppState(store: store, mic: mic, history: testHistory())
     s.keyIsSaved = { _ in false }
     s.chatgptSignIn = .chatgpt
     s.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]

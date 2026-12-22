@@ -23,7 +23,7 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     let suite = "ai.freefall.app.input-readiness-tests"
     let store = UserDefaults(suiteName: suite)!
     store.removePersistentDomain(forName: suite)
-    let s = AppState(store: store, mic: mic)
+    let s = AppState(store: store, mic: mic, history: testHistory())
     s.keyIsSaved = { _ in false }
     s.provider = "OpenAI"
     s.model = "gpt-6-luna"

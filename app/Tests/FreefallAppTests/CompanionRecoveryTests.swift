@@ -83,6 +83,33 @@ struct CompanionRecoveryTests {
         #expect(state.status == .unreachable("Drive requires Input Monitoring"))
     }
 
+    /// The connection drops during a task and every retry fails: the task
+    /// can never be reported again (each connection is a new brain session),
+    /// so it is settled at once instead of running under Now forever.
+    @Test func aTaskOfALostConnectionThatNeverComesBackIsStopped() throws {
+        let (state, starts, _) = app()
+        #expect(state.tasks.isEmpty)  // its own empty history file
+        let s = session(state)
+        state.status = .connected
+        state.brainSession = "s_gone"
+        // Straight into the book: `taskUpdated` may also write task memory.
+        TaskBook.update(TaskUpdated(taskID: "1", state: "active", title: "open Notes"), session: "s_gone", mode: "background", in: &state.tasks)
+        #expect(state.current?.title == "open Notes")
+
+        let saving = HistoryStore.enabled  // another test may turn saving off for a moment
+        s.events.disconnected("The network connection was lost.")
+
+        #expect(starts() == 5 && state.reconnectAttempt == 0)  // it gave up
+        #expect(state.current == nil)
+        let task = try #require(state.tasks.first)
+        #expect(state.tasks.count == 1)
+        #expect(task.state == "stopped" && task.ended != nil)
+        #expect(task.notes == ["Stopped: the connection to the brain was lost."])
+        if saving && HistoryStore.enabled {
+            #expect(HistoryStore.load(from: state.historyURL) == state.tasks)
+        }
+    }
+
     @Test func aSessionClosedOnPurposeDoesNotRecover() {
         let (state, starts, _) = app()
         let old = session(state)

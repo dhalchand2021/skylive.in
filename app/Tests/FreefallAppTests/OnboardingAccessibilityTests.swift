@@ -36,13 +36,19 @@ import Testing
 // heading or status through `obLabel`), which records what it set while the
 // real view body runs. Each screen is rendered once and the record checked.
 
+/// A history file of its own for each test's `AppState`: never the user's
+/// history.json, which init and a connecting session may write.
+func testHistory() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("freefall-test-history-\(UUID().uuidString).json")
+}
+
 @MainActor
 func onboardingState() -> AppState {
     KeychainStore.service = "ai.freefall.onboarding-tests"  // never the real keys
     let suite = "ai.freefall.app.onboarding-tests"
     let store = UserDefaults(suiteName: suite)!  // never the real settings
     store.removePersistentDomain(forName: suite)
-    let s = AppState(store: store)
+    let s = AppState(store: store, history: testHistory())
     s.keyIsSaved = { _ in false }
     s.chatgptSignIn = .chatgpt  // no `codex` process in tests
     s.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]  // no CLI runs in tests

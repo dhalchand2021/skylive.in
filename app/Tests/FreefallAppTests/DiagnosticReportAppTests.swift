@@ -18,7 +18,7 @@ private func reportState(logDir: URL) -> (AppState, CapturePasteboard) {
     let suite = "ai.freefall.app.report-tests"
     let store = UserDefaults(suiteName: suite)!
     store.removePersistentDomain(forName: suite)
-    let s = AppState(store: store)
+    let s = AppState(store: store, history: testHistory())
     s.keyIsSaved = { _ in true }
     s.brainKeys = { _ in ["OPENAI_API_KEY": "sk-proj-reportsecret1234567890"] }
     s.provider = "OpenAI"

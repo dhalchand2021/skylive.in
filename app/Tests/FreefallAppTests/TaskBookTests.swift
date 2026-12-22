@@ -96,3 +96,30 @@ private func step(_ id: String, _ line: String) -> Step {
     #expect(!tasks.contains { $0.id == "stale" })
     #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
 }
+
+@Test func unfinishedRunsOfAnotherSessionAreSettledAsStopped() {
+    let start = Date(timeIntervalSince1970: 1000), now = Date(timeIntervalSince1970: 2000)
+    var tasks = [
+        TaskRecord(id: "mine", run: "s_new/1", title: "Mine", state: "active", started: start, mode: "drive"),
+        TaskRecord(id: "stale", run: "s_dead/1", title: "Stale", state: "active", started: start, mode: "dry-run"),
+        TaskRecord(id: "queued", run: "s_dead/2", title: "Queued", state: "queued", started: start, mode: "dry-run"),
+        TaskRecord(id: "older", title: "Older", state: "active", started: start, mode: "background"),  // no run
+        TaskRecord(id: "done", run: "s_dead/0", title: "Done", state: "done", started: start, ended: start, mode: "drive"),
+    ]
+    #expect(TaskBook.settleStale(session: "s_new", note: "Stopped.", in: &tasks, now: now))
+    #expect(tasks.map(\.state) == ["active", "stopped", "stopped", "stopped", "done"])
+    #expect(tasks[0].ended == nil && tasks[0].notes.isEmpty)
+    #expect(tasks[1].ended == now && tasks[1].notes == ["Stopped."])
+    #expect(tasks[4].ended == start && tasks[4].notes.isEmpty)
+    #expect(TaskBook.activeIndex(session: "s_new", in: tasks) == 0)
+    #expect(!TaskBook.settleStale(session: "s_new", note: "Stopped.", in: &tasks, now: now))
+}
+
+@Test func withNoSessionEveryUnfinishedRunIsSettled() {
+    // At launch no brain session exists yet: whatever history left running is stale.
+    let start = Date(timeIntervalSince1970: 1000)
+    var tasks = [TaskRecord(id: "stale", run: "s_dead/1", title: "stale test", state: "active", started: start, mode: "dry-run")]
+    #expect(TaskBook.settleStale(session: nil, note: "Stopped: Freefall quit while this was running.", in: &tasks))
+    #expect(tasks[0].state == "stopped" && tasks[0].ended != nil)
+    #expect(tasks[0].notes == ["Stopped: Freefall quit while this was running."])
+}
