@@ -69,6 +69,8 @@ class OpenAIResponses:
                         status=response.status_code,
                         retry_after=parse_retry_after(response.headers.get("retry-after")),
                     )
+                # SSE is UTF-8 with one optional leading BOM, even when it spans chunks.
+                response.encoding = "utf-8-sig"
                 saw_event = False
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):

@@ -205,6 +205,18 @@ class AdapterTests(IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     await OpenAIDecisions(api_key="test").decide(QUESTIONS[:1], text="test")
 
+    async def test_responses_preserves_first_delta_after_split_bom(self):
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"\xef"
+                yield b"\xbb"
+                yield b'\xbfdata: {"type":"response.output_text.delta","delta":"a\xef\xbb\xbfb"}\n\n'
+                yield b'data: {"type":"response.completed","response":{}}\n\n'
+
+        with mock_http(lambda _: httpx.Response(200, stream=Stream())):
+            stream = OpenAIResponses(api_key="test").stream([Message("user", "Hi")])
+            self.assertEqual([text async for text in stream], ["a\ufeffb"])
+
     async def test_responses_incremental(self):
         class Stream(httpx.AsyncByteStream):
             async def __aiter__(self):
