@@ -601,3 +601,115 @@ def test_gemini_live_1_keeps_the_servers_own_interrupts():
     live1, _ = backend(sock, model="gemini-live-1")
     duplex, _ = backend(FakeSocket())
     assert duplex.full_duplex is True and live1.full_duplex is False
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_duplex_keeps_output_on_both_sides_of_the_handshake(resume):
+    async def run():
+        ack = "interaction.connected" if resume else "interaction.created"
+        sock = FakeSocket(created=False)
+        _push(
+            sock,
+            {
+                "events": [
+                    {"event_type": "output.transcript.start", "transcript_id": "u", "source": "user"},
+                    {"event_type": ack, "interaction_id": "int_1"},
+                    {"event_type": "output.transcript.delta", "transcript_id": "u", "text": "stop"},
+                    {"event_type": "output.transcript.stop", "transcript_id": "u"},
+                    {"event_type": "function_call", "call_id": "c1", "name": "say", "arguments": {}},
+                ]
+            },
+            {"event_type": "interaction.completed"},
+        )
+        sockets = [FakeSocket(close_after=True), sock] if resume else [sock]
+        b, _ = backend(*sockets)
+        await b.connect("", TOOLS)
+        try:
+            events = [ev async for ev in b.events()]
+            assert [ev.kind for ev in events] == [
+                "activity",
+                "transcript_in",
+                "transcript_in",
+                "activity",
+                "tool_call",
+                "closed",
+            ]
+            assert events[2].final and events[2].text == "stop"
+            assert events[4].call_id == "c1"
+        finally:
+            await b.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["ready", "rejected", "cancelled"])
+def test_duplex_writers_wait_for_reattachment(outcome):
+    async def run():
+        waiting = asyncio.Event()
+
+        class DelayedSocket(FakeSocket):
+            async def recv(self):
+                waiting.set()
+                return await super().recv()
+
+        sock = DelayedSocket(created=False)
+        b, _ = backend(FakeSocket(close_after=True), sock)
+        await b.connect("", TOOLS)
+        events = b.events()
+        reader = asyncio.create_task(anext(events))
+        try:
+            await waiting.wait()
+            audio = asyncio.create_task(b.send_audio(pcm(240), 24000))
+            tool = asyncio.create_task(b.send_tool_result("c1", "say", {"ok": True}))
+            await asyncio.sleep(0)  # let both writers run before the acknowledgement
+            before = sock.kinds()
+            if outcome == "ready":
+                _push(sock, {"event_type": "interaction.connected"}, {"event_type": "output.interrupted"})
+                assert (await reader).kind == "interrupted"
+                await asyncio.gather(audio, tool)
+                assert sock.kinds() == ["interaction.connect", "input.audio.append", "function_result"]
+            else:
+                if outcome == "rejected":
+                    _push(sock, {"event_type": "error", "error": {"message": "no session"}})
+                    assert (await reader).kind == "error"
+                else:
+                    reader.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await reader
+                errors = await asyncio.gather(audio, tool, return_exceptions=True)
+                assert all(isinstance(e, ProviderError) for e in errors)
+                assert sock.kinds() == ["interaction.connect"]
+            assert before == ["interaction.connect"]
+        finally:
+            await events.aclose()
+            await b.close()
+
+    asyncio.run(asyncio.wait_for(run(), timeout=3))
+
+
+def test_duplex_stop_in_first_batch_blocks_a_late_action():
+    async def run():
+        agent, s, sock, _, ran = _duplex_agent()
+        sock.q.get_nowait()  # send the acknowledgement together with the stop
+        _push(
+            sock,
+            {
+                "events": [
+                    {"event_type": "interaction.created", "interaction_id": "int_1"},
+                    USER_TALKS,
+                    {"event_type": "output.transcript.delta", "transcript_id": "u2", "text": "Stop."},
+                    {"event_type": "output.transcript.stop", "transcript_id": "u2"},
+                ]
+            },
+            {"event_type": "function_call", "call_id": "late", "name": "act", "arguments": {"lines": ["press tab"]}},
+        )
+        await agent.start()
+        try:
+            await _settle()
+            assert ran == []
+            s.stop.assert_awaited_once()
+            assert "said stop" in _results(sock)["late"]["error"]
+        finally:
+            await agent.close()
+
+    asyncio.run(run())
