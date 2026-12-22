@@ -886,7 +886,13 @@ final class AppState: ObservableObject {
     }
 
     func failPending(_ why: String) {
-        pendingText.removeAll()
+        // Requests stamped with the current mode were waiting on this
+        // connection, so a failed connect drops them. A never-sent Ask held
+        // for another mode was not: it stays queued and can still run when
+        // that mode returns, including after an unexpected drop and recovery
+        // (#1837 review). Internal entries (mode "") still drop with the rest.
+        let current = effectiveMode.rawValue
+        pendingText.removeAll { $0.mode.isEmpty || $0.mode == current }
         if firstLook {
             firstLookState = .failed(why)
             endFirstLook()

@@ -47,7 +47,10 @@ import Testing
 /// next request or a relaunch (public #1359).
 @MainActor @Test func aModeChangeWithAnOpenSessionReconnectsWithoutLive() {
     let state = onboardingState()
-    state.brainURL = "ws://10.0.0.9:8765/v1/session"  // not local: openSession is immediate
+    // Loopback, and the app does not start a brain: connect() opens the
+    // session at once, and the test never aims a socket off this Mac.
+    state.autoStartBrain = false
+    state.brainURL = "ws://127.0.0.1:8765/v1/session"
     state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
     state.mode = .background
     state.session = ClientSession(config: SessionConfig())  // an open session, no Live
@@ -55,6 +58,7 @@ import Testing
     state.mode = .drive
 
     #expect(state.session != nil)  // replaced, not left closed
+    state.session?.close()
 }
 
 /// An Ask queued in Dry run must not auto-run after a switch to Drive: the
@@ -120,4 +124,93 @@ import Testing
     #expect(state.draft == "open Notes")            // A editable again
     #expect(state.pendingText.map(\.text) == ["scroll down"])  // B mode-locked
     #expect(state.pendingText.first?.mode == InputMode.dryRun.rawValue)
+}
+
+/// Dry run connecting: A is submitted, C is typed and left unsent, then the
+/// mode switches to Drive and the handshake holds A. Sessions are wired and
+/// never started, so no socket opens.
+@MainActor
+private func heldAskAfterSwitchToDrive() -> (AppState, ClientSession) {
+    let state = onboardingState()
+    state.quietSessions = true
+    state.recordReadiness = { _ in }
+    state.provider = "Local"
+    state.model = "qwen2.5vl:7b"
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+    state.driveConsent = true
+    state.mode = .dryRun
+    state.status = .connecting
+    state.scheduleReconnect = { _, _ in }  // recovery is driven by the test
+
+    state.ask("open Notes")  // A, stamped Dry run
+    state.draft = "check the weather"  // C, typed and not submitted
+    state.mode = .drive
+
+    let s = ClientSession(config: SessionConfig())
+    var sent = 0
+    s.connection.sentTap = { if $0.type == EventType.inputTextAppend { sent += 1 } }
+    state.session = s
+    state.wire(s)
+    s.events.connected(SessionCreated(session: "s1"))
+    #expect(sent == 0)
+    #expect(state.draft == "check the weather")
+    #expect(state.pendingText.map(\.text) == ["open Notes"])
+    #expect(state.pendingText.first?.mode == InputMode.dryRun.rawValue)
+    return (state, s)
+}
+
+/// Without a drop, returning to Dry run sends the held Ask once.
+@MainActor @Test func aHeldAskSendsWhenTheOriginalModeReturns() {
+    let (state, _) = heldAskAfterSwitchToDrive()
+    state.session = nil  // mode change must not call connect() in this test
+    state.mode = .dryRun
+    let s = ClientSession(config: SessionConfig())
+    var sent: [String] = []
+    s.connection.sentTap = {
+        if $0.type == EventType.inputTextAppend, let text = $0.data["text"]?.string { sent.append(text) }
+    }
+    state.session = s
+    state.wire(s)
+    s.events.connected(SessionCreated(session: "s2"))
+    #expect(sent == ["open Notes"])
+    #expect(state.pendingText.isEmpty)
+    #expect(state.draft == "check the weather")
+}
+
+/// A never-sent Ask held for another mode stays recoverable after the
+/// current session drops and recovery opens a new one (#1837 review).
+@MainActor @Test func aHeldAskSurvivesAnUnexpectedDisconnectAndRecovery() {
+    let (state, s) = heldAskAfterSwitchToDrive()
+
+    s.events.disconnected("The network connection was lost.")
+    #expect(state.draft == "check the weather")
+    #expect(state.pendingText.map(\.text) == ["open Notes"])
+    #expect(state.pendingText.first?.mode == InputMode.dryRun.rawValue)
+    #expect(state.reconnectAttempt == 1)
+
+    // Recovery handshake, still in Drive: A stays held, C stays in the field.
+    let recovered = ClientSession(config: SessionConfig())
+    var recoveredSent = 0
+    recovered.connection.sentTap = { if $0.type == EventType.inputTextAppend { recoveredSent += 1 } }
+    state.session = recovered
+    state.wire(recovered)
+    recovered.events.connected(SessionCreated(session: "s2"))
+    #expect(recoveredSent == 0)
+    #expect(state.draft == "check the weather")
+    #expect(state.pendingText.map(\.text) == ["open Notes"])
+
+    // Back in Dry run, A goes out once.
+    state.session = nil
+    state.mode = .dryRun
+    let dry = ClientSession(config: SessionConfig())
+    var sent: [String] = []
+    dry.connection.sentTap = {
+        if $0.type == EventType.inputTextAppend, let text = $0.data["text"]?.string { sent.append(text) }
+    }
+    state.session = dry
+    state.wire(dry)
+    dry.events.connected(SessionCreated(session: "s3"))
+    #expect(sent == ["open Notes"])
+    #expect(state.pendingText.isEmpty)
+    #expect(state.draft == "check the weather")
 }
