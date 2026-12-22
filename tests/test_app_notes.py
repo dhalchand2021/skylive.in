@@ -119,11 +119,20 @@ def test_a_broken_file_means_no_notes_and_is_never_overwritten(store):
     assert store.path.read_text(encoding="utf-8") == "{not json"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
 def test_the_notes_file_is_owner_only(store):
     store.add("Mail", MAIL_NOTE)
-    assert store.path.stat().st_mode & 0o777 == 0o600
-    assert store.path.parent.stat().st_mode & 0o777 == 0o700
+    if sys.platform == "win32":
+        import subprocess
+
+        for target in (store.path, store.path.parent):
+            out = subprocess.run(["icacls", str(target)], capture_output=True, text=True, check=True).stdout
+            assert "Everyone" not in out
+            assert "BUILTIN\\Users" not in out
+            assert "Authenticated Users" not in out
+            assert "(I)" not in out  # protected DACL, no inherited ACEs from parent temp folder
+    else:
+        assert store.path.stat().st_mode & 0o777 == 0o600
+        assert store.path.parent.stat().st_mode & 0o777 == 0o700
 
 
 # ----------------------------------------------------------------- prompt
