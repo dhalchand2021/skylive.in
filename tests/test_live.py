@@ -1407,3 +1407,63 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_draw_tool_judges_by_outcome_not_drawn_text():
+    assert act_failed("box 1 1 5 5 (not drawn: no overlay)")
+    assert not act_failed('label 1 2 "not drawn" (ok)')
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            a = s.live
+            s.live_act = AsyncMock(side_effect=lambda lines: [f"{l} (ok)" for l in lines])
+            lbl = await a.tool_draw(['label 10 20 "Fix the error"'])
+            ans = await a.tool_draw(['answer "Access denied: check permissions"'])
+            return lbl, ans
+        finally:
+            await s.live_stop()
+
+    lbl, ans = asyncio.run(run())
+    assert lbl["ok"] is True
+    assert ans["ok"] is True
+
+
+def test_draw_tool_fails_closed_when_frames_are_held():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            s.note_frames_held("frame held: focused password field has no bounds")
+            return await s.live.tool_draw(["circle 10 10 20"])
+        finally:
+            await s.live_stop()
+
+    res = asyncio.run(run())
+    assert not res["ok"]
+    assert "frame held" in res["done"][0]
+
+
+def test_draw_tool_skips_when_act_denied_during_target_resolution():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            a = s.live
+            real_find = a.resolver.find
+
+            async def find_with_deny(desc):
+                a.denials += 1
+                return await real_find(desc)
+
+            a.resolver.find = find_with_deny
+            s.live_act = AsyncMock()
+            res = await a.tool_draw(['circle @"Search button" 30'])
+            s.live_act.assert_not_awaited()
+            return res
+        finally:
+            await s.live_stop()
+
+    res = asyncio.run(run())
+    assert res == {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
