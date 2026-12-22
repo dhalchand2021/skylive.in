@@ -76,6 +76,7 @@ class LiveEvent:
     audio: bytes = b""
     active: bool = False
     usage: Usage | None = None
+    replace_text: bool = False  # transcript_out supersedes the provisional reply
 
 
 class LiveBackend(Protocol):

@@ -1,5 +1,5 @@
 import Foundation
-import FreefallClient
+@testable import FreefallClient
 import FreefallCore
 import Testing
 @testable import FreefallApp
@@ -167,6 +167,46 @@ private func watchState(_ mic: FakeMic) -> AppState {
 }
 
 // MARK: - Live
+
+@MainActor @Test func duplexKeepsMicAudioDuringPlaybackAndFallbackStillFeedsTheWatch() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    var now: TimeInterval = 0
+    state.audioClock = { now }
+    state.liveProvider = "gemini-duplex:gemini-live-duplex-1"
+    state.setLive(true)
+    defer { state.endLive(notify: false) }
+    #expect(state.live)
+
+    // Use the local recording buffer to inspect the PCM passed to sendAudio.
+    session.talk.begin(keeping: true)
+    let speech = Data([1, 2, 3, 4])
+    session.handle(Envelope(type: EventType.liveState, ts: 0,
+                            data: ["on": true, "provider": .string(state.liveProvider)]))
+    let interrupted = session.voice.bufferScheduled()
+    mic.emit(speech)
+    #expect(session.talk.take() == speech)
+    session.handle(Envelope(type: EventType.liveActivity, ts: 1,
+                            data: ["who": "agent", "active": false, "interrupted": true]))
+    mic.emit(speech)
+    #expect(session.talk.take() == speech)
+
+    // The brain can fall back to a different model from the one requested.
+    session.handle(Envelope(type: EventType.liveState, ts: 2,
+                            data: ["on": true, "provider": "gemini-live:gemini-live-1"]))
+    let next = session.voice.bufferScheduled()
+    #expect(next != interrupted, "The interruption flushed the previous playback queue")
+    now = 1.8
+    mic.emit(speech)
+    #expect(session.talk.take() == Data(count: speech.count))
+    now = 3
+    state.checkMicrophoneAudio()
+    #expect(state.overlay.model.state == .listening)
+    now = 4
+    state.checkMicrophoneAudio()
+    #expect(state.overlay.model.labelText == AppState.noAudioWarning)
+}
 
 @MainActor @Test func liveWarnsRecoversAndWarnsAgainOnANewStall() {
     let mic = FakeMic()

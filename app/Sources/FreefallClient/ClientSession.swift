@@ -174,7 +174,8 @@ public final class ClientSession {
     /// held, or Live on). The app owns the microphone, so it answers; nil
     /// counts Live alone. Read on the main thread, where brain events land.
     public var microphoneOpen: (() -> Bool)?
-    lazy var voice = VoicePlayer()
+    let voice = VoicePlayer()
+    public var shouldMuteLiveMic: Bool { voice.isEchoGuardActive }
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
     var lastFocusAfter: String?  // the last command run when `lastFocus` was read
@@ -276,7 +277,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
+            guard let self, self.mayTalk, self.live != nil, m.kind == .voice, self.speakLive, !self.stopped else { return }
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -332,6 +333,9 @@ public final class ClientSession {
         // back as they were: here, not on a capture restart inside the session.
         if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
         tap?.stop()
+        live = nil
+        overlay?.model.cancelStreamingReply()
+        voice.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
         connection.close()
@@ -641,8 +645,14 @@ public final class ClientSession {
     }
 
     public func stopLive() {
+        live = nil
+        interruptLiveReply()
         send(EventType.liveStop, [String: String]())
+    }
+
+    private func interruptLiveReply() {
         voice.flush()
+        overlay?.model.cancelStreamingReply()
     }
 
     func answerAX(_ q: AXQuery) {
@@ -952,19 +962,31 @@ public final class ClientSession {
         case EventType.liveState:
             if let l = try? env.payload(LiveState.self) {
                 live = l.on ? l : nil
-                if !l.on { voice.flush() }
+                if l.on {
+                    // The brain may have fallen back to a different provider.
+                    let duplex = l.provider?.lowercased().hasPrefix("gemini-duplex:") == true
+                    voice.setEchoGuardEnabled(!duplex)
+                } else {
+                    interruptLiveReply()
+                }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
                 if let e = l.error { overlay?.model.showError(e) }
                 events.liveState(l)
             }
         case EventType.liveTranscript:
+            guard live != nil, !stopped else { return }  // late packets after Stop
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" {
+                    overlay?.model.transcript(t.text)
+                } else {
+                    overlay?.model.streamSay(t.text, final: t.final ?? false)
+                }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
+            guard live != nil, !stopped else { return }
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true { interruptLiveReply() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -1370,7 +1392,7 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
-            voice.flush()
+            interruptLiveReply()
             escapePressed()
         }
         inFlight = nil

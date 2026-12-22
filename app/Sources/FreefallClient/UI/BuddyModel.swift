@@ -30,21 +30,34 @@ public final class BuddyModel: ObservableObject {
         public var text: String
         public var style: Style
         public var start: Double
+        /// True while live agent text is still streaming in (no type-on reset, no auto-fade).
+        public var streaming: Bool = false
+        /// True when text should render immediately without replaying the type-on animation.
+        public var instant: Bool = false
+
+        public init(text: String, style: Style, start: Double, streaming: Bool = false, instant: Bool = false) {
+            self.text = text
+            self.style = style
+            self.start = start
+            self.streaming = streaming
+            self.instant = instant
+        }
+
         /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
         public func visible(at time: Double) -> Int {
-            guard style == .say else { return text.count }
+            guard style == .say, !streaming, !instant else { return text.count }
             let per = min(0.022, 0.9 / Double(max(1, text.count)))
             return min(text.count, max(0, Int((time - start) / per)))
         }
         public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
+            guard style == .say, !streaming else { return false }
+            let typed = instant ? 0 : min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
             return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
-            guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
+            guard style == .say, !streaming else { return 1 }
+            let typed = instant ? 0 : min(0.9, 0.022 * Double(text.count))
             let words = Double(text.split(separator: " ").count)
             let fadeStart = start + typed + 3 + 0.04 * words
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
@@ -156,6 +169,26 @@ public final class BuddyModel: ObservableObject {
     public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
 
     public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
+    /// Smoothly updates an in-progress live agent reply without resetting the type-on animation.
+    public func streamSay(_ text: String, final: Bool) {
+        let now = Self.now
+        if var current = bubble, current.style == .say, current.streaming {
+            current.text = text
+            current.streaming = !final
+            current.instant = true
+            if final { current.start = now }
+            bubble = current
+        } else {
+            bubble = Bubble(text: text, style: .say, start: now, streaming: !final, instant: true)
+        }
+    }
+
+    /// A cut-off reply may never get a final transcript. Leave any newer
+    /// user transcript or completed reply alone.
+    public func cancelStreamingReply() {
+        if bubble?.streaming == true { bubble = nil }
+    }
+
     public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
 
     /// Who answered the confirmation pill; logged with every approval.

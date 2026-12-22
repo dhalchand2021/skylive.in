@@ -1287,6 +1287,63 @@ def test_gemini_text_on_the_interrupted_message_does_not_start_the_next_reply():
     assert [entry["agent"] for entry in agent.trace if "agent" in entry] == ["Okay, I stopped."]
 
 
+def test_gemini_deduplicates_output_transcription_and_model_text():
+    b = GeminiLiveBackend(api_key="k")
+    b.session = StubGeminiSession(
+        [
+            {
+                "serverContent": {
+                    "modelTurn": {"parts": [{"text": "Hello"}]},
+                    "outputTranscription": {"text": "Hello"},
+                }
+            },
+            {"serverContent": {"modelTurn": {"parts": [{"text": " again"}]}, "turnComplete": True}},
+            {"serverContent": {"modelTurn": {"parts": [{"text": "Next turn"}]}, "turnComplete": True}},
+        ]
+    )
+
+    async def run():
+        return [e for e in [ev async for ev in b.events()] if e.kind == "transcript_out"]
+
+    transcripts = asyncio.run(run())
+    assert [e.text for e in transcripts] == ["Hello", "Next turn"]
+
+
+@pytest.mark.parametrize("provisional", ["Hello", "Draft wording"])
+def test_gemini_late_transcription_replaces_provisional_text(provisional):
+    backend = GeminiLiveBackend(api_key="k")
+    backend.session = StubGeminiSession(
+        [
+            {"serverContent": {"modelTurn": {"parts": [{"text": provisional}]}}},
+            {"serverContent": {"outputTranscription": {"text": "Hello"}}},
+            {"serverContent": {"outputTranscription": {"text": " again"}, "turnComplete": True}},
+            {"serverContent": {"modelTurn": {"parts": [{"text": "Next turn"}]}, "turnComplete": True}},
+        ]
+    )
+
+    async def run():
+        session = Session(Config(provider="fake:scripted", decider="local", grounder=""), ws=AsyncMock())
+        agent = LiveAgent(session, backend, None, None)
+        try:
+            await agent._events()
+        finally:
+            await session.close()
+        messages = [json.loads(call.args[0]) for call in session.ws.send.await_args_list]
+        updates = [m["data"] for m in messages if m["type"] == "live.transcript"]
+        return [(u["text"], u["final"]) for u in updates], [e["agent"] for e in agent.trace if "agent" in e]
+
+    updates, replies = asyncio.run(run())
+    assert updates == [
+        (provisional, False),
+        ("Hello", False),
+        ("Hello again", False),
+        ("Hello again", True),
+        ("Next turn", False),
+        ("Next turn", True),
+    ]
+    assert replies == ["Hello again", "Next turn"]
+
+
 def test_gemini_backend_resamples_audio_to_16khz():
     b = GeminiLiveBackend(api_key="k")
     b.session = AsyncMock()

@@ -83,6 +83,7 @@ class GeminiLiveBackend:
         )
         self.session: GeminiLiveSession | None = None
         self.frames_sent = 0
+        self._turn_has_output_tx = False
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.session = GeminiLiveSession(
@@ -160,7 +161,15 @@ class GeminiLiveBackend:
                 # next reply with it. Display only: audio is left as it was.
                 interrupted = bool(sc.get("interrupted"))
                 if interrupted:
+                    self._turn_has_output_tx = False
                     yield LiveEvent("interrupted")
+                out = sc.get("outputTranscription")
+                has_out = isinstance(out, dict) and bool(out.get("text")) and not interrupted
+                # Model text can arrive before the speech transcript. Only the
+                # first transcript chunk replaces that provisional text.
+                first_transcript = has_out and not self._turn_has_output_tx
+                if has_out:
+                    self._turn_has_output_tx = True
                 turn = sc.get("modelTurn")
                 if isinstance(turn, dict):
                     for part in turn.get("parts") or []:
@@ -169,12 +178,12 @@ class GeminiLiveBackend:
                         inline = part.get("inlineData")
                         if isinstance(inline, dict) and inline.get("data"):
                             yield LiveEvent("audio_out", audio=base64.b64decode(inline["data"]))
-                        if part.get("text") and not interrupted:
+                        if part.get("text") and not interrupted and not self._turn_has_output_tx:
                             yield LiveEvent("transcript_out", text=part["text"])
-                out = sc.get("outputTranscription")
-                if isinstance(out, dict) and out.get("text") and not interrupted:
-                    yield LiveEvent("transcript_out", text=out["text"])
+                if has_out:
+                    yield LiveEvent("transcript_out", text=out["text"], replace_text=first_transcript)
                 if sc.get("turnComplete") and sc.get("interactionStatus") != "IN_PROGRESS":
+                    self._turn_has_output_tx = False
                     yield LiveEvent("turn_complete")
             meta = msg.get("usageMetadata")
             if isinstance(meta, dict):

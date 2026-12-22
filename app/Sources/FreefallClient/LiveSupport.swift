@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import FreefallCore
+import QuartzCore
 
 extension AXNode: ContextNode {}
 
@@ -198,13 +199,56 @@ extension String {
 
 /// Plays the live agent's voice (PCM16 24 kHz mono chunks) as it streams in.
 public final class VoicePlayer {
-    let engine = AVAudioEngine()
-    let node = AVAudioPlayerNode()
+    var engine: AVAudioEngine?
+    var node: AVAudioPlayerNode?
     let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
     var started = false
     public var onLevel: ((Double) -> Void)?
+    /// Seconds after playback finishes during which mic audio stays gated to
+    /// absorb room/speaker echo and prevent TTS self-trigger loops.
+    private let echoTailSeconds: Double = 0.45
 
-    public init() {}
+    private let stateLock = NSLock()
+    private var echoGuardEnabled = true
+    private var pendingBuffers = 0
+    private var generation: UInt64 = 0
+    private var lastPlaybackEnd: Double = -.infinity
+    private let clock: () -> Double
+
+    public init(clock: @escaping () -> Double = { CACurrentMediaTime() }) {
+        self.clock = clock
+    }
+
+    /// The session selects the policy on the main thread. The audio tap
+    /// reads it under the same lock as the playback state.
+    func setEchoGuardEnabled(_ enabled: Bool) {
+        stateLock.withLock { echoGuardEnabled = enabled }
+    }
+
+    /// A duplex model needs live microphone audio even during the echo tail.
+    public var isEchoGuardActive: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard echoGuardEnabled else { return false }
+        if pendingBuffers > 0 { return true }
+        return (clock() - lastPlaybackEnd) < echoTailSeconds
+    }
+
+    func bufferScheduled() -> UInt64 {
+        stateLock.withLock {
+            pendingBuffers += 1
+            return generation
+        }
+    }
+
+    func bufferPlayedBack(_ token: UInt64) {
+        stateLock.withLock {
+            // Callbacks from a flushed queue cannot finish the next reply.
+            guard token == generation, pendingBuffers > 0 else { return }
+            pendingBuffers -= 1
+            if pendingBuffers == 0 { lastPlaybackEnd = clock() }
+        }
+    }
 
     public func play(_ pcm: Data) {
         let n = pcm.count / 2
@@ -216,26 +260,48 @@ public final class VoicePlayer {
         for i in 0..<n { dst[i] = Float(Int16(littleEndian: samples[i])) / 32768 }
         onLevel?(AudioLevel.level(samples))
         if !started {
-            engine.attach(node)
-            engine.connect(node, to: engine.mainMixerNode, format: format)
-            do { try engine.start() } catch { return }
-            node.play()
+            let eng = engine ?? AVAudioEngine()
+            let player = node ?? AVAudioPlayerNode()
+            if engine == nil {
+                eng.attach(player)
+                eng.connect(player, to: eng.mainMixerNode, format: format)
+                engine = eng
+                node = player
+            }
+            do { try eng.start() } catch { return }
+            player.play()
             started = true
         }
-        node.scheduleBuffer(buf)
+        guard let player = node else { return }
+        let gen = bufferScheduled()
+        player.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            self?.bufferPlayedBack(gen)
+        }
     }
 
     /// Barge-in: drop whatever is still queued.
     public func flush() {
-        guard started else { return }
-        node.stop()
-        node.play()
+        stateLock.lock()
+        let hadAudio = pendingBuffers > 0
+        generation &+= 1
+        pendingBuffers = 0
+        if hadAudio { lastPlaybackEnd = clock() }
+        stateLock.unlock()
+        guard started, let player = node else { return }
+        player.stop()
+        player.play()
     }
 
     public func stop() {
-        guard started else { return }
-        node.stop()
-        engine.stop()
+        stateLock.lock()
+        generation &+= 1
+        pendingBuffers = 0
+        lastPlaybackEnd = -.infinity
+        stateLock.unlock()
+        node?.stop()
+        engine?.stop()
+        node = nil
+        engine = nil
         started = false
     }
 }
