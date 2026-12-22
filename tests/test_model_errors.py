@@ -132,6 +132,16 @@ def test_error_text_names_the_host_and_hides_urls():
     assert error_text(ProviderError("HTTP 500 from api.example.com")) == "HTTP 500 from api.example.com"
 
 
+@pytest.mark.parametrize("prefix", ["访问", "接続先", "접속"])
+def test_error_url_after_cjk(prefix):
+    exc = ValueError(f"{prefix}https://service.example/v1/teams/alpha?region=cn timeout")
+    assert error_text(exc) == f"ValueError: {prefix}https://service.example/… timeout"
+
+
+def test_error_url_with_ascii_scheme_prefix():
+    assert error_text(ValueError("foohttps://x/path?q=cn")) == "ValueError: foohttps://x/…"
+
+
 def test_error_text_scrubs_before_cutting(monkeypatch):
     # From public #276 (5aranx): a key at the cut-off is never half visible.
     monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)

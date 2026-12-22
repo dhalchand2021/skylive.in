@@ -260,7 +260,7 @@ def redact_provider_text(text: str, extra: tuple[str, ...] | list[str] = ()) -> 
 # A URL runs to the next space or quote. Parentheses belong to it ("/v1/x(y)"
 # is one path) except the closing ones it did not open, which close the text
 # around it: "(see https://h/x)" keeps its ")".
-_URL = re.compile(r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>]+")
+_URL = re.compile(r"(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*://[^\s'\"<>]+")
 
 
 def _url_end(url: str) -> int:
