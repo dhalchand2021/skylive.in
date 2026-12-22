@@ -62,3 +62,65 @@ def test_outside_inspect_does_not_report_an_unrelated_edge_control():
     call = brain.provider.calls[1]
     assert call["images"] == 1
     assert "outside the screenshot" in call["messages"][1].content
+
+
+def test_a_repeated_inspect_of_an_unchanged_region_is_called_out_then_sent_no_picture():
+    from freefall.brain.loop import INSPECT_REPEATED
+
+    told = INSPECT_REPEATED.format(box=(4, 5, 14, 13))
+    brain, _ = guide_brain(["inspect 4 5 10 8\n"] * 4 + ["inspect 20 20 10 8\n", 'say "OK"\n'])
+    brain.cfg.max_turns = 8
+    asyncio.run(brain.run("Click the link"))
+    calls = brain.provider.calls
+    # The first zoom, and the first repeat: the picture again, with the warning.
+    assert calls[1]["images"] == 2 and told not in calls[1]["messages"][1].content
+    assert calls[2]["images"] == 2 and told in calls[2]["messages"][1].content
+    # Further repeats get the warning and no picture.
+    assert calls[3]["images"] == 1 and told in calls[3]["messages"][1].content
+    assert calls[4]["images"] == 1 and told in calls[4]["messages"][1].content
+    # Another region is a new zoom.
+    assert calls[5]["images"] == 2 and "same picture" not in calls[5]["messages"][1].content
+
+
+def test_an_inspect_of_a_region_that_changed_is_not_a_repeat():
+    from PIL import Image
+
+    brain, _ = guide_brain(['say "OK"\n'])
+    box = (4, 5, 44, 35)
+    dark, light = Image.new("RGB", (40, 30), (20, 20, 20)), Image.new("RGB", (40, 30), (250, 250, 250))
+    assert not brain._same_inspect(box, dark)  # the first inspect
+    assert brain._same_inspect(box, dark)
+    assert not brain._same_inspect(box, light)  # same box, the screen changed
+    assert not brain._same_inspect((0, 0, 40, 30), light)  # same picture, another box
+
+
+def test_the_repeat_warning_names_no_image_and_no_command():
+    # With several screenshots the coordinates are not on image 1, and Guide never clicks.
+    from freefall.brain.loop import INSPECT_REPEATED
+
+    brain, _ = guide_brain(["inspect 4 5 10 8\n", "inspect 4 5 10 8\n", 'say "OK"\n'])
+    brain.cfg.frames_per_turn = 3
+    frame = brain.ring.newest()
+    for i in (1, 2):
+        brain.ring.push(Frame(frame.jpeg, frame.width, frame.height, 0.1 + i))
+    asyncio.run(brain.run("Explain the fields"))
+    context = brain.provider.calls[2]["messages"][1].content
+    assert INSPECT_REPEATED.format(box=(4, 5, 14, 13)) in context
+    assert "image 3 for screen coordinates" in context and "image 1" not in context
+    assert "click" not in INSPECT_REPEATED and "image" not in INSPECT_REPEATED
+
+
+def test_the_same_pixels_on_another_display_are_a_new_zoom():
+    from PIL import Image
+
+    brain, _ = guide_brain(['say "OK"\n'])
+    box, crop = (4, 5, 44, 35), Image.new("RGB", (40, 30), (20, 20, 20))
+
+    def on(display_id, width=128):
+        return Frame(b"", width, 96, 0.1, display=DisplayGeometry(display_id, 0, 0, 128, 96))
+
+    assert not brain._same_inspect(box, crop, on(11))
+    assert brain._same_inspect(box, crop, on(11))  # the control: same display
+    assert not brain._same_inspect(box, crop, on(22))  # same pixels, another display
+    assert brain._same_inspect(box, crop, on(22))
+    assert not brain._same_inspect(box, crop, on(22, width=256))  # the frame changed size
