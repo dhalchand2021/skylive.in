@@ -366,6 +366,8 @@ Cursor (`.cursor/mcp.json`):
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
 
+Setups for more clients (Claude Desktop, Windsurf, VS Code, Zed, Goose and Continue) are in [MCP.md](MCP.md). Every client gets the same tools through the same safety gate: dry-run only without a connected app, and sends, deletes, purchases and credentials still ask first.
+
 Tools:
 
 | Tool | What it does |
