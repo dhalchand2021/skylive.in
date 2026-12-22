@@ -43,11 +43,27 @@ public struct Mapping: Equatable, Sendable {
         self.display = display
     }
 
+    /// Short edge kept for an area more than twice as wide as it is tall (or
+    /// the reverse), and the long edge that allowance stops at.
+    public static let wideMinShortEdge = 900.0
+    public static let wideMaxLongEdge = 3840.0
+
     /// Size of a frame whose long edge is capped at `maxEdge` pixels.
+    ///
+    /// An ultrawide display is the exception: capping 5120x1440 at 1280 gives
+    /// 1280x360, a quarter of the size, where a vision model reads no UI text
+    /// and misses its clicks by hundreds of pixels (measured: 0 of 4 labels
+    /// read, 985 px off; at 3200x900, 3 of 4 and 5 px). So an area wider than
+    /// 2:1 keeps a short edge of `wideMinShortEdge` pixels when it has them,
+    /// up to a long edge of `wideMaxLongEdge`. It is never scaled up.
     public static func frameSize(widthPt: Double, heightPt: Double, scale: Double, maxEdge: Int = 1280) -> (Int, Int) {
         let pw = widthPt * scale, ph = heightPt * scale
-        let long = max(pw, ph)
-        let k = long > Double(maxEdge) ? Double(maxEdge) / long : 1.0
+        let long = max(pw, ph), short = min(pw, ph)
+        var k = long > Double(maxEdge) ? Double(maxEdge) / long : 1.0
+        if short > 0, long > 2 * short {
+            let wide = min(1.0, wideMinShortEdge / short, wideMaxLongEdge / long)
+            k = max(k, wide)
+        }
         return (max(1, Int((pw * k).rounded())), max(1, Int((ph * k).rounded())))
     }
 
