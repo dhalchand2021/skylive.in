@@ -32,7 +32,7 @@ def test_an_empty_folder_says_so(tmp_path):
 
 def test_every_store_is_listed_with_its_size(tmp_path):
     AppNotes.in_data_dir(tmp_path).add("Mail", "sign with Best, Sam")
-    Telemetry(str(tmp_path / "runs"), SessionClock())
+    Telemetry(str(tmp_path / "runs"), SessionClock()).close()
     (tmp_path / "catalog").mkdir()
     (tmp_path / "catalog" / "openrouter.json").write_text(json.dumps({"fetched_at": 1, "models": []}))
 
