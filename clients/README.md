@@ -11,6 +11,7 @@ make check-windows      # type-check the real Windows backends from any OS (need
 make test-linux         # Linux crate only
 make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
 make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
+FREEFALL_QT_E2E=1 make e2e-linux  # also check a Qt 6 QLineEdit (Ubuntu: python3-pyqt6, qt6-qpa-plugins)
 make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
 make build-clients      # release binaries
 ```
