@@ -335,3 +335,50 @@ def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):
             assert not s.tasks.list()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "stt_spec,pause_ms,uploaded",
+    [
+        ("openai:gpt-4o-mini-transcribe", 400, True),
+        ("openai:gpt-4o-mini-transcribe", 0, False),
+        ("whisper-local", 400, False),
+    ],
+    ids=["cloud-with-pause", "cloud-no-pause", "local-with-pause"],
+)
+def test_push_to_talk_over_the_cap_says_nothing_was_sent_only_when_true(monkeypatch, stt_spec, pause_ms, uploaded):
+    """With `stt_early = "on"` a pause uploads the recording so far to a cloud
+    service. If the recording then passes the cap, brain.log must not say that
+    nothing was sent."""
+    stt = CountingSTT()
+    monkeypatch.setattr("freefall.server.session.make_stt", lambda *a, **kw: stt)
+    monkeypatch.setattr("freefall.server.session.MAX_TALK_S", 2)
+
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.stt, s.cfg.stt_early = stt_spec, "on"
+            seq = 1
+
+            async def talk(chunk):
+                nonlocal seq
+                for i in range(0, len(chunk), 960):
+                    await ws.send(HEADER.pack(2, 0, seq) + chunk[i : i + 960])
+                    seq += 1
+
+            first = voiced(600) + quiet(pause_ms)
+            await talk(first)
+            async with asyncio.timeout(3):
+                while len(s.audio) < len(first) or (pause_ms and not stt.calls):
+                    await asyncio.sleep(0.005)
+            assert len(stt.calls) == (1 if pause_ms else 0)
+            await talk(voiced(2500))
+            await send(ws, "input.audio.end")
+            assert (await until(ws, "error"))["message"] == "Over 2 s. Say it in parts."
+            assert not s.tasks.list()
+            if uploaded:
+                assert "Nothing was sent" not in s.last_error
+                assert "may already have gone to your speech service" in s.last_error
+            elif stt_spec.startswith("openai"):
+                assert "Nothing was sent" in s.last_error
+
+    asyncio.run(run())

@@ -282,6 +282,7 @@ class Session:
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
+        self.overflow_uploaded = False  # an early run had sent part of that recording to a cloud service
         self.job = None
         # A Live `act` or `draw` batch holds the turn (live_turn). idle()
         # watches this as well as `job`: Live does not use `job`, and a second
@@ -539,8 +540,12 @@ class Session:
             if self.audio_overflow:
                 return  # past the cap: dropped until input.audio.end, which says so
             if len(self.audio) + len(payload) > 24000 * 2 * MAX_TALK_S:
-                # Not an invalid event: the user just talked long. Nothing of
-                # this recording is transcribed or sent anywhere.
+                # Not an invalid event: the user just talked long. The recording
+                # is not transcribed, but with stt_early = "on" a pause may
+                # already have sent part of it to a cloud speech service.
+                self.overflow_uploaded = (
+                    self.early is not None and self.early.stats.started > 0 and not voice_stays_local(self.cfg)
+                )
                 self.drop_audio()
                 self.audio_overflow = True
                 return
@@ -769,10 +774,15 @@ class Session:
                 if self.audio_overflow:
                     self.audio_overflow = False
                     self.drop_audio()
+                    sent = (
+                        "Part of it may already have gone to your speech service (stt_early is on); nothing was run."
+                        if self.overflow_uploaded
+                        else "Nothing was sent."
+                    )
                     await self.audio_error(
                         f"Over {MAX_TALK_S} s. Say it in parts.",
                         f"That push to talk ran past {MAX_TALK_S} s, the most Freefall transcribes at a "
-                        "time. Nothing was sent. Say it in shorter parts, or type it.",
+                        f"time. {sent} Say it in shorter parts, or type it.",
                     )
                     return
                 # Both are ordinary at the talk keys, not protocol errors: a
