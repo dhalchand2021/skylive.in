@@ -100,3 +100,46 @@ def test_check_rejects_drift_in_picks_alone(report, monkeypatch, tmp_path):
     assert report.main() == 1
     report.PICKS.write_text("{}")
     assert report.main() == 1
+
+
+def test_the_rerun_command_keeps_non_default_timing(report):
+    """`command()` must reproduce the simulated timings too: a run made with
+    --ttft-ms 50 --jitter 0 is not the same run without them (#856)."""
+    cmd = report.command({"scenario": "answer", "runs": 1, "ttft_ms": 50, "jitter": 0})
+    for flag in ("--ttft-ms 50", "--jitter 0", "--scenario answer", "--runs 1"):
+        assert flag in cmd
+    cmd = report.command({"scenario": "answer", "runs": 30, "ttft_ms": 1200, "jitter": 0.15,
+                          "stt_ms": 300, "decide_ms": 400, "exec_ms": 20, "render_ms": 150,
+                          "ax_ms": 100, "timeout": 30})
+    assert "-ms" not in cmd and "--jitter" not in cmd and "--timeout" not in cmd
+
+
+def test_the_rerun_command_round_trips_through_the_benchmark_parser(report, monkeypatch, tmp_path):
+    """The emitted command must feed the same numbers back through
+    bench_speed.py's own parser: every flag occurs once, falsy exec_ms=0
+    survives, and a timeout needing more than %g's six digits is not
+    rounded down to the default (#856)."""
+    import shlex
+
+    import bench_speed
+
+    cmd = report.command({"scenario": "answer", "runs": 1, "seed": 7,
+                          "stt_ms": 50, "ttft_ms": 50, "decide_ms": 50, "jitter": 0,
+                          "exec_ms": 0, "render_ms": 0, "ax_ms": 0, "timeout": 30.00001})
+    for flag in ("--stt-ms", "--ttft-ms", "--decide-ms", "--jitter",
+                 "--exec-ms", "--render-ms", "--ax-ms", "--timeout"):
+        assert cmd.count(flag) == 1, flag
+    seen = {}
+
+    async def fake_main_async(args):
+        seen.update(vars(args))
+        return {}
+
+    monkeypatch.setattr(bench_speed, "main_async", fake_main_async)
+    monkeypatch.setattr(sys, "argv",
+                        ["bench_speed.py", "--scratch", str(tmp_path), *shlex.split(cmd)[2:]])
+    assert bench_speed.main() == 0
+    for key, want in {"scenario": "answer", "runs": 1, "seed": 7,
+                      "stt_ms": 50, "ttft_ms": 50, "decide_ms": 50, "jitter": 0,
+                      "exec_ms": 0, "render_ms": 0, "ax_ms": 0, "timeout": 30.00001}.items():
+        assert seen[key] == want, key
