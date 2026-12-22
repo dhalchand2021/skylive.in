@@ -33,9 +33,16 @@ from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
+_DEFAULT_TURN = "Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates."
+_SPOKEN_TURN = (
+    "Wait for a clear request directed to you. Ignore background chatter, your own voice and screen changes alone. "
+    "Let the user finish before acting. Respond once in a short, complete sentence unless asked for detail. "
+    "Finish any tools before speaking. Never narrate routine steps or read out coordinates. After answering, stay silent."
+)
+
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
-Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
+{_DEFAULT_TURN}
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
@@ -316,7 +323,10 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        prompt = LIVE_PROMPT
+        if self.speak and self.backend.name.startswith("openai-realtime:"):
+            prompt = prompt.replace(_DEFAULT_TURN, _SPOKEN_TURN)
+        await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -347,6 +357,10 @@ class LiveAgent:
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
+        # Discard while speaking even if the outgoing socket is backed up.
+        accepts_mic = getattr(self.backend, "accepts_mic", None)
+        if accepts_mic is not None and not accepts_mic():
+            return
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:
@@ -577,6 +591,8 @@ class LiveAgent:
             barged = ev.call_id in self._barged
             self._barged.discard(ev.call_id)
             result = {"ok": False, "error": BARGED_IN if barged else "stopped by the user"}
+            if getattr(self.backend, "manual_voice_turns", False):
+                result["cancelled"] = True
             await self._reply(ev, result)
             raise
         except TypeError as exc:
