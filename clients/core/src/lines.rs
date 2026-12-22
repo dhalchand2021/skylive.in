@@ -1,5 +1,6 @@
-//! The command lines the brain sends in `computer.commands`, the same grammar
-//! as the Python and Swift parsers:
+//! Typed client view of the command lines the brain sends in
+//! `computer.commands`, backed by `freefall-lines` (the Rust brain's parity
+//! parser):
 //!
 //! ```text
 //! move X Y            click X Y [left|right|middle] [xN]    double X Y
@@ -10,16 +11,17 @@
 //! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
 //! ```
 //!
-//! The brain strips bullets, backticks and `click(...)` brackets, then sends
-//! most lines as the model wrote them: `hotkey ctrl+t`, `click 10, 20` and
-//! `type hello` arrive like that and must mean here what the brain checked.
-//! Element lines always arrive in the form above.
+//! All grammar, alias, unquoting, number rounding, and key-normalization rules
+//! live in `freefall-lines` so the client and brain cannot drift.
 //!
 //! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
 //! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
 //! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
 //! do not send the `draw` capability, so the brain sends them only `point` and
 //! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
+
+use freefall_lines::{Command, Parsed, parse_line_syntax};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -92,9 +94,9 @@ pub enum Line {
     },
 }
 
-pub const MAX_TYPE_CHARS: usize = 2_000;
-pub const MAX_WAIT_MS: u64 = 10_000;
-pub const MAX_OPEN_CHARS: usize = 200;
+pub const MAX_TYPE_CHARS: usize = freefall_lines::commands::MAX_TYPE_CHARS;
+pub const MAX_WAIT_MS: u64 = freefall_lines::commands::MAX_WAIT_MS as u64;
+pub const MAX_OPEN_CHARS: usize = freefall_lines::commands::MAX_OPEN_CHARS;
 
 impl Line {
     pub fn is_element(&self) -> bool {
@@ -118,248 +120,131 @@ impl Line {
     }
 }
 
-/// Arguments, separated by spaces or commas.
-fn tokens(rest: &str) -> impl Iterator<Item = &str> {
-    rest.split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|t| !t.is_empty())
+fn arg_i64(cmd: &Command, key: &str) -> Result<i64, String> {
+    cmd.args
+        .get(key)
+        .and_then(Value::as_i64)
+        .ok_or_else(|| format!("missing integer {key}"))
 }
 
-/// A whole or decimal number in the i32 range, rounded half to even like the
-/// Python and Swift parsers. No exponents.
-fn int(tok: Option<&str>) -> Result<i64, String> {
-    let t = tok.ok_or("missing number")?;
-    let unsigned = t.strip_prefix('-').unwrap_or(t);
-    let (whole, part) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
-    if [whole, part]
-        .iter()
-        .any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return Err("not a number".into());
-    }
-    let v = t.parse::<f64>().map_err(|_| "not a number")?;
-    if !(i32::MIN as f64..=i32::MAX as f64).contains(&v) {
-        return Err("number out of range".into());
-    }
-    Ok(v.round_ties_even() as i64)
+fn arg_u32(cmd: &Command, key: &str) -> Result<u32, String> {
+    u32::try_from(arg_i64(cmd, key)?).map_err(|_| format!("{key} out of range"))
 }
 
-/// `#N` and what follows it.
-fn element_id(rest: &str) -> Result<(u32, &str), String> {
-    let digits = rest.strip_prefix('#').ok_or("missing #N")?;
-    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
-    let (n, tail) = digits.split_at(end);
-    match n.parse::<u32>() {
-        Ok(n) if (1..=100_000).contains(&n) && !tail.starts_with(is_word) => Ok((n, tail.trim())),
-        _ => Err("bad element id".into()),
+fn arg_str<'a>(cmd: &'a Command, key: &str) -> Result<&'a str, String> {
+    cmd.args
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing string {key}"))
+}
+
+fn button(name: &str) -> Result<Button, String> {
+    match name {
+        "left" => Ok(Button::Left),
+        "right" => Ok(Button::Right),
+        "middle" => Ok(Button::Middle),
+        other => Err(format!("unknown mouse button {other:?}")),
     }
 }
 
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn is_quoted(s: &str) -> bool {
-    s.len() >= 2 && s.starts_with(['"', '\'']) && s.chars().next() == s.chars().last()
-}
-
-/// The text of a line: quoted (`"` or `'`, with `\\ \" \' \n \t` escapes) or as
-/// written. An unknown escape stays as it is, so the client types exactly the
-/// text the brain checked.
-fn unquote(s: &str) -> Result<String, String> {
-    let s = s.trim();
-    let Some(quote) = s.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
-        return Ok(s.into());
-    };
-    let mut escaped = false;
-    let closed = s[1..].chars().any(|c| {
-        let end = !escaped && c == quote;
-        escaped = !escaped && c == '\\';
-        end
-    });
-    if !closed {
-        return Err("unterminated string".into());
-    }
-    if !is_quoted(s) {
-        return Ok(s.into());
-    }
-    let mut out = String::new();
-    let mut chars = s[1..s.len() - 1].chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some(c @ ('"' | '\'' | '\\')) => out.push(c),
-            Some(c) => out.extend(['\\', c]),
-            None => out.push('\\'),
-        }
-    }
-    Ok(out)
-}
-
-fn typed(text: String) -> Result<String, String> {
-    match text.chars().count() {
-        0 => Err("type needs text".into()),
-        n if n > MAX_TYPE_CHARS => Err("text too long".into()),
-        _ => Ok(text),
-    }
-}
-
-/// `cmd+shift+t`, `ctrl + t`, `cmd++` (cmd and "+").
-fn combo(rest: &str) -> Result<Vec<String>, String> {
-    if !rest.contains('+') {
-        return Ok(vec![tokens(rest).next().ok_or("missing key")?.to_ascii_lowercase()]);
-    }
-    let text = rest.split_whitespace().collect::<String>().to_ascii_lowercase();
-    let mut keys: Vec<String> = text.split('+').map(String::from).collect();
-    if text.ends_with("++") {
-        keys.truncate(keys.len() - 2);
-        keys.push("+".into());
-    }
-    if keys.iter().any(String::is_empty) {
-        return Err("empty key in combo".into());
-    }
-    Ok(keys)
-}
-
-/// Other names the brain accepts for a verb and sends on unchanged.
-fn canonical(verb: &str) -> &str {
-    match verb {
-        "doubleclick" | "double_click" | "dblclick" => "double",
-        "rightclick" | "right_click" => "click",
-        "mouse_move" | "hover" => "move",
-        "key" | "hotkey" | "keypress" => "press",
-        "sleep" => "wait",
-        "finish" => "done",
-        "write" => "type",
-        v => v,
-    }
-}
-
+/// Parse one command line with the shared `freefall-lines` grammar.
 pub fn parse(line: &str) -> Result<Line, String> {
-    let line = line.trim();
-    let end = line
-        .find(|c: char| !(c.is_ascii_alphabetic() || c == '_'))
-        .unwrap_or(line.len());
-    let (word, rest) = line.split_at(end);
-    if rest.starts_with(is_word) {
-        return Err(format!(
-            "unknown verb {}",
-            line.split_whitespace().next().unwrap_or_default()
-        ));
+    parse_for_platform(line, false)
+}
+
+/// Parse one command line, applying Windows key-name rules (`delete` ->
+/// `forwarddelete`) when `windows_keys` is true.
+pub fn parse_for_platform(line: &str, windows_keys: bool) -> Result<Line, String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Err("empty line".into());
     }
-    let word = word.to_ascii_lowercase();
-    let right = matches!(word.as_str(), "rightclick" | "right_click");
-    let verb = canonical(&word);
-    let rest = rest.trim();
-    if verb == "focus" || (matches!(verb, "press" | "click" | "type") && rest.starts_with('#')) {
-        return element(verb, right, rest);
-    }
-    let quoted = rest.strip_prefix(':').unwrap_or(rest); // `type: "text"` is accepted too
-    let mut toks = tokens(rest);
-    Ok(match verb {
-        "move" => Line::Move {
-            x: int(toks.next())?,
-            y: int(toks.next())?,
-        },
-        "click" => {
-            let (x, y) = (int(toks.next())?, int(toks.next())?);
-            let mut button = if right { Button::Right } else { Button::Left };
-            let mut count = 1;
-            for t in toks {
-                match t.to_ascii_lowercase().as_str() {
-                    "left" => button = Button::Left,
-                    "right" => button = Button::Right,
-                    "middle" => button = Button::Middle,
-                    "x1" => count = 1,
-                    "x2" => count = 2,
-                    "x3" => count = 3,
-                    _ => return Err(format!("unknown click option {t}")),
-                }
-            }
-            Line::Click { x, y, button, count }
+    let cmd = match parse_line_syntax(line, windows_keys) {
+        Some(Parsed::Command(c)) => c,
+        Some(Parsed::Rejected(r)) => return Err(r.reason),
+        None => {
+            return Err(format!(
+                "unknown or malformed command {}",
+                trimmed.split_whitespace().next().unwrap_or_default()
+            ));
         }
+    };
+    from_command(cmd)
+}
+
+fn from_command(cmd: Command) -> Result<Line, String> {
+    Ok(match cmd.verb.as_str() {
+        "move" => Line::Move {
+            x: arg_i64(&cmd, "x")?,
+            y: arg_i64(&cmd, "y")?,
+        },
+        "click" => Line::Click {
+            x: arg_i64(&cmd, "x")?,
+            y: arg_i64(&cmd, "y")?,
+            button: button(arg_str(&cmd, "button")?)?,
+            count: arg_u32(&cmd, "count")?,
+        },
         "double" => Line::Double {
-            x: int(toks.next())?,
-            y: int(toks.next())?,
+            x: arg_i64(&cmd, "x")?,
+            y: arg_i64(&cmd, "y")?,
         },
         "drag" => Line::Drag {
-            x1: int(toks.next())?,
-            y1: int(toks.next())?,
-            x2: int(toks.next())?,
-            y2: int(toks.next())?,
+            x1: arg_i64(&cmd, "x1")?,
+            y1: arg_i64(&cmd, "y1")?,
+            x2: arg_i64(&cmd, "x2")?,
+            y2: arg_i64(&cmd, "y2")?,
         },
         "scroll" => Line::Scroll {
-            x: int(toks.next())?,
-            y: int(toks.next())?,
-            dx: int(toks.next())?,
-            dy: int(toks.next())?,
+            x: arg_i64(&cmd, "x")?,
+            y: arg_i64(&cmd, "y")?,
+            dx: arg_i64(&cmd, "dx")?,
+            dy: arg_i64(&cmd, "dy")?,
         },
         "type" => Line::Type {
-            text: typed(unquote(quoted)?)?,
+            text: arg_str(&cmd, "text")?.to_string(),
         },
-        "press" => Line::Press { keys: combo(rest)? },
+        "press" => {
+            let keys = cmd
+                .args
+                .get("keys")
+                .and_then(Value::as_array)
+                .ok_or("missing keys")?
+                .iter()
+                .map(|k| k.as_str().map(String::from).ok_or("non-string key"))
+                .collect::<Result<Vec<_>, _>>()?;
+            Line::Press { keys }
+        }
         "hold" | "release" => {
-            let mut key = toks.next().ok_or("missing key")?.to_ascii_lowercase();
-            if key == "mouse" {
-                // hold mouse [left|right|middle] / release mouse [...]: a button, left by default.
-                let button = toks
-                    .next()
-                    .map(str::to_ascii_lowercase)
-                    .unwrap_or_else(|| "left".into());
-                if !matches!(button.as_str(), "left" | "right" | "middle") {
-                    return Err(format!("unknown mouse button {button:?}"));
-                }
-                key = format!("mouse_{button}");
-            }
-            if verb == "hold" {
+            let key = match arg_str(&cmd, "key")? {
+                "mouse" => format!("mouse_{}", arg_str(&cmd, "button")?),
+                k => k.to_string(),
+            };
+            if cmd.verb == "hold" {
                 Line::Hold { key }
             } else {
                 Line::Release { key }
             }
         }
-        "wait" => match int(toks.next())? {
-            ms if (0..=MAX_WAIT_MS as i64).contains(&ms) => Line::Wait { ms: ms as u64 },
-            _ => return Err("wait out of range".into()),
+        "wait" => {
+            let ms = u64::try_from(arg_i64(&cmd, "ms")?).map_err(|_| "wait out of range")?;
+            Line::Wait { ms }
+        }
+        "el_press" => Line::PressElement {
+            n: arg_u32(&cmd, "el")?,
         },
-        "open" => {
-            let target = unquote(quoted)?;
-            if target.trim().is_empty()
-                || target.chars().count() > MAX_OPEN_CHARS
-                || target.chars().any(char::is_control)
-            {
-                return Err("open needs an app or folder name".into());
-            }
-            Line::Open { target }
-        }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
-        "" => return Err("empty line".into()),
-        other => return Err(format!("unknown verb {other}")),
-    })
-}
-
-/// `press #N`, `click #N`, `type #N "text"`, `focus #N`.
-fn element(verb: &str, right: bool, rest: &str) -> Result<Line, String> {
-    let (n, tail) = element_id(rest)?;
-    if verb == "type" {
-        if !is_quoted(tail) {
-            return Err("type #N needs quoted text".into());
-        }
-        return Ok(Line::TypeElement {
-            n,
-            text: typed(unquote(tail)?)?,
-        });
-    }
-    if right || !tail.is_empty() {
-        return Err(format!("{verb} #N takes no options"));
-    }
-    Ok(if verb == "focus" {
-        Line::FocusElement { n }
-    } else {
-        Line::PressElement { n }
+        "el_type" => Line::TypeElement {
+            n: arg_u32(&cmd, "el")?,
+            text: arg_str(&cmd, "text")?.to_string(),
+        },
+        "el_focus" => Line::FocusElement {
+            n: arg_u32(&cmd, "el")?,
+        },
+        "open" => Line::Open {
+            target: arg_str(&cmd, "text")?.to_string(),
+        },
+        "inspect" | "say" | "done" | "note" | "task" => Line::NoInput { verb: cmd.verb },
+        "point" | "point_at" | "el_point" => Line::NoInput { verb: "point".into() },
+        other => return Err(format!("unsupported verb {other}")),
     })
 }
 
@@ -405,6 +290,14 @@ mod tests {
             parse(r#"say "This is a dry run.""#).unwrap(),
             Line::NoInput { verb: "say".into() }
         );
+        assert_eq!(
+            parse(r#"point 10 20 "Here""#).unwrap(),
+            Line::NoInput { verb: "point".into() }
+        );
+        assert_eq!(
+            parse(r#"point #3 "Button""#).unwrap(),
+            Line::NoInput { verb: "point".into() }
+        );
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
         assert_eq!(parse("hold Control").unwrap(), Line::Hold { key: "control".into() });
         assert_eq!(
@@ -440,7 +333,7 @@ mod tests {
         assert_eq!(parse("hover 3 4").unwrap(), Line::Move { x: 3, y: 4 });
         assert_eq!(parse("sleep 250 ms").unwrap(), Line::Wait { ms: 250 });
         for (line, keys) in [
-            ("hotkey ctrl + t", ["ctrl", "t"]),
+            ("hotkey ctrl + t", ["control", "t"]),
             ("press cmd++", ["cmd", "+"]),
             ("press cmd+,", ["cmd", ","]),
         ] {
@@ -452,6 +345,18 @@ mod tests {
                 "{line}"
             );
         }
+        assert_eq!(
+            parse_for_platform("press delete", false).unwrap(),
+            Line::Press {
+                keys: vec!["delete".into()]
+            }
+        );
+        assert_eq!(
+            parse_for_platform("press delete", true).unwrap(),
+            Line::Press {
+                keys: vec!["forwarddelete".into()]
+            }
+        );
         for (line, text) in [
             ("type hello", "hello"),
             ("write 'hi'", "hi"),
@@ -477,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_malformed_lines() {
+    fn rejects_malformed_and_unsupported_lines() {
         for bad in [
             "",
             "click",
@@ -491,6 +396,7 @@ mod tests {
             "press",
             "press a++b",
             "press +",
+            "press boguskey",
             "focus 3",
             "press #0",
             "press #3 x2",
@@ -501,6 +407,8 @@ mod tests {
             "scroll 0 0 0 2147483648",
             r#"open """#,
             "open \"a\nb\"",
+            "copy 10 10 100 100",
+            "box 10 10 100 100",
             "rm -rf /",
         ] {
             assert!(parse(bad).is_err(), "{bad}");

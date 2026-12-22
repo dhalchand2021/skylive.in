@@ -338,6 +338,14 @@ fn first_upper(word: &str) -> bool {
     word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
 
+#[derive(Clone, Copy)]
+enum ElementMode<'a> {
+    /// Brain mode: validate `#N` against the turn's element table (None rejects).
+    Table(Option<&'a Elements>),
+    /// Client mode: validate element syntax only; the client checks its own table.
+    SyntaxOnly,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn element_line(
     verb: &str,
@@ -346,7 +354,7 @@ fn element_line(
     rest: &str,
     raw: &str,
     index: i64,
-    elements: Option<&Elements>,
+    elements: ElementMode<'_>,
 ) -> Option<Parsed> {
     let bad = |reason: String| rejected(raw, reason, index);
     let Some(m) = res().element.match_(rest) else {
@@ -398,8 +406,33 @@ fn element_line(
         text_arg = Some(t);
         kind = "el_type";
     }
-    let Some(elements) = elements else {
-        return bad("no element table this turn; use coordinates".into());
+    let elements = match elements {
+        ElementMode::SyntaxOnly => {
+            let mut a = args! {"el" => n};
+            let line = if kind == "el_point" {
+                let l = point_label.unwrap_or_default();
+                a.insert("label".into(), json!(l));
+                format!("point #{n}")
+                    + &if l.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", quote(&l))
+                    }
+            } else if let Some(t) = text_arg {
+                let line = format!("type #{n} {}", quote(&t));
+                a.insert("text".into(), json!(t));
+                line
+            } else {
+                format!("{} #{n}", if kind == "el_focus" { "focus" } else { "press" })
+            };
+            let mut cmd = Command::new(kind, a, &line, index);
+            if raw != line {
+                cmd.source = Some(raw.into());
+            }
+            return Some(Parsed::Command(cmd));
+        }
+        ElementMode::Table(Some(e)) => e,
+        ElementMode::Table(None) => return bad("no element table this turn; use coordinates".into()),
     };
     let el = match elements.get(n) {
         Some(el @ Value::Object(_)) => el.clone(),
@@ -464,6 +497,26 @@ pub fn parse_line(
     elements: Option<&Elements>,
     windows_keys: bool,
 ) -> Option<Parsed> {
+    parse_line_inner(line, width, height, index, ElementMode::Table(elements), windows_keys)
+}
+
+/// Parse one line without resolving `#N` against a brain element table.
+///
+/// Clients use this for lines arriving in `computer.commands`: the syntax
+/// rules are identical to [`parse_line`], while the client validates `#N`
+/// against its own element table when executing the command.
+pub fn parse_line_syntax(line: &str, windows_keys: bool) -> Option<Parsed> {
+    parse_line_inner(line, None, None, 0, ElementMode::SyntaxOnly, windows_keys)
+}
+
+fn parse_line_inner(
+    line: &str,
+    width: Option<i64>,
+    height: Option<i64>,
+    index: i64,
+    elements: ElementMode<'_>,
+    windows_keys: bool,
+) -> Option<Parsed> {
     let r = res();
     let s = clean(line);
     if s.is_empty() || s.starts_with('#') || s.starts_with("//") {
@@ -524,7 +577,11 @@ pub fn parse_line(
     }
 
     if draw::is_draw_verb(&verb) {
-        return draw::parse(&verb, &verb_word, &rest, raw, index, bounds, elements);
+        let table = match elements {
+            ElementMode::Table(t) => t,
+            ElementMode::SyntaxOnly => None,
+        };
+        return draw::parse(&verb, &verb_word, &rest, raw, index, bounds, table);
     }
 
     if STRING_VERBS.contains(&verb.as_str()) {

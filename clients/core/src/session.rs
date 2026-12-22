@@ -524,7 +524,8 @@ impl<T: Transport> Client<T> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
-        let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        let windows_keys = self.cfg.platform.as_deref() == Some("windows");
+        let line = lines::parse_for_platform(&c.line, windows_keys).map_err(|e| format!("bad_command: {e}"))?;
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
