@@ -413,6 +413,11 @@ Speech-to-text (`--stt`) for push to talk: `openai:gpt-4o-mini-transcribe` by de
 
 In the app, download and pick one in Settings > Voice. From the command line: `freefall speech-model install parakeet:v3`, then `freefall serve --stt parakeet:v3`. The speech engine (ONNX Runtime, about 121 MB) comes with Freefall.dmg; a source install adds it when its Python is 3.12 or 3.13 (`make app`, or `pip install -e '.[local-stt]'`). Nothing installs Python packages later: Settings > Voice only downloads the model. While a model here is in use, your voice stays on this Mac and Live mode stays off. Files come from Hugging Face, pinned to a revision and checked by SHA-256; a copy already downloaded by Handy is reused. After that, transcription is offline. Parakeet and Canary are by NVIDIA (CC BY 4.0), Whisper by OpenAI; the ONNX files are by istupakov and onnx-community.
 
+For command-line use, set these variables in the shell that starts the brain (see `.env.example`).
+
+- `FREEFALL_MODELS_DIR` sets the parent folder for downloaded speech models. Use the same setting when installing, running and removing a model. The default is `~/Library/Application Support/Freefall/models` on macOS and `~/.freefall/models` elsewhere. Changing the folder leaves existing downloads in place.
+- `FREEFALL_SPEECH_LANGUAGE` sets Canary’s fallback language, for example `fr-FR` for French. A supported `stt_language` takes priority. Otherwise Canary tries the language part of this variable, then macOS preferred languages, then `LANG`, and finally English. Parakeet and the downloaded Whisper models detect the language themselves.
+
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
 Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
