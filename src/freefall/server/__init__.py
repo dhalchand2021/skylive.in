@@ -1,11 +1,3 @@
-"""WebSocket sessions and an owner-only local control channel.
-
-POSIX uses a unix socket in ~/.freefall (0700). Windows has no asyncio unix
-server, so there the control channel is a loopback TCP port; its port and a
-random per-run token go to ~/.freefall/control-<port>.json, protected by the
-user profile's ACLs, and every request must carry that token.
-"""
-
 import asyncio
 import functools
 import hashlib
@@ -92,11 +84,22 @@ class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
+fix-issue-1007-command-box-clipping
+ fix-issue-1007-command-box-clipping
+        self._active_control_handlers = set()
+        self._is_shutting_down = False
+
+        # A session that presents this token in session.create is the app
+        # that started the brain: it may set the user's settings (Drive,
+        # confirmations, the Live provider). Every other session can only
+        # make them stricter than the brain's own config.
+
         # A session that proves this token in session.create is the app that
         # started the brain: it may set the user's settings (Drive,
         # confirmations, the Live provider). A brain started with a token
         # serves that app only; a brain started by hand (no token) serves any
         # local client, and those can only make settings stricter.
+main
         self._owner_token = owner_token
         # Task ids for every session of this brain: a reconnect starts a new
         # session but never reuses an id, so an MCP client polling an id from
@@ -118,6 +121,12 @@ class Hub:
         presented = data.pop("owner_proof", None)
         data.pop("owner_token", None)  # the old form: the raw token is no longer accepted
         token = self._owner_token
+fix-issue-1007-command-box-clipping
+        if token is None or not isinstance(presented, str):
+            return False
+        return hmac.compare_digest(presented.encode(), token.encode())
+ main
+
         if token is None or not _valid_nonce(nonce) or not isinstance(presented, str) or nonce in self._nonces:
             return None
         if not hmac.compare_digest(presented.encode(), owner_proof(token, OWNER_APP_ROLE, nonce).encode()):
@@ -127,6 +136,7 @@ class Hub:
 
     def is_owner(self, data) -> bool:
         return self.owner_proof(data) is not None
+ main
 
     async def websocket(self, ws):
         if ws.request.path != "/v1/session":
@@ -189,15 +199,28 @@ class Hub:
             await s.close()
 
     async def control(self, reader, writer, *, token=None):
+fix-issue-1007-command-box-clipping
+        task = asyncio.current_task()
+        self._active_control_handlers.add(task)
+        try:
+            if self._is_shutting_down:
+                return
+
+
         # Tracked so a brain shutdown can cancel it (cancel_control).
         task = asyncio.current_task()
         self._control_tasks.add(task)
         try:
+ main
             try:
                 async with asyncio.timeout(5):
                     line = await reader.readline()
                 req = json.loads(line)
+fix-issue-1007-command-box-clipping
+                if token is not None:
+
                 if token is not None:  # Windows loopback port: anyone local can connect
+main
                     presented = req.pop("token", None) if isinstance(req, dict) else None
                     if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                         raise ValueError("unauthorized")
@@ -207,16 +230,36 @@ class Hub:
                     raise ValueError("connect only one app for MCP control")
                 else:
                     result = {"value": await next(iter(self.sessions)).call(**req)}
+fix-issue-1007-command-box-clipping
+            except asyncio.CancelledError:
+                return
+
+ main
             except ValueError as exc:
                 result = {"error": str(exc)}
             except Exception:
                 result = {"error": "control request failed"}
+ fix-issue-1007-command-box-clipping
+
+            try:
+                writer.write(json.dumps(result).encode() + b"\n")
+                await writer.drain()
+            except Exception:
+                pass
+        finally:
+            self._active_control_handlers.discard(task)
+
             writer.write(json.dumps(result).encode() + b"\n")
             await writer.drain()
         finally:
             # Also on cancellation, which propagates: nothing is answered then.
             self._control_tasks.discard(task)
+ main
             writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
 
     async def cancel_control(self) -> None:
         """Brain shutdown: cancel the control requests still running and wait
@@ -299,9 +342,35 @@ async def serve(host, port, cfg):
             control = await _start_windows_control(hub, path)
         else:
             control = await asyncio.start_unix_server(hub.control, path)
+ fix-issue-1007-command-box-clipping
+
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            hub._is_shutting_down = True
+
+            active_tasks = list(hub._active_control_handlers)
+            for task in active_tasks:
+                if not task.done():
+                    task.cancel()
+
+            if active_tasks:
+                await asyncio.gather(*active_tasks, return_exceptions=True)
+
+            if hasattr(control, "server"):
+                control.path.unlink(missing_ok=True)
+                control.server.close()
+                await control.server.wait_closed()
+            else:
+                control.close()
+                await control.wait_closed()
+
         async with control:
             try:
                 await asyncio.Future()
             finally:
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()
+ main

@@ -44,6 +44,12 @@ public enum CommandBox {
         return nil
     }
 
+ fix-issue-1007-command-box-clipping
+       /// Window origin (bottom-left, AppKit screen coordinates) of the floating
+    /// command box: centred in the screen's visible frame.
+    public static func floatingOrigin(size: CGSize, visibleFrame v: CGRect, gap: CGFloat = 12) -> CGPoint {
+        CGPoint(x: (v.midX - size.width / 2).rounded(), y: (v.midY - size.height / 2).rounded())
+
     // Placement (public #1007, #854). Every rect is in AppKit screen
     // coordinates (origin bottom-left of the main display; a display above
     // it has y above its height). `visibleFrame` is NSScreen.visibleFrame:
@@ -100,5 +106,5 @@ public enum CommandBox {
             s.frame.minX <= pointer.x && pointer.x <= s.frame.maxX && s.frame.minY <= pointer.y && pointer.y <= s.frame.maxY
         }
         return (on ?? screens.first)?.visible
+ main
     }
-}
