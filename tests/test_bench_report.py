@@ -100,3 +100,17 @@ def test_check_rejects_drift_in_picks_alone(report, monkeypatch, tmp_path):
     assert report.main() == 1
     report.PICKS.write_text("{}")
     assert report.main() == 1
+
+
+def test_frame_comparisons_use_only_measured_runs(report):
+    step = report.Step("after", "", "", watch=(("search", "model_frames"),))
+    before = {"results": {"search": [{}]}}
+    after = {"results": {"search": [{}, {"model_frames": 0}, {"model_frames": 4}]}}
+
+    assert report.changes(step, after, before) == ["- `search` frames to model per run: unavailable before, 2.0 now."]
+
+
+def test_null_frame_counts_are_unmeasured(report):
+    runs = [{"model_frames": None}]
+    assert report.frames_per_run(runs) == "-"
+    assert report.frames_per_run([*runs, {"model_frames": 0}, {"model_frames": 4}]) == "2.0"
