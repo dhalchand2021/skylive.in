@@ -325,6 +325,8 @@ The companion shows what Freefall is doing at a glance:
   <img src="assets/freefall-app-states-dark.png" alt="The Freefall companion in seven states: Idle follows your cursor, Listening shows rings that follow your voice, Thinking shimmers, Working flies and leaves a trail, Paused is amber and still, Error shakes once with a plain message, Done has landed and verified.">
 </p>
 
+To hide the companion between tasks, turn on **Settings > General > Show the pointer only during tasks**. The pointer appears while Freefall thinks, works or waits for confirmation. You can still see replies, microphone status and errors. This setting is off by default.
+
 In Background mode, Freefall checks that Cmd+A selected the entire text field before replacing its contents.
 
 Background mode is tested end to end against `FixtureApp`, a small test app in the package: Freefall typed into its search field and pressed Search, the result label read back "Results for Jev" through Accessibility, and the frontmost app stayed the same.
