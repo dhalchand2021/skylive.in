@@ -84,15 +84,15 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     public var words: String {
         let mods = modifiers.sorted().map { m -> String in
             switch m {
-            case .control: return "Control"
-            case .option: return "Option"
-            case .shift: return "Shift"
-            case .cmd: return "Command"
+            case .control: return L10n.string("Control")
+            case .option: return L10n.string("Option")
+            case .shift: return L10n.string("Shift")
+            case .cmd: return L10n.string("Command")
             }
         }
         let parts = mods + [Self.keyName(keyCode)]
         if parts.count == 1 { return parts[0] }
-        return parts.dropLast().joined(separator: ", ") + " and " + parts.last!
+        return parts.dropLast().joined(separator: ", ") + L10n.string(" and ") + parts.last!
     }
 
     static let named: [UInt16: String] = [
@@ -109,7 +109,7 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
         if let k = Keys.codes.first(where: { $0.value == code && $0.key.count == 1 && $0.key != "+" })?.key {
             return k.uppercased()
         }
-        return "Key \(code)"
+        return L10n.format("Key %d", code)
     }
 
     public static let escapeKeyCode: UInt16 = Keys.escapeKeyCode
@@ -272,17 +272,17 @@ public enum ShortcutRules {
     /// Nil when `s` is fine. `other` is the other Freefall shortcut (talk vs stop).
     public static func conflict(_ s: Shortcut, other: Shortcut? = nil) -> Conflict? {
         if s.keyCode == Shortcut.escapeKeyCode {
-            return Conflict(message: "Esc is kept for stopping: Esc twice always stops everything.", blocking: true)
+            return Conflict(message: L10n.string("Esc is kept for stopping: Esc twice always stops everything."), blocking: true)
         }
         if let other, other == s {
-            return Conflict(message: "Talk and stop need different shortcuts.", blocking: true)
+            return Conflict(message: L10n.string("Talk and stop need different shortcuts."), blocking: true)
         }
         let strong = s.modifiers.subtracting([.shift])
         if strong.isEmpty && !s.isFunctionKey {
-            return Conflict(message: "Add ⌃, ⌥ or ⌘ so normal typing never triggers it.", blocking: true)
+            return Conflict(message: L10n.string("Add ⌃, ⌥ or ⌘ so normal typing never triggers it."), blocking: true)
         }
         if let k = table[s] {
-            return Conflict(message: "\(s.display) is used by macOS for \(k.name).", blocking: k.blocking)
+            return Conflict(message: L10n.format("%1$@ is used by macOS for %2$@.", s.display, k.name), blocking: k.blocking)
         }
         return nil
     }
@@ -295,7 +295,7 @@ public enum ShortcutRules {
     /// The same rules against every other Freefall shortcut (talk, stop, open).
     public static func conflict(_ s: Shortcut, others: [Shortcut]) -> Conflict? {
         if s.keyCode != Shortcut.escapeKeyCode, others.contains(s) {
-            return Conflict(message: "\(s.display) is already a Freefall shortcut. Each one needs its own keys.", blocking: true)
+            return Conflict(message: L10n.format("%1$@ is already a Freefall shortcut. Each one needs its own keys.", s.display), blocking: true)
         }
         return conflict(s, other: nil)
     }

@@ -171,7 +171,7 @@ struct PracticeStage: View {
                     ForEach([0xFF5F57, 0xFEBC2E, 0x28C840] as [UInt32], id: \.self) {
                         Circle().fill(Color(nsColor: NSColor(hex: $0))).frame(width: 9, height: 9)
                     }
-                    Text("Practice: Directory").font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk).padding(.leading, 8)
+                    Text(L10n.string("Practice: Directory")).font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk).padding(.leading, 8)
                 }
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
@@ -204,7 +204,7 @@ struct PracticeStage: View {
             .offset(x: Self.card.minX, y: Self.card.minY)
 
             if phase == .asked {
-                Text("\u{201C}Search the directory for Jev\u{201D}")
+                Text(L10n.string("\u{201C}Search the directory for Jev\u{201D}"))
                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(paperInk)
                     .padding(.horizontal, 12).frame(height: 32)
                     .background(Capsule().fill(paper))

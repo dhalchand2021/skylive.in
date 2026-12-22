@@ -291,13 +291,13 @@ struct ChatGPTPlanRow: View {
                 Text("Use my ChatGPT plan")
             }
             .disabled(!state.useChatGPTPlan && !state.chatgptSignIn.usable)
-            .accessibilityHint(ChatGPTPlan.explainer)
-            Text(ChatGPTPlan.explainer).font(T.callout).foregroundStyle(P.ink2)
+            .accessibilityHint(L10n.string(ChatGPTPlan.explainer))
+            Text(L10n.string(ChatGPTPlan.explainer)).font(T.callout).foregroundStyle(P.ink2)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 6) {
                 Image(systemName: state.chatgptSignIn.usable ? "checkmark.circle.fill" : "info.circle")
                     .foregroundStyle(state.chatgptSignIn.usable ? P.landed : P.ink3).font(.system(size: 11))
-                Text(state.chatgptSignIn.summary).font(T.caption).foregroundStyle(P.ink3)
+                Text(L10n.string(state.chatgptSignIn.summary)).font(T.caption).foregroundStyle(P.ink3)
                 Button("Check again") { state.checkChatGPTPlan() }.buttonStyle(LinkButton())
             }
             ChatGPTSignInControls(state: state)

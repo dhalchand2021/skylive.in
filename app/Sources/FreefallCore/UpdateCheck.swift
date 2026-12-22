@@ -94,9 +94,9 @@ public enum UpdateCheck {
         }
         let releases = raw.releases_url.flatMap(URL.init(string:))
         switch raw.status {
-        case "up_to_date": return .upToDate(raw.message ?? "Freefall is up to date.")
-        case "no_key": return .noKey(raw.message ?? "This build cannot verify updates.", releasesURL: releases)
-        case "no_build": return .noBuild(raw.message ?? "There is no build for this Mac.")
+        case "up_to_date": return .upToDate(raw.message ?? L10n.string("Freefall is up to date."))
+        case "no_key": return .noKey(raw.message ?? L10n.string("This build cannot verify updates."), releasesURL: releases)
+        case "no_build": return .noBuild(raw.message ?? L10n.string("There is no build for this Mac."))
         case "error": return .failed(raw.error ?? unreadable, releases: releases)
         case "available", "downloaded":
             guard let v = raw.version, let tag = raw.tag, let asset = raw.asset, tag == "v" + v,

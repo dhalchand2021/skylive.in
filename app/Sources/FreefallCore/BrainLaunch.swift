@@ -182,9 +182,11 @@ public enum BrainLaunch {
     /// in the app are not pushed to it.
     public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
         let p = provider(named: name)
-        var note = "Using the brain already running at \(brainURL)."
+        var note = L10n.format("Using the brain already running at %@.", brainURL)
         if let account = p.keyAccount, keySaved {
-            note += " Your \(p.name) key is saved in Freefall, but this brain was started outside the app and uses its own environment (\(account))."
+            note += " " + L10n.format(
+                "Your %1$@ key is saved in Freefall, but this brain was started outside the app and uses its own environment (%2$@).",
+                p.name, account)
         }
         return note
     }
@@ -282,9 +284,8 @@ public enum BrainLaunch {
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let local = provider(named: "Local")
         let name = m.isEmpty ? local.defaultModel : m
-        let size = name == local.defaultModel ? " (a 3.3 GB download)" : ""
-        return "Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull \(name) once in "
-            + "Terminal\(size). Freefall never downloads it for you."
+        let size = name == local.defaultModel ? L10n.string(" (a 3.3 GB download)") : ""
+        return L10n.format("Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull %1$@ once in Terminal%2$@. Freefall never downloads it for you.", name, size)
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
@@ -374,9 +375,12 @@ public enum BrainLaunch {
 
         /// Shown in Settings > Voice; English names, codes as Whisper takes them.
         public static let languages: [(code: String, name: String)] = [
-            ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
-            ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
-            ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
+            ("", L10n.string("Detect automatically")), ("en", L10n.string("English")),
+            ("es", L10n.string("Spanish")), ("fr", L10n.string("French")),
+            ("de", L10n.string("German")), ("pt", L10n.string("Portuguese (Brazil)")),
+            ("ar", L10n.string("Arabic")), ("hi", L10n.string("Hindi")),
+            ("zh", L10n.string("Chinese")), ("ja", L10n.string("Japanese")),
+            ("ko", L10n.string("Korean")), ("ru", L10n.string("Russian")),
         ]
 
         /// Extra `serve` arguments. Only known codes pass, so a stored value
@@ -446,8 +450,9 @@ public enum BrainLaunch {
         throw LaunchError.notInstalled
     }
 
-    public static let notInstalledMessage =
-        "Freefall could not find its brain. In the Freefall folder, run: make app"
+    public static var notInstalledMessage: String {
+        L10n.string("Freefall could not find its brain. In the Freefall folder, run: make app")
+    }
 
     /// Turn the tail of the brain's log into one plain sentence. `bundled`:
     /// the brain shipped inside the app, so the fix is a fresh download, not
@@ -456,24 +461,24 @@ public enum BrainLaunch {
         let t = logTail
         if bundled && (t.contains("No module named") || t.contains("ModuleNotFoundError")
             || t.contains("Library not loaded") || t.contains("code signature")) {
-            return "Freefall's built-in brain is damaged. Download Freefall again and replace the app."
+            return L10n.string("Freefall's built-in brain is damaged. Download Freefall again and replace the app.")
         }
         if t.contains("No module named") || t.contains("ModuleNotFoundError") {
-            return "The brain's Python setup is incomplete. In the Freefall folder, run: make app"
+            return L10n.string("The brain's Python setup is incomplete. In the Freefall folder, run: make app")
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
-            return "Port \(port) is taken by another program. Quit it, or change the brain URL in Settings."
+            return L10n.format("Port %d is taken by another program. Quit it, or change the brain URL in Settings.", port)
         }
         if t.contains("must be private") {
-            return "The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall"
+            return L10n.string("The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall")
         }
         if t.contains("requires a different Python") || t.contains("SyntaxError") {
-            return "The brain needs Python 3.11 or newer. Run: make app"
+            return L10n.string("The brain needs Python 3.11 or newer. Run: make app")
         }
         let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
         if let last, !last.isEmpty {
-            return "The brain stopped: \(last.prefix(160))"
+            return L10n.format("The brain stopped: %@", String(last.prefix(160)))
         }
-        return "The brain did not start. See ~/Library/Logs/Freefall/brain.log"
+        return L10n.string("The brain did not start. See ~/Library/Logs/Freefall/brain.log")
     }
 }
