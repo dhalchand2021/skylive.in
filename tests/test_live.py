@@ -128,6 +128,25 @@ def test_gemini_events_parsing():
     assert kinds[-1][0] == "closed"
 
 
+def test_gemini_final_transcript_keeps_the_earlier_pieces():
+    # Issue 1807: the finished piece is only the tail of the utterance. The
+    # final event must carry the whole caption or the overlay loses the start.
+    b = GeminiLiveBackend(api_key="<redacted>")
+    b.session = StubGeminiSession(
+        [
+            {"serverContent": {"inputTranscription": {"text": "hello", "finished": False}}},
+            {"serverContent": {"inputTranscription": {"text": " world", "finished": True}}},
+            {"serverContent": {"inputTranscription": {"text": "again", "finished": True}}},
+        ]
+    )
+
+    async def run():
+        return [e async for e in b.events()]
+
+    heard = [(e.text, e.final) for e in asyncio.run(run()) if e.kind == "transcript_in"]
+    assert heard == [("hello", False), ("hello world", True), ("again", True)]
+
+
 @pytest.mark.parametrize("backend", [GeminiLiveBackend, OpenAIRealtimeBackend])
 def test_live_uses_system_socks_proxy(backend, monkeypatch):
     from python_socks.async_.asyncio import Proxy

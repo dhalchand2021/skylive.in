@@ -124,6 +124,12 @@ class GeminiLiveBackend:
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         s = self.session
+        # The input transcription arrives in pieces and the piece marked
+        # finished is only the last piece, not the whole utterance. Keep the
+        # pieces so the final event carries the full text: the agent appends
+        # unfinished pieces and takes the final text as the whole caption, so
+        # passing the last piece through alone dropped the start (issue 1807).
+        heard = ""
         while True:
             try:
                 msg = await s.recv_message()
@@ -148,12 +154,20 @@ class GeminiLiveBackend:
                     yield LiveEvent("tool_cancel", args={"ids": ids})
             va = msg.get("voiceActivity")
             if isinstance(va, dict):
+                if va.get("type") == "ACTIVITY_START":
+                    heard = ""
                 yield LiveEvent("activity", active=va.get("type") == "ACTIVITY_START")
             sc = msg.get("serverContent")
             if isinstance(sc, dict):
                 tx = sc.get("inputTranscription")
-                if isinstance(tx, dict) and tx.get("text"):
-                    yield LiveEvent("transcript_in", text=tx["text"], final=bool(tx.get("finished")))
+                if isinstance(tx, dict) and (tx.get("text") or tx.get("finished")):
+                    piece = tx.get("text") or ""
+                    if tx.get("finished"):
+                        yield LiveEvent("transcript_in", text=heard + piece, final=True)
+                        heard = ""
+                    else:
+                        heard += piece
+                        yield LiveEvent("transcript_in", text=piece, final=False)
                 # Text riding on the interrupted message is the tail of the
                 # reply just cut off. LiveAgent clears its reply on
                 # "interrupted", so yielding that tail after it would open the
