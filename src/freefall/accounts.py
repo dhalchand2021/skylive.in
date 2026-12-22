@@ -35,13 +35,14 @@ from .providers import chatgpt
 TIMEOUT = 5.0  # seconds per status command
 LIMIT = 64 * 1024  # bytes of output read, at most
 
-SIGNED_IN, API_KEY_ONLY, SIGNED_OUT, UNKNOWN, TIMED_OUT, MISSING = (
+SIGNED_IN, API_KEY_ONLY, SIGNED_OUT, UNKNOWN, TIMED_OUT, MISSING, UNRUNNABLE = (
     "signed-in",
     "api-key-only",
     "signed-out",
     "unknown",
     "timed-out",
     "missing",
+    "unrunnable",
 )
 
 
@@ -126,20 +127,20 @@ def find(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = N
 
 
 def run_status(argv: list[str], env: dict[str, str], cwd: str, timeout: float = TIMEOUT) -> tuple[int, str] | None:
-    """(exit code, output) or None when it could not start or ran past `timeout`.
-    The CLI runs in its own process group, so a child it left behind is stopped too."""
-    try:
-        p = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=env,
-            cwd=cwd,
-            start_new_session=True,
-        )
-    except OSError:
-        return None
+    """(exit code, output) or None when it ran past `timeout`. An OSError when
+    it cannot start at all (a broken interpreter line, a file this system will
+    not execute): the caller says that, since "no answer" would send the user
+    to wait for an answer that is never coming. The CLI runs in its own process
+    group, so a child it left behind is stopped too."""
+    p = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+        cwd=cwd,
+        start_new_session=True,
+    )
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -168,7 +169,10 @@ def check(cli: AgentCLI, env: dict[str, str] | None = None, home: Path | None = 
         return MISSING
     child = chatgpt.child_env(exe, env, home)
     child.update({k: env[k] for k in _CONFIG_VARS if k in env})
-    r = run_status([exe, *cli.args], child, str(home), timeout)
+    try:
+        r = run_status([exe, *cli.args], child, str(home), timeout)
+    except OSError:
+        return UNRUNNABLE
     if r is None:
         return TIMED_OUT
     return cli.classify(*r)
@@ -202,6 +206,7 @@ def summary(found: dict[str, str]) -> list[str]:
         UNKNOWN: "sign-in state unknown",
         TIMED_OUT: f"no answer within {TIMEOUT:g} s",
         MISSING: "not found",
+        UNRUNNABLE: "found, but this system will not run it (check the install)",
     }
     lines = []
     for c in CLIS:

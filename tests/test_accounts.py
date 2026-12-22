@@ -126,3 +126,40 @@ def test_doctor_lines_come_from_detect_only():
     assert lines[0] == "ChatGPT (codex): signed in; use provider chatgpt: (no API key)"
     assert lines[1] == "Claude (claude): not found"
     assert lines[2] == "Antigravity (agy): not found"
+
+
+def test_a_cli_this_system_will_not_run_is_not_a_timeout(home):
+    # A CLI whose interpreter is gone is there and executable, and the system
+    # refuses to run it. Calling that a timeout tells the user to wait for an
+    # answer that is never coming, instead of to reinstall the CLI.
+    p = home / ".local/bin" / "codex"
+    p.write_text("#!/nonexistent/interpreter\necho hi\n")
+    p.chmod(0o755)
+    found = detect(home, only("codex"))
+    assert found == {"codex": accounts.UNRUNNABLE}
+    line = accounts.summary(found)[0]
+    assert "will not run it" in line and "no answer" not in line
+
+
+def test_every_category_reads_differently():
+    # summary() looks each category up in a table: a category with no words
+    # raises there, and two categories with the same words cannot be told
+    # apart in the doctor's output.
+    categories = [
+        accounts.SIGNED_IN,
+        accounts.API_KEY_ONLY,
+        accounts.SIGNED_OUT,
+        accounts.UNKNOWN,
+        accounts.TIMED_OUT,
+        accounts.MISSING,
+        accounts.UNRUNNABLE,
+    ]
+    lines = [accounts.summary({"codex": c})[0] for c in categories]
+    assert len(set(lines)) == len(categories), lines
+
+
+def test_run_status_raises_when_the_program_cannot_start(tmp_path):
+    # None means "ran past its deadline", which the caller reports as a
+    # timeout. A program the system will not start is a different answer.
+    with pytest.raises(OSError):
+        accounts.run_status([str(tmp_path / "not-a-program")], {}, str(tmp_path))
