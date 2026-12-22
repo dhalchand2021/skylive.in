@@ -103,6 +103,11 @@ def test_noise_tags_are_not_a_request():
         "멈춰",
         "Стоп!",
         "रुको",
+        "ｽﾄｯﾌﾟ",
+        "ＳＴＯＰ！",
+        "\ufeffStop!",
+        "\u200fتوقف\u200f",
+        "\u2067توقف\u2069",
     ],
 )
 def test_stop_words(text):
@@ -113,6 +118,7 @@ def test_stop_words(text):
     "text",
     [
         "stop the timer",
+        "ＳＴＯＰ the timer",
         "open the stopwatch",
         "type stop",
         "cancel my subscription",

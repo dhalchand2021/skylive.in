@@ -45,12 +45,13 @@ def clean_transcript(text: str) -> str:
 
 def _norm(text: str) -> str:
     """Lower case, no punctuation except ' and -, no combining marks (Arabic
-    short vowels, decomposed accents), single spaces."""
-    s = unicodedata.normalize("NFD", text.replace("’", "'").lower())
+    short vowels, decomposed accents), no format characters (bidi marks, BOM),
+    width-folded (fullwidth Latin, halfwidth katakana), single spaces."""
+    s = unicodedata.normalize("NFKD", text.replace("’", "'").lower())
     s = "".join(
         " " if unicodedata.category(ch)[0] == "P" and ch not in "'-" else ch
         for ch in s
-        if unicodedata.category(ch) != "Mn"
+        if unicodedata.category(ch) not in ("Mn", "Cf")
     )
     return " ".join(s.split()).strip(" '-")
 
