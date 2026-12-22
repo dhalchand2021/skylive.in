@@ -285,7 +285,7 @@ stt_language = "fr"
 
 Restart the brain for the change to take effect (quit and reopen the app if it starts the brain for you). For a brain you start yourself, you can also set `FREEFALL_STT_LANGUAGE=fr`. The code goes to speech-to-text (OpenAI, Groq, a compatible server, whisper-local or Gemini) and tells the planner how to read you; Live mode detects the language itself. Leave it unset or empty to keep automatic language detection.
 
-The on-device Canary model uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`). With `auto` or another language, Canary keeps its usual language preference. On-device Parakeet and Whisper still detect the language themselves.
+The on-device Whisper models (`whisper:small` and `whisper:turbo`) use your selected language when the model supports it. With `auto` or an unsupported language, Whisper detects the language from the audio. Canary uses this setting for English (`en`), French (`fr`), German (`de`) and Spanish (`es`), and otherwise keeps its usual language preference. Parakeet detects the language from the audio.
 
 **Permissions.** Onboarding walks you through each one and opens the right System Settings page.
 
