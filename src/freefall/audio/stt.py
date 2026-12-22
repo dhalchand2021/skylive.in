@@ -10,6 +10,13 @@
                           only when DeepSeek is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
+  command:<template>      the user's own speech app as a command: Freefall writes
+                          the utterance to a temp WAV, runs the template with
+                          {input} and {output} placeholders (a missing {output}
+                          reads stdout), e.g. command:"fv-stt {input} --clean > {output}".
+                          The template is split like a shell but not run through
+                          one — wrap pipes in a script file. Audio goes wherever
+                          the user's command sends it.
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"
@@ -19,11 +26,15 @@ means the service detects it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import ipaddress
 import math
+import os
 import re
+import shlex
+import tempfile
 import time
 import wave
 from typing import Protocol
@@ -380,6 +391,81 @@ class DeepSeekTranscription:
         return (resp.json().get("text") or "").strip()
 
 
+COMMAND_VENDOR = "command"
+
+
+class CommandTranscription:
+    """`command:<template>` — the user's own speech app as the recognizer (#1598).
+
+    Freefall writes the utterance to a temporary 16 kHz mono WAV, substitutes
+    `{input}` (the WAV path) and `{output}` (a transcript path) into the
+    template, runs it, and reads the text back: from the `{output}` file when
+    the placeholder is used, else from stdout. The template is `shlex`-split,
+    never run through a shell — pipes and redirects belong in a script file.
+    The command decides where the audio goes; a non-zero exit, a timeout or a
+    missing result is a plain RuntimeError naming only the program and status.
+    """
+
+    TIMEOUT_S = 30.0
+
+    def __init__(self, template: str):
+        self.template = template.strip()
+        self.name = "command"
+        self.last_ms = 0.0
+
+    @property
+    def key_missing(self) -> bool:
+        return False  # the user's own command takes no Freefall key
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if not self.template:
+            raise RuntimeError('stt command: empty template — e.g. command:"my-stt {input} -o {output}"')
+        argv = shlex.split(self.template)
+        if not argv:
+            raise RuntimeError("stt command: empty template")
+        t0 = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="freefall-stt-") as d:
+            wav_path = os.path.join(d, "in.wav")
+            out_path = os.path.join(d, "out.txt")
+            from .sources import resample
+
+            with wave.open(wav_path, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(LOCAL_RATE)
+                w.writeframes(resample(pcm, rate, LOCAL_RATE))
+            argv = [a.replace("{input}", wav_path).replace("{output}", out_path) for a in argv]
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=d,
+                    env={**os.environ, "FREEFALL_STT_INPUT": wav_path, "FREEFALL_STT_OUTPUT": out_path},
+                )
+            except FileNotFoundError:
+                raise RuntimeError(f"stt command: {argv[0]!r} not found") from None
+            try:
+                async with asyncio.timeout(self.TIMEOUT_S):
+                    out, err = await proc.communicate()
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise RuntimeError(f"stt command: timed out after {self.TIMEOUT_S:.0f} s") from None
+            self.last_ms = (time.perf_counter() - t0) * 1000
+            if proc.returncode != 0:
+                detail = err.decode("utf-8", "replace").strip()[:160]
+                raise RuntimeError(f"stt command: {argv[0]!r} exited {proc.returncode}" + (f" — {detail}" if detail else ""))
+            if "{output}" in self.template:
+                try:
+                    text = open(out_path, encoding="utf-8").read()
+                except OSError:
+                    raise RuntimeError(f"stt command: {argv[0]!r} wrote no {out_path!r} file") from None
+            else:
+                text = out.decode("utf-8", "replace")
+            return text.strip()
+
+
 class SpeechOff(RuntimeError):
     """Push to talk is off: the planner runs on this computer and no speech
     model was picked for it (public #1220, safety/egress.keep_local)."""
@@ -410,10 +496,11 @@ class FakeSTT:
 
 
 def voice_stays_local(config: Config) -> bool:
-    """True when speech-to-text is the loopback Whisper server or a speech
-    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+    """True when speech-to-text is the loopback Whisper server, a speech
+    model the brain runs itself, or the user's own `command:` engine
+    ("Voice stays on this Mac"). Live mode, which streams the mic to its
+    model, is refused then."""
+    return split_spec(config.stt)[0] in {LOCAL_VENDOR, COMMAND_VENDOR} or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -425,6 +512,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+    if vendor == COMMAND_VENDOR:
+        return CommandTranscription(model)  # `model` is the whole template after `command:`
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":

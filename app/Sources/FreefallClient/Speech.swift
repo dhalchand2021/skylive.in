@@ -21,22 +21,31 @@ public struct SpeechSettings: Equatable, Sendable {
     public enum Engine: String, CaseIterable, Sendable {
         case system  // on-device, default
         case openai  // cloud, optional
+        case local   // the user's own voice app, an OpenAI-style /v1/audio/speech on 127.0.0.1 (#1598)
     }
 
     /// Spoken replies are opt-in: off unless the user turned them on.
     public var enabled = false
     public var engine: Engine = .system
     /// On-device: an AVSpeechSynthesisVoice identifier (nil = the system
-    /// voice for the user's language). Cloud: an OpenAI voice name.
+    /// voice for the user's language). Cloud: an OpenAI voice name. Custom
+    /// local: the voice name the local server takes.
     public var voice: String?
     /// 0...1, 0.5 is normal speed.
     public var rate: Double = 0.5
+    /// Custom local engine: the server base (e.g. http://127.0.0.1:8080/v1)
+    /// and the model name it expects; the voice field above is its voice.
+    public var localURL: String = ""
+    public var localModel: String = ""
 
-    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
+    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5,
+                localURL: String = "", localModel: String = "") {
         self.enabled = enabled
         self.engine = engine
         self.voice = voice
         self.rate = rate
+        self.localURL = localURL
+        self.localModel = localModel
     }
 
     public static let cloudVoices = ["alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"]
@@ -45,12 +54,17 @@ public struct SpeechSettings: Equatable, Sendable {
 public enum Speech {
     /// The engine for these settings, or nil when voice is off. The cloud
     /// voice needs an OpenAI key; without one the on-device voice speaks.
+    /// A custom local engine needs a loopback URL; an unusable one falls
+    /// back to the on-device voice, never to the cloud.
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
         if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
             return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)
+        }
+        if s.engine == .local, let server = LocalSpeech.Server(s.localURL) {
+            return LocalSpeech(server: server, model: s.localModel, voice: s.voice ?? "", rate: s.rate, fallback: local)
         }
         return local
     }
@@ -106,8 +120,8 @@ public protocol PCMSink: AnyObject {
 
 extension VoicePlayer: PCMSink {}
 
-public final class OpenAISpeech: SpeechEngine {
-    public let name = "openai"
+public class OpenAISpeech: SpeechEngine {
+    public var name: String { "openai" }
     public static let endpoint = URL(string: "https://api.openai.com/v1/audio/speech")!
     public static let model = "gpt-4o-mini-tts"
     /// 100 ms of PCM16 at 24 kHz: the first chunk played, and each after it.
@@ -252,5 +266,78 @@ public final class OpenAISpeech: SpeechEngine {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+// MARK: - Custom local (OpenAI-style /v1/audio/speech on loopback)
+
+/// The user's own voice app behind a local server (#1598): the same streaming
+/// PCM contract as the cloud voice, but the endpoint must listen on loopback —
+/// a reply's text never leaves this Mac and no key is sent. A server that is
+/// not loopback is refused at the door (`Server.init` returns nil) so the
+/// on-device voice speaks instead.
+public final class LocalSpeech: OpenAISpeech {
+    /// A validated loopback base URL, e.g. http://127.0.0.1:8080/v1.
+    public struct Server: Equatable, Sendable {
+        public let base: URL
+
+        public init?(_ raw: String) {
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let u = URLComponents(string: t),
+                  let scheme = u.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  let host = u.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
+                  host == "127.0.0.1" || host == "localhost" || host == "::1",
+                  u.user == nil, u.password == nil,
+                  let base = u.url
+            else { return nil }
+            self.base = base
+        }
+    }
+
+    public override var name: String { "local" }
+    let server: Server
+    let model: String
+
+    /// The contract an agent needs to bridge a voice app to Freefall (the
+    /// "Give this to your agent" button in Settings > Voice copies it).
+    public static let agentBrief = """
+        Make my local voice app serve Freefall's spoken replies.
+
+        Contract: an OpenAI-style speech endpoint reachable only on loopback.
+        - POST http://127.0.0.1:<port>/v1/audio/speech
+        - JSON body: {"model": "<name>", "input": "<reply text>", "voice": "<name>", "response_format": "pcm", "speed": <0.25-4.0>}
+        - Response: raw PCM16 24 kHz mono audio, streamed; non-2xx means error.
+        - No auth header is sent; the server must bind to 127.0.0.1/localhost only.
+        - Settings > Voice > Voice engine > Custom (local server) takes the base
+          URL (the part before /audio/speech), the model name and a voice name.
+        - Test: curl -s -X POST http://127.0.0.1:<port>/v1/audio/speech \\
+            -H 'Content-Type: application/json' \\
+            -d '{"model":"<name>","input":"hello","voice":"<voice>","response_format":"pcm"}' | wc -c
+          then pick the server in Settings and press "Play a test reply".
+        """
+
+    public init(server: Server, model: String, voice: String, rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
+                fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
+        self.server = server
+        self.model = model
+        super.init(key: "", voice: voice, rate: rate, sink: sink, fallback: fallback, fetch: fetch)
+    }
+
+    /// Same request shape as the cloud voice minus the key, pointed at the
+    /// local server. Voice and model names are whatever the server takes.
+    public override func request(for text: String) -> URLRequest {
+        var r = URLRequest(url: server.base.appendingPathComponent("audio/speech"))
+        r.httpMethod = "POST"
+        r.timeoutInterval = 20
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "model": model.isEmpty ? "default" : model,
+            "input": text,
+            "voice": voice.isEmpty ? "default" : voice,
+            "response_format": "pcm",
+            "speed": (speed * 100).rounded() / 100,
+        ]
+        r.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        return r
     }
 }

@@ -246,6 +246,9 @@ final class AppState: ObservableObject {
     var openUpdate: () -> Void = {}
     /// "Voice stays on this Mac": speech-to-text on a local Whisper server (README: Voice that stays on your Mac).
     @Published var voiceLocal: Bool { didSet { defaults.set(voiceLocal, forKey: "voiceLocal") } }
+    /// Custom speech-to-text (#1598): a command like `fv-stt {input} --clean > {output}` —
+    /// the brain writes a temp WAV, runs it, reads the text back. Empty = off.
+    @Published var voiceCustomSTT: String { didSet { defaults.set(voiceCustomSTT, forKey: "voiceCustomSTT"); brainSettingsChanged() } }
     /// Spoken language, ISO 639-1 ("" = detect).
     @Published var voiceLanguage: String { didSet { defaults.set(voiceLanguage, forKey: "voiceLanguage") } }
     /// How much pointer motion counts as "you took control" in Drive and Dry-run.
@@ -261,13 +264,18 @@ final class AppState: ObservableObject {
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
+    /// Custom local voice engine (#1598): an OpenAI-style /v1/audio/speech on
+    /// loopback — the server base URL and the model name it expects.
+    @Published var voiceCustomURL: String { didSet { defaults.set(voiceCustomURL, forKey: "voiceCustomURL"); speechChanged() } }
+    @Published var voiceCustomModel: String { didSet { defaults.set(voiceCustomModel, forKey: "voiceCustomModel"); speechChanged() } }
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
     /// default) and never in a quiet session.
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName,
+                       rate: voiceRate, localURL: voiceCustomURL, localModel: voiceCustomModel)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -517,6 +525,9 @@ final class AppState: ObservableObject {
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
+        voiceCustomURL = d.string(forKey: "voiceCustomURL") ?? ""
+        voiceCustomModel = d.string(forKey: "voiceCustomModel") ?? ""
+        voiceCustomSTT = d.string(forKey: "voiceCustomSTT") ?? ""
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
         // Before the set existed a plain flag was stored. An old `true`
@@ -550,7 +561,9 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel, customCommand: voiceCustomSTT).serveArguments
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.

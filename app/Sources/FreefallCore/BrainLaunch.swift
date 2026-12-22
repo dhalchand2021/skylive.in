@@ -363,10 +363,13 @@ public enum BrainLaunch {
         /// A speech model the brain runs on this Mac (LocalSpeechModel id),
         /// "" = none. When set it is the speech-to-text, whatever `local` says.
         public var model: String
-        public init(local: Bool = false, language: String = "", model: String = "") {
+        /// A custom speech-to-text command (#1598), e.g. `fv-stt {input} --clean > {output}`.
+        public var customCommand: String
+        public init(local: Bool = false, language: String = "", model: String = "", customCommand: String = "") {
             self.local = local
             self.language = language
             self.model = model
+            self.customCommand = customCommand
         }
 
         public static let localSTT = "whisper-local"
@@ -380,11 +383,14 @@ public enum BrainLaunch {
         ]
 
         /// Extra `serve` arguments. Only known codes pass, so a stored value
-        /// can never inject another flag.
+        /// can never inject another flag. The custom command is one argv
+        /// element after --stt; the brain splits its template itself.
         public var serveArguments: [String] {
             var out: [String] = []
             if let m = LocalSpeechModel.named(model) {
                 out += ["--stt", m.id]  // a speech model the brain runs itself
+            } else if !customCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                out += ["--stt", "command:" + customCommand]  // the user's own speech app (#1598)
             } else if local {
                 out += ["--stt", Self.localSTT]
             }
@@ -401,6 +407,25 @@ public enum BrainLaunch {
         /// reported local speech-to-text (`session.created.voice_local`).
         /// Before it reports, or for an older brain, false.
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
+
+        /// The contract an agent needs to bridge a speech app to Freefall's
+        /// `command:` speech-to-text ("Give this to your agent" in Settings).
+        public static let sttCommandBrief = """
+            Make my speech app transcribe for Freefall's push-to-talk.
+
+            Contract: a command Freefall runs for each utterance.
+            - Freefall writes the audio to a temp mono 16 kHz WAV and runs:
+              <command with {input} and {output} placeholders>
+            - {input} = the WAV path; {output} = where to write the transcript
+              (plain text). Without {output}, stdout is the transcript.
+            - The command is split like a shell but not run through one —
+              wrap pipes in a script file. It also gets FREEFALL_STT_INPUT and
+              FREEFALL_STT_OUTPUT in its environment.
+            - Non-zero exit, a 30 s timeout or a missing transcript is an error.
+            - Set it in Settings > Voice > Custom command (saved as
+              `--stt command:<template>` on the brain), or FREEFALL_STT.
+            - Test: <command> on a spoken WAV file, then hold the talk keys.
+            """
     }
 
     /// Pick the command: the brain bundled in the app (DMG build), then the
