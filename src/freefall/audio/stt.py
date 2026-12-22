@@ -225,21 +225,24 @@ def loopback_url(url: str) -> str:
 
     Only literal 127.0.0.0/8 or ::1 pass: a name such as "localhost" could be
     pointed elsewhere in /etc/hosts, and anything else would send the audio
-    off the Mac."""
+    off the Mac. Errors never echo the raw URL, which may carry credentials."""
     try:
         u = httpx.URL(url)
-    except Exception as exc:
-        raise LocalURLError(f"bad local speech-to-text URL {url!r}") from exc
+    except Exception:
+        raise LocalURLError("bad local speech-to-text URL") from None
+    # Check credentials first so no later error can echo them.
+    if u.userinfo:
+        raise LocalURLError("local speech-to-text URL must not carry a user name or password")
     if u.scheme not in {"http", "https"} or not u.host:
-        raise LocalURLError(f"local speech-to-text URL must be http://127.0.0.1:PORT/v1, got {url!r}")
+        raise LocalURLError(
+            f"local speech-to-text URL must be http://127.0.0.1:PORT/v1 (got scheme {u.scheme or 'none'!r})"
+        )
     try:
         ok = ipaddress.ip_address(u.host).is_loopback
     except ValueError:
         ok = False
     if not ok:
         raise LocalURLError(f"local speech-to-text must listen on 127.0.0.1 (this Mac only), got host {u.host!r}")
-    if u.userinfo:
-        raise LocalURLError("local speech-to-text URL must not carry a user name or password")
     return str(u).rstrip("/")
 
 

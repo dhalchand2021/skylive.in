@@ -705,7 +705,7 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         return line, None
     if status.startswith("REFUSED"):
         return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
+            "The local speech-to-text URL is not on this Mac or was refused. Set "
             "FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
         )
     return line, (
