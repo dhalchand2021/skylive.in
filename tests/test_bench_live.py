@@ -285,6 +285,37 @@ def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
     assert len(data["runs"]) == 4 and {r["client"] for r in data["runs"]} == {"headless", "overlay"}
 
 
+def test_bench_runs_live_on_the_model_its_flag_names(monkeypatch, tmp_path):
+    """--live-provider is the user's choice: the brain lets the bench session
+    start it, as it lets the app start the user's Live model (egress.check)."""
+    from freefall.cli import build_parser
+    from freefall.safety import egress
+
+    monkeypatch.setattr(bench_live, "__file__", str(tmp_path / "src/freefall/bench_live.py"))
+    (tmp_path / "app/build/FixtureApp.app").mkdir(parents=True)
+    (tmp_path / "app/build/freefall-client").touch()
+    monkeypatch.setattr(bench_live, "read_wav", lambda _path: (b"\x00\x00" * 480, 24000))
+    monkeypatch.setattr(bench_live.subprocess, "run", lambda *a, **k: None)
+    allowed = []
+
+    class FakeBench(bench_live.Bench):
+        async def start_brain(self):
+            self.server = type("S", (), {"close": lambda self: None})()
+
+        async def run_one(self, mode, i, *_a, live_provider, client="headless", **_k):
+            allowed.append(egress.check("live provider", live_provider, self.cfg))
+            return run(mode, i, client, end_to_first_ms=100)
+
+    monkeypatch.setattr(bench_live, "Bench", FakeBench)
+    spec = "openai-realtime:gpt-realtime"
+    args = build_parser().parse_args(
+        ["bench", "live", "--wav", "x.wav", "--out-dir", str(tmp_path), "--runs", "1", "--modes", "live"]
+        + ["--live-provider", spec, "--planner", "fake:other", "--pause", "0"]
+    )
+    assert asyncio.run(bench_live.bench_live(args, Config())) == 0
+    assert allowed == [spec]
+
+
 def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
     from freefall.cli import build_parser
 

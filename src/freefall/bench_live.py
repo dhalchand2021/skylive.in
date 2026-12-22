@@ -647,6 +647,10 @@ async def bench_live(args, cfg: Config) -> int:
     pcm, rate = read_wav(wav)
     span = voiced_span(pcm, rate)
     print(f"request: {wav} ({len(pcm) / 2 / rate:.2f} s, voiced {span[0]:.2f}-{span[1]:.2f} s)")
+    # The flag is the user's choice of Live model, like --planner: the brain
+    # lets a client pick only the configured one (safety/egress.py), and the
+    # bench session is not the app that owns the brain.
+    cfg.live_provider = args.live_provider
     # Offline: fake models, fake STT, local decider, no grounder. Nothing
     # leaves the machine; this measures Freefall's own pipeline.
     if args.live_provider.startswith("fake"):
