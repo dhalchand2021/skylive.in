@@ -64,7 +64,7 @@ def test_retry_after_is_honoured_up_to_five_seconds():
     _, _, _, waits = run(ProviderError("HTTP 503 from x", status=503, retry_after=2.5), "click 1 1\n", max_turns=1)
     assert waits == [2.5]
     assert parse_retry_after("7") == 7 and parse_retry_after(" 1.5 ") == 1.5
-    assert parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT") is None and parse_retry_after("-1") is None
+    assert parse_retry_after("not a date") is None and parse_retry_after("-1") is None
     assert parse_retry_after(None) is None
 
 

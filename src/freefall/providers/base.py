@@ -27,6 +27,8 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
 
 from ..types import Frame, Message, ToolSpec
@@ -84,11 +86,19 @@ _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
 
 
 def parse_retry_after(value: str | None) -> float | None:
-    """Retry-After in seconds (the delta form; an HTTP date is ignored)."""
+    """Retry-After in seconds, accepting a delay or an HTTP date."""
+    raw = (value or "").strip()
     try:
-        s = float((value or "").strip())
+        s = float(raw)
     except ValueError:
-        return None
+        try:
+            date = parsedate_to_datetime(raw)
+            # Obsolete asctime HTTP dates have no explicit zone, but mean UTC.
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            return max(0.0, date.timestamp() - time.time())
+        except (ValueError, OverflowError, OSError):
+            return None
     return s if s >= 0 and math.isfinite(s) else None
 
 
