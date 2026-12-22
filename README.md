@@ -379,7 +379,11 @@ Tools:
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
-Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, local screen capture is available on macOS and Windows in dry-run only.
+
+On Linux, MCP screen tools need one Linux client connected to the same brain. Starting the brain alone or listing MCP tools does not share a screen. The Linux CLI without `--text` only checks the connection and exits. With `--text` it stays connected for that task. Once it exits, MCP no longer has that client's frames.
+
+If the client is still running, check that MCP and the brain use the same home directory. MCP looks for `~/.freefall/control-<port>.sock`. Set `FREEFALL_PORT` in the MCP process to the brain's port (default `8765`). The client's `--brain` URL does not change where MCP looks.
 
 ## Use any model
 

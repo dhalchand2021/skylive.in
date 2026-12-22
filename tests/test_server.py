@@ -4,6 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -372,6 +373,35 @@ def test_sdk_tools():
     asyncio.run(run())
 
 
+def test_linux_local_mcp_needs_a_client_only_for_screen_tools(monkeypatch):
+    monkeypatch.setattr("freefall.server.session.sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: pytest.fail("local capture"))
+
+    async def run():
+        session = Session(Config(provider="fake", decider="fake"))
+        async with create_connected_server_and_client_session(build(session)) as client:
+            for name, args in [
+                ("run_task", {"text": "hi", "mode": "dry-run"}),
+                ("observe", {}),
+                ("act", {"lines": ["click 2 3"]}),
+                ("point", {"instruction": "Click Apply"}),
+                ("decide", {"questions": [{"name": "q", "kind": "predicate", "instructions": "Ready?"}]}),
+                ("run_task", {"text": "hi"}),
+            ]:
+                result = await client.call_tool(f"freefall_{name}", args)
+                assert result.isError
+                text = result.content[0].text
+                assert "Linux" in text and "client" in text and "brain" in text and "Quartz" not in text
+                assert "FREEFALL_PORT" in text and "8765" in text
+            assert session.capture is None
+            denied = await client.call_tool("freefall_run_task", {"text": "hi", "mode": "drive"})
+            assert denied.isError and "mode unavailable" in denied.content[0].text
+            assert not (await client.call_tool("freefall_tasks", {})).isError
+            assert not (await client.call_tool("freefall_stop", {})).isError
+
+    asyncio.run(run())
+
+
 def test_local_observe_uses_capture_settings(monkeypatch):
     from base64 import b64decode
 
@@ -392,6 +422,7 @@ def test_local_observe_uses_capture_settings(monkeypatch):
         self.capture_once()
         return self
 
+    monkeypatch.setattr("freefall.server.session.sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
     monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: Backend())
     monkeypatch.setattr(Capturer, "start", capture_one)
@@ -427,6 +458,7 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
     monkeypatch.setattr("freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake"))
     display = DisplayGeometry(1, 0, 0, 128, 96, 1)
+    monkeypatch.setattr("freefall.server.session.sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
     monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)
 

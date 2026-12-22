@@ -1716,6 +1716,12 @@ class Session:
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
+            if sys.platform.startswith("linux"):
+                raise ValueError(
+                    "On Linux, MCP needs a Freefall client connected to the same brain for screen access. "
+                    "Keep the client running. Check that MCP and the brain use the same home directory "
+                    "and that FREEFALL_PORT in MCP matches the brain port (default 8765)."
+                )
             from ..capture.backends import make_backend
             from ..capture.capturer import Capturer
             from ..capture.displays import pick_display
