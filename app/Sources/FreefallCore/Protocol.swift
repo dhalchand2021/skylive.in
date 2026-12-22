@@ -158,16 +158,16 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     public let size: String
     public let note: String
 
-    public static let all: [LocalSpeechModel] = [
+    public static var all: [LocalSpeechModel] { [
         .init(id: "parakeet:v3", name: "Parakeet v3", size: "670 MB",
-              note: "Recommended. Accurate and quick, 25 European languages."),
+              note: String(localized: "Recommended. Accurate and quick, 25 European languages.")),
         .init(id: "canary:180m-flash", name: "Canary 180M Flash", size: "580 MB",
-              note: "Fastest, but misses more words. English, French, German or Spanish. Uses your Mac's language by default."),
+              note: String(localized: "Fastest, but misses more words. English, French, German or Spanish. Uses your Mac's language by default.")),
         .init(id: "whisper:small", name: "Whisper Small", size: "250 MB",
-              note: "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words."),
+              note: String(localized: "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words.")),
         .init(id: "whisper:turbo", name: "Whisper Turbo", size: "1.1 GB",
-              note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
-    ]
+              note: String(localized: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory.")),
+    ] }
 
     /// The saved choice, or nil (cloud) when it names no model here.
     public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
@@ -195,7 +195,7 @@ public enum SpeechModelState: Equatable, Sendable {
         case "progress":
             guard parts.count == 2, let p = Double(parts[1]) else { return nil }
             self = .downloading(min(1, max(0, p)))
-        case "error": self = .failed(parts.count == 2 ? parts[1] : "The speech model could not be installed.")
+        case "error": self = .failed(parts.count == 2 ? parts[1] : String(localized: "The speech model could not be installed."))
         default: return nil
         }
     }
@@ -208,7 +208,7 @@ public enum SpeechModelState: Equatable, Sendable {
         for line in output.reversed() where line.hasPrefix("error ") {
             if case .failed(let why)? = SpeechModelState(line: line), !why.isEmpty { return why }
         }
-        return "The speech model could not be removed."
+        return String(localized: "The speech model could not be removed.")
     }
 }
 

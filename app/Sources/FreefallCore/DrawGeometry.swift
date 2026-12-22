@@ -239,20 +239,21 @@ public enum DrawWords {
     public static func done(_ d: DrawSpec) -> String {
         let what: String
         switch d.shape {
-        case .box, .highlight: what = "Highlighted"
-        case .circle, .ellipse: what = "Circled"
-        case .line: what = "Drew a line"
-        case .arrow: what = "Drew an arrow"
-        case .stroke, .pen: what = "Drew"
-        case .marker: what = "Marked"
-        case .step: what = "Showed step \(d.step ?? 1)"
-        case .label, .text: what = "Labelled"
-        case .card: what = "Showed a note"
-        case .erase: return "Erased a drawing"
-        case .answer: return "Answered"
+        case .box, .highlight: what = String(localized: "Highlighted")
+        case .circle, .ellipse: what = String(localized: "Circled")
+        case .line: what = String(localized: "Drew a line")
+        case .arrow: what = String(localized: "Drew an arrow")
+        case .stroke, .pen: what = String(localized: "Drew")
+        case .marker: what = String(localized: "Marked")
+        case .step: what = String(localized: "Showed step \(d.step ?? 1)")
+        case .label, .text: what = String(localized: "Labelled")
+        case .card: what = String(localized: "Showed a note")
+        case .erase: return String(localized: "Erased a drawing")
+        case .answer: return String(localized: "Answered")
         }
         guard let t = d.text, !t.isEmpty, d.shape != .card else { return what }
-        return "\(what) \"\(t.prefix(40))\""
+        let shown = String(t.prefix(40))
+        return String(localized: "\(what) \"\(shown)\"")
     }
 }
 

@@ -204,7 +204,7 @@ struct OBChoiceCard: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .obControl(title, hint: [line, footnote].compactMap { $0 }.joined(separator: ". "),
-                   value: selected ? "Selected" : "Not selected")
+                   value: selected ? String(localized: "Selected") : String(localized: "Not selected"))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -233,8 +233,8 @@ struct OBSegments<V: Hashable>: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .obControl("\(label): \(o.title)", hint: "Choose \(o.title) for \(label.lowercased())",
-                           value: on ? "Selected" : "Not selected")
+                .obControl(String(localized: "\(label): \(o.title)"), hint: String(localized: "Choose \(o.title) for \(label.lowercased())"),
+                           value: on ? String(localized: "Selected") : String(localized: "Not selected"))
                 .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
             }
         }
@@ -260,7 +260,7 @@ struct OBSwitch: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Text(isOn ? "On" : "Off").font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
+                Text(isOn ? String(localized: "On") : String(localized: "Off")).font(.system(.callout, weight: .semibold)).foregroundStyle(OB.ink2)
                 ZStack(alignment: isOn ? .trailing : .leading) {
                     Capsule().fill(isOn ? OB.action : OB.line).frame(width: 38, height: 22)
                     Circle().fill(.white).frame(width: 18, height: 18).padding(2)
@@ -271,7 +271,7 @@ struct OBSwitch: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .obControl(title, hint: hint, value: isOn ? "On" : "Off")
+        .obControl(title, hint: hint, value: isOn ? String(localized: "On") : String(localized: "Off"))
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -279,8 +279,8 @@ struct OBSwitch: View {
 /// "On" with a check, or "Off" with an empty circle.
 struct OBStatusTag: View {
     let on: Bool
-    var onText = "On"
-    var offText = "Off"
+    var onText = String(localized: "On")
+    var offText = String(localized: "Off")
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.system(size: 13, weight: .semibold))

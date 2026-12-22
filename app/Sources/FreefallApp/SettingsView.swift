@@ -7,6 +7,17 @@ struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
         case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .general: return String(localized: "General")
+            case .voice: return String(localized: "Voice")
+            case .models: return String(localized: "Models")
+            case .safety: return String(localized: "Safety")
+            case .shortcuts: return String(localized: "Shortcuts")
+            case .privacy: return String(localized: "Privacy")
+            case .about: return String(localized: "About")
+            }
+        }
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
@@ -34,7 +45,7 @@ struct SettingsView: View {
         NavigationSplitView {
             List(Pane.allCases, selection: $pane) { p in
                 Label {
-                    Text(p.rawValue).font(T.body)
+                    Text(p.title).font(T.body)
                 } icon: {
                     Image(systemName: p.icon.0).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
                         .frame(width: 20, height: 20)
@@ -58,7 +69,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
             .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
+                Text((pane ?? .general).title).font(T.title).foregroundStyle(P.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.top, 14)
             }
@@ -147,7 +158,7 @@ struct SettingsView: View {
                     ForEach(PointerTolerance.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
+                Text("\(state.pointerTolerance.note) Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -178,7 +189,7 @@ struct SettingsView: View {
                         state.model = ModelChoice.preselectedModel(provider: name)
                         state.brainSettingsChanged()
                     })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.title).tag($0.name) }
                     }.labelsHidden().frame(width: 110)
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
@@ -192,10 +203,10 @@ struct SettingsView: View {
     var statusDot: some View {
         let (text, color): (String, Color) = {
             switch state.status {
-            case .connected: return ("Connected", P.landed)
-            case .connecting: return ("Connecting", P.hold)
-            case .unreachable: return ("Not reachable", P.cutaway)
-            case .off: return ("Not connected", P.ink3)
+            case .connected: return (String(localized: "Connected"), P.landed)
+            case .connecting: return (String(localized: "Connecting"), P.hold)
+            case .unreachable: return (String(localized: "Not reachable"), P.cutaway)
+            case .off: return (String(localized: "Not connected"), P.ink3)
             }
         }()
         return HStack(spacing: 5) {
@@ -253,7 +264,7 @@ struct SettingsView: View {
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                 }
-                Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
+                Text("\(state.sendingText).").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
                      ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
@@ -275,7 +286,7 @@ struct SettingsView: View {
             appNotesSection
             Section(header: FormHeader("Permissions")) {
                 let granted = state.currentPermissions()
-                permissionRow("Screen Recording", granted.screenRecordingWorks) {
+                permissionRow(String(localized: "Screen Recording"), granted.screenRecordingWorks) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
                 permissionRow(ControlPermission.name(), granted.accessibility) {
@@ -287,8 +298,8 @@ struct SettingsView: View {
                 if let stale = InputReadiness.staleGrantNote(granted) {
                     Text(stale).font(T.callout).foregroundStyle(P.ink2)
                 }
-                permissionRow("Microphone", mic.status == .authorized,
-                              button: mic.status == .notDetermined ? "Allow" : "Open") {
+                permissionRow(String(localized: "Microphone"), mic.status == .authorized,
+                              button: mic.status == .notDetermined ? String(localized: "Allow") : String(localized: "Open")) {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
@@ -307,7 +318,8 @@ struct SettingsView: View {
         return apps
     }
 
-    func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
+    func permissionRow(_ name: String, _ ok: Bool, button: String = String(localized: "Open"),
+                       action: @escaping () -> Void) -> some View {
         LabeledContent(name) {
             HStack {
                 Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
@@ -531,7 +543,7 @@ struct SettingsView: View {
             if let why = appNotes.error { Text(why).font(T.callout).foregroundStyle(.red) }
         }
         .confirmationDialog(
-            "Remove all notes for \(removeNotesApp ?? "this app")?",
+            "Remove all notes for \(removeNotesApp ?? String(localized: "this app"))?",
             isPresented: Binding(get: { removeNotesApp != nil }, set: { if !$0 { removeNotesApp = nil } }),
             titleVisibility: .visible
         ) {
@@ -562,7 +574,7 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("Something not working?")) {
                 HStack {
-                    Button("Copy a report") { reportNote = state.pasteboard.write(state.diagnosticReport()) ? "Copied" : "Could not copy" }
+                    Button("Copy a report") { reportNote = state.pasteboard.write(state.diagnosticReport()) ? String(localized: "Copied") : String(localized: "Could not copy") }
                     if let reportNote { Text(reportNote).font(T.caption).foregroundStyle(P.ink2) }
                 }
                 Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)

@@ -179,17 +179,17 @@ public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .sensitive: return "Sensitive"
-        case .standard: return "Standard"
-        case .assistive: return "Assistive"
+        case .sensitive: return String(localized: "Sensitive")
+        case .standard: return String(localized: "Standard")
+        case .assistive: return String(localized: "Assistive")
         }
     }
 
     public var note: String {
         switch self {
-        case .sensitive: return "The smallest pointer move stops a task."
-        case .standard: return "A short pointer move stops a task."
-        case .assistive: return "For gamepad, head and other assistive pointers: drift is ignored, a deliberate move still stops a task."
+        case .sensitive: return String(localized: "The smallest pointer move stops a task.")
+        case .standard: return String(localized: "A short pointer move stops a task.")
+        case .assistive: return String(localized: "For gamepad, head and other assistive pointers: drift is ignored, a deliberate move still stops a task.")
         }
     }
 

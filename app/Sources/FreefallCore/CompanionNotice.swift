@@ -44,27 +44,27 @@ public struct CompanionNotice: Equatable, Sendable {
         let short: String
         switch code {
         case "timeout":
-            short = "Took too long, so I stopped"
+            short = String(localized: "Took too long, so I stopped")
         case "stuck":
-            short = "Stuck on the same step, so I stopped"
+            short = String(localized: "Stuck on the same step, so I stopped")
         case "max_turns":
-            short = "Ran out of steps before finishing"
+            short = String(localized: "Ran out of steps before finishing")
         case "unverified":
-            short = "Done, but I could not confirm it"
+            short = String(localized: "Done, but I could not confirm it")
         case "instant":
-            short = "That command did not run"
+            short = String(localized: "That command did not run")
         case "insert":
-            short = "Insert did not run"
+            short = String(localized: "Insert did not run")
         case "agent_acting":
-            short = "Another agent is acting"
+            short = String(localized: "Another agent is acting")
         case "acting_lock":
-            short = "Cannot create the acting lock"
+            short = String(localized: "Cannot create the acting lock")
         case "audio", "audio_busy", "audio_empty":
-            short = "I could not hear that"
+            short = String(localized: "I could not hear that")
         case "capture_start":
-            short = "Screen capture stopped"
+            short = String(localized: "Screen capture stopped")
         default:
-            short = modelProblem(lower)?.short ?? "That did not work"
+            short = modelProblem(lower)?.short ?? String(localized: "That did not work")
         }
         return CompanionNotice(short: short, full: withNextStep(msg.isEmpty ? short : msg, code: code))
     }
@@ -76,15 +76,27 @@ public struct CompanionNotice: Equatable, Sendable {
     static let slowStep = "Try again, or pick a faster model."
     static let networkStep = "Check your connection or proxy, then try again."
 
+    /// The step in the user's language. The English constants above stay as
+    /// they are: they also match the brain's own wording.
+    static func localizedStep(_ step: String) -> String {
+        switch step {
+        case keyStep: return String(localized: "Re-enter the key in Settings > Models.")
+        case quotaStep: return String(localized: "Wait a minute or pick another model.")
+        case slowStep: return String(localized: "Try again, or pick a faster model.")
+        case networkStep: return String(localized: "Check your connection or proxy, then try again.")
+        default: return step
+        }
+    }
+
     static func modelProblem(_ lower: String) -> (short: String, step: String)? {
         if lower.contains("401") || lower.contains("403") || lower.contains("api key") || lower.contains("unauthorized") {
-            return ("The model refused the key", keyStep)
+            return (String(localized: "The model refused the key"), keyStep)
         } else if lower.contains("429") || lower.contains("quota") || lower.contains("rate limit") {
-            return ("The model is busy or out of quota", quotaStep)
+            return (String(localized: "The model is busy or out of quota"), quotaStep)
         } else if lower.contains("timed out") || lower.contains("took longer") || lower.contains("timeout") {
-            return ("The model took too long", slowStep)
+            return (String(localized: "The model took too long"), slowStep)
         } else if lower.contains("connect") || lower.contains("network") || lower.contains("offline") {
-            return ("Could not reach the model", networkStep)
+            return (String(localized: "Could not reach the model"), networkStep)
         }
         return nil
     }
@@ -98,7 +110,7 @@ public struct CompanionNotice: Equatable, Sendable {
         let known = [keyStep, quotaStep, slowStep, networkStep, "Re-enter the key", "Wait a minute",
                      "Try again in a minute", "Check your connection"]
         if known.contains(where: { full.contains($0) }) { return full }
-        return full + (full.hasSuffix(".") ? " " : ". ") + step
+        return full + (full.hasSuffix(".") ? " " : ". ") + localizedStep(step)
     }
 
     // MARK: - The connection to the brain
@@ -107,23 +119,25 @@ public struct CompanionNotice: Equatable, Sendable {
     public static func reconnecting(reason: String, attempt: Int, of total: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return CompanionNotice(
-            short: "Lost the brain. Reconnecting",
-            full: "Freefall lost its connection to the brain" + (why.isEmpty ? "" : " (\(why))")
-                + ". It is reconnecting by itself (try \(attempt) of \(total)). Nothing runs until it is back.")
+            short: String(localized: "Lost the brain. Reconnecting"),
+            full: why.isEmpty
+                ? String(localized: "Freefall lost its connection to the brain. It is reconnecting by itself (try \(attempt) of \(total)). Nothing runs until it is back.")
+                : String(localized: "Freefall lost its connection to the brain (\(why)). It is reconnecting by itself (try \(attempt) of \(total)). Nothing runs until it is back."))
     }
 
     /// Back after a lost connection.
     public static let reconnected = CompanionNotice(
-        short: "Back online",
-        full: "Freefall is connected to the brain again. A task that was running when the connection dropped was stopped; ask again to run it.")
+        short: String(localized: "Back online"),
+        full: String(localized: "Freefall is connected to the brain again. A task that was running when the connection dropped was stopped; ask again to run it."))
 
     /// Every try failed: the user decides what next.
     public static func gaveUp(reason: String, tries: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return CompanionNotice(
-            short: "Can't reach the brain",
-            full: "Freefall could not reach the brain after \(tries) tries" + (why.isEmpty ? "" : " (\(why))")
-                + ". Check Settings > Brain, or ask again to try once more.")
+            short: String(localized: "Can't reach the brain"),
+            full: why.isEmpty
+                ? String(localized: "Freefall could not reach the brain after \(tries) tries. Check Settings > Brain, or ask again to try once more.")
+                : String(localized: "Freefall could not reach the brain after \(tries) tries (\(why)). Check Settings > Brain, or ask again to try once more."))
     }
 
     // MARK: - Live
@@ -136,23 +150,22 @@ public struct CompanionNotice: Equatable, Sendable {
     /// first, because the bubble cuts long text. For a setting it never says
     /// the voice stays here: a brain someone else started can ignore it.
     public static func liveRefused(model: LocalSpeechModel?, whisperServer: Bool) -> CompanionNotice {
-        let why = " Live streams your voice to its model."
+        let why = " " + String(localized: "Live streams your voice to its model.")
         if let model {
             return CompanionNotice(
-                short: "\(model.name) is picked: Live is off",
+                short: String(localized: "\(model.name) is picked: Live is off"),
                 full: (whisperServer
-                    ? "To use Live, in Settings > Voice choose Cloud for Speech recognition and turn off Voice stays on this Mac."
-                    : "To use Live, choose Cloud instead of \(model.name) in Settings > Voice > Speech recognition.") + why)
+                    ? String(localized: "To use Live, in Settings > Voice choose Cloud for Speech recognition and turn off Voice stays on this Mac.")
+                    : String(localized: "To use Live, choose Cloud instead of \(model.name) in Settings > Voice > Speech recognition.")) + why)
         }
         if whisperServer {
             return CompanionNotice(
-                short: "Voice stays on this Mac: Live is off",
-                full: "To use Live, turn off Voice stays on this Mac in Settings > Voice." + why)
+                short: String(localized: "Voice stays on this Mac: Live is off"),
+                full: String(localized: "To use Live, turn off Voice stays on this Mac in Settings > Voice.") + why)
         }
         return CompanionNotice(
-            short: "The brain keeps voice local: Live is off",
-            full: "To use Live, start the brain with a cloud --stt, or set stt in ~/.config/freefall/config.toml. "
-                + "If you just changed Settings > Voice, try again in a moment.")
+            short: String(localized: "The brain keeps voice local: Live is off"),
+            full: String(localized: "To use Live, start the brain with a cloud --stt, or set stt in ~/.config/freefall/config.toml. If you just changed Settings > Voice, try again in a moment."))
     }
 }
 

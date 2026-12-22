@@ -127,7 +127,7 @@ public final class Executor {
                 + "around them); aim inside a visible part of the app", nil)
         }
         let name = blocker.owner.flatMap { $0.isEmpty ? nil : $0 }
-        return ("off_target_window: blocked by another app's window", name.map { "Blocked by \($0)" } ?? "Blocked by another window")
+        return ("off_target_window: blocked by another app's window", name.map { String(localized: "Blocked by \($0)") } ?? String(localized: "Blocked by another window"))
     }
 
     /// The real pointer (Quartz points), where a press without a point lands.

@@ -118,6 +118,10 @@ make_app() {
     # The benchmark's model picks (best overall, best value, best local per
     # provider), read by the app for its defaults and the Models page.
     cp ../src/freefall/model_picks.json "$app/Contents/Resources/model_picks.json"
+    # Translations (Resources/<lang>.lproj). English is in the code; the empty
+    # en.lproj tells macOS the app has English too, so it is the fallback.
+    for lproj in Resources/*.lproj; do cp -R "$lproj" "$app/Contents/Resources/"; done
+    mkdir -p "$app/Contents/Resources/en.lproj"
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
