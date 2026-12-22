@@ -13,24 +13,25 @@
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::backend::{Accessibility, AxAction, Focus};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Descendants, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
 use super::probe;
-use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
+use crate::uia::{self, FocusNode, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
@@ -283,5 +284,66 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+    fn focus(&mut self, target: TargetBinding) -> Option<Focus> {
+        if probe::start_time(target.pid) != Some(target.start_time) {
+            return None;
+        }
+        // SAFETY: live reads on elements from this thread's UIA client. Only
+        // elements of the target's process are read: the walk up stops at the
+        // first element of another process (the desktop, a Store app's frame).
+        unsafe {
+            let own = |e: &IUIAutomationElement| e.CurrentProcessId().is_ok_and(|p| p as u32 == target.pid);
+            let flag = |e: &IUIAutomationElement, id: i32| {
+                e.GetCurrentPropertyValue(UIA_PROPERTY_ID(id))
+                    .ok()
+                    .and_then(|v| bool::try_from(&v).ok())
+                    .unwrap_or(false)
+            };
+            let node = |e: &IUIAutomationElement| FocusNode {
+                control_type: e.CurrentControlType().map(|c| c.0).unwrap_or(0),
+                name: e.CurrentName().map(|s| s.to_string()).unwrap_or_default(),
+                help_text: e.CurrentHelpText().map(|s| s.to_string()).unwrap_or_default(),
+                class_name: e.CurrentClassName().map(|s| s.to_string()).unwrap_or_default(),
+                is_password: e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true), // unknown: treat as secret
+                is_dialog: flag(e, property::IS_DIALOG),
+                has_text_pattern: flag(e, uia::IS_TEXT_PATTERN_AVAILABLE),
+            };
+            let focused = self.uia.GetFocusedElement().ok()?;
+            if !own(&focused) {
+                return None;
+            }
+            let walker = self.uia.ControlViewWalker().ok()?;
+            let mut above: Vec<IUIAutomationElement> = Vec::new();
+            let mut parent = walker.GetParentElement(&focused).ok();
+            while let Some(p) = parent {
+                if above.len() >= uia::FOCUS_DEPTH || !own(&p) {
+                    break;
+                }
+                parent = walker.GetParentElement(&p).ok();
+                above.push(p);
+            }
+            let nodes: Vec<FocusNode> = above.iter().map(node).collect();
+            // The text in the dialog around it: its text elements, a bounded
+            // read, never a password field's.
+            let mut texts = Vec::new();
+            if let Some(i) = uia::dialog_around(&nodes)
+                && let Ok(is_text) = self
+                    .uia
+                    .CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(uia::control::TEXT))
+                && let Ok(found) = above[i].FindAll(TreeScope_Descendants, &is_text)
+            {
+                for k in 0..found.Length().unwrap_or(0).min(uia::DIALOG_NODES as i32) {
+                    if let Ok(t) = found.GetElement(k)
+                        && own(&t)
+                        && !t.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true)
+                        && let Ok(name) = t.CurrentName()
+                    {
+                        texts.push(name.to_string());
+                    }
+                }
+            }
+            Some(uia::focus_report(&node(&focused), &nodes, &texts))
+        }
     }
 }

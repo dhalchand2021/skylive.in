@@ -326,6 +326,62 @@ fn full_screen_capture_sends_the_primary_display() {
     assert!(f.width as f64 <= bounds[2] && f.width <= 1920 && f.height > 0);
 }
 
+/// `client.state` `ax_focus` on a real desktop: the focused element of the
+/// fixture is reported by role and name, and nothing is reported for an app
+/// that does not have the focus.
+#[test]
+fn the_focused_element_of_the_target_is_reported_and_no_other_apps() {
+    if !enabled() {
+        return;
+    }
+    win::init().unwrap();
+    let fx = fixture();
+    let target = TargetBinding {
+        pid: fx.pid,
+        start_time: win::probe::start_time(fx.pid).expect("fixture start time"),
+    };
+    let mut b = win::backends(Some(target), false).unwrap();
+    let bounds = b.capture.display_bounds(1).unwrap();
+    let frame = [bounds[2] as u32, bounds[3] as u32];
+    // Focus the fixture's text field through UI Automation, then read it back.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let field = loop {
+        let tree = b.ax.tree(target, bounds, frame).unwrap();
+        let (table, _) = privacy::element_table(&tree, target, frame);
+        if let Some(f) = table.into_iter().find(|e| e.role == "field") {
+            break f;
+        }
+        assert!(Instant::now() < deadline, "the fixture's text field never showed");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    b.ax.act(target, &field, &AxAction::Focus).unwrap();
+    let focus = loop {
+        if let Some(f) = b.ax.focus(target).filter(|f| f.role == "field") {
+            break f;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "focus never reached the field: {:?}",
+            b.ax.focus(target)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    eprintln!("focus e2e: {focus:?}");
+    assert_eq!(Some(focus.title.clone()), field.title.or(field.label));
+    assert_eq!(focus.context, "");
+    assert!(!focus.title.contains(SECRET) && !focus.context.contains(SECRET));
+    // The pointer and the app in front, as `client.state` sends them.
+    assert!(b.input.pointer().is_some());
+    assert_eq!(b.probe.frontmost(), Some(target));
+    // This test process has no focus: nothing is read for it.
+    let me = std::process::id();
+    let this = TargetBinding {
+        pid: me,
+        start_time: win::probe::start_time(me).unwrap(),
+    };
+    assert_eq!(b.ax.focus(this), None);
+}
+
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
