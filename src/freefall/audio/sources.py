@@ -15,18 +15,29 @@ CHUNK_MS = 30
 
 def read_wav(path: str | Path) -> tuple[bytes, int]:
     """Return (mono PCM16LE bytes, sample_rate). Reject incomplete frames before transcription."""
-    with wave.open(str(path), "rb") as w:
-        if w.getsampwidth() != 2:
-            raise ValueError("only 16-bit PCM WAV is supported")
-        rate = w.getframerate()
-        ch = w.getnchannels()
-        frames = w.getnframes()
-        data = w.readframes(frames)
-        if len(data) != frames * ch * 2:
-            raise ValueError("truncated PCM WAV: audio ends before the declared frame count")
-        # getnframes() rounds down. A further read stays inside the WAV data chunk.
-        if w.readframes(1):
-            raise ValueError("truncated PCM WAV: incomplete final frame")
+    try:
+        with wave.open(str(path), "rb") as w:
+            return _read_pcm(w)
+    except EOFError:
+        # A file cut inside the RIFF/fmt headers: the frames never start.
+        raise ValueError("truncated PCM WAV: file ends before the audio starts") from None
+    except wave.Error as exc:
+        # Not a WAV at all, or headers cut off so no fmt/data chunk is found.
+        raise ValueError(f"not a readable PCM WAV file: {exc}") from None
+
+
+def _read_pcm(w: wave.Wave_read) -> tuple[bytes, int]:
+    if w.getsampwidth() != 2:
+        raise ValueError("only 16-bit PCM WAV is supported")
+    rate = w.getframerate()
+    ch = w.getnchannels()
+    frames = w.getnframes()
+    data = w.readframes(frames)
+    if len(data) != frames * ch * 2:
+        raise ValueError("truncated PCM WAV: audio ends before the declared frame count")
+    # getnframes() rounds down. A further read stays inside the WAV data chunk.
+    if w.readframes(1):
+        raise ValueError("truncated PCM WAV: incomplete final frame")
     if ch == 1:
         return data, rate
     samples = array.array("h")

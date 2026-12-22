@@ -30,6 +30,24 @@ def test_read_wav_rejects_an_incomplete_final_frame(tmp_path, channels, extra_by
         read_wav(path)
 
 
+@pytest.mark.parametrize(
+    ("cut", "match"),
+    [
+        (8, "not a readable PCM WAV file"),
+        (16, "not a readable PCM WAV file"),
+        (20, "truncated PCM WAV"),
+        (30, "truncated PCM WAV"),
+        (43, "not a readable PCM WAV file"),
+    ],
+)
+def test_read_wav_reports_a_cut_file_as_a_value_error(tmp_path, cut, match):
+    path = tmp_path / "cut.wav"
+    write_pcm(path, 1, struct.pack("<h", 300) * 20)
+    path.write_bytes(path.read_bytes()[:cut])
+    with pytest.raises(ValueError, match=match):
+        read_wav(path)
+
+
 def test_read_wav_ignores_a_chunk_after_complete_audio(tmp_path):
     path = tmp_path / "complete.wav"
     write_pcm(path, 2, struct.pack("<hhhh", 100, 300, 200, 400))
