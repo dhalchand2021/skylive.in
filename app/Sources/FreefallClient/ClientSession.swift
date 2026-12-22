@@ -168,6 +168,19 @@ public final class ClientSession {
     /// running, or a key or mouse button still held. Stop clears all of it.
     public var inputUnfinished: Bool { inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "freefall.exec")
+    /// The task whose opens decide where web links go (Executor.openedApp).
+    var openedForTask: String?
+
+    /// Which task now owns Executor.openedApp after an update, and whether
+    /// the remembered app must be forgotten. A new task starts empty. When
+    /// the tracked task ends, a later direct link must not inherit its
+    /// browser, also when the same id becomes active again. Another task
+    /// ending changes nothing.
+    static func linkBrowserOwner(tracked: String?, id: String, state: String) -> (owner: String?, forget: Bool) {
+        if state == "active" { return id == tracked ? (tracked, false) : (id, true) }
+        if id == tracked, state == "done" || state == "stopped" { return (nil, true) }
+        return (tracked, false)
+    }
     let axWork = DispatchQueue(label: "freefall.ax")
     public private(set) var live: LiveState?
     /// Whether the app's microphone is capturing right now (push to talk
@@ -944,6 +957,9 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
+                let next = Self.linkBrowserOwner(tracked: openedForTask, id: t.task_id, state: t.state)
+                openedForTask = next.owner
+                if next.forget { work.async { [executor] in executor.openedApp = nil } }
                 if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }

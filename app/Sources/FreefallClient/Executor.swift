@@ -746,6 +746,16 @@ public final class Executor {
 
     /// Set by the session. Missing capture identity must never select a default browser.
     public var targetBrowser: () -> URL? = { nil }
+    /// The app the current task opened last (open "Safari"), or nil. The
+    /// session clears it when a new task starts.
+    public var openedApp: URL?
+    /// Whether this app can open the web link (a browser). Compared by bundle
+    /// id: Safari's real path is in a cryptex, not the /Applications path.
+    public var isBrowser: (URL, URL) -> Bool = { app, url in
+        guard let id = Bundle(url: app)?.bundleIdentifier?.lowercased() else { return false }
+        return NSWorkspace.shared.urlsForApplications(toOpen: url)
+            .contains { Bundle(url: $0)?.bundleIdentifier?.lowercased() == id }
+    }
     public var defaultHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
 
     /// With a target app, `open` may only bring that app forward.
@@ -774,6 +784,12 @@ public final class Executor {
                         return fail("off_target_app")
                     }
                     browser = app
+                } else if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                          let opened = openedApp, isBrowser(opened, url) {
+                    // "open Safari, then the page": the page belongs in the
+                    // browser this task just opened. Without one it goes to
+                    // the default browser, even when another browser is in front.
+                    browser = opened
                 }
                 target = .link(url: url, browser: browser)
             } else {
@@ -801,6 +817,11 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
+        switch target {
+        case .app(let path): openedApp = URL(fileURLWithPath: path)
+        case .folder: openedApp = nil
+        case .link: break
+        }
         // Background opens without bringing the app forward, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
         // "Safari"` came back as no_target_app, or went to the app used before.
