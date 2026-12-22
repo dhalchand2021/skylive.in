@@ -78,8 +78,9 @@ def app_key(name: str) -> str:
     for "Mail" never reach "Mailspring"."""
     key = name.strip().lower()
     for suffix in (".app", ".exe"):
-        key = key.removesuffix(suffix)
-    return key.strip()
+        if key.endswith(suffix):
+            return key.removesuffix(suffix).strip()
+    return key
 
 
 def shown_name_hint(app: str, running) -> str | None:

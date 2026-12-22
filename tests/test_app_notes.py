@@ -52,6 +52,17 @@ def test_notes_never_reach_a_different_app_with_a_similar_name(store):
     assert app_key(" Notes.app ") == "notes"
 
 
+def test_only_one_app_suffix_is_removed_for_matching(store):
+    store.add("Mail", "Mail only")
+    store.add("Mail.exe.app", "Other app only")
+
+    assert store.for_app("mail") == ("Mail", ["Mail only"])
+    assert store.for_app("MAIL.APP") == ("Mail", ["Mail only"])
+    assert store.for_app("mail.exe.app") == ("Mail.exe.app", ["Other app only"])
+    assert store.remove("mail.exe.app") == "Mail.exe.app"
+    assert store.for_app("mail") == ("Mail", ["Mail only"])
+
+
 def test_remove_and_clear(store):
     store.add("Mail", MAIL_NOTE)
     store.add("Slack", "Reply in the thread")
