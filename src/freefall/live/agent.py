@@ -316,13 +316,19 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        # A voice-only backend (ChatGPT Live) sees no screen and can only
+        # delegate: it gets the task tool and no frames.
+        delegates_only = getattr(self.backend, "delegates_only", False) is True
+        tools = [t for t in TOOLS if t.name == "task"] if delegates_only else TOOLS
+        await self.backend.connect(LIVE_PROMPT, tools)
         self.metrics.started_t = self.s.clock.now()
-        self.loops = [
-            asyncio.create_task(self._events()),
-            asyncio.create_task(self._frames()),
-            asyncio.create_task(self._audio()),
-        ]
+        self.loops = [asyncio.create_task(self._events())]
+        # A transport that owns the microphone and speaker (the WebKit helper)
+        # must not also receive client microphone PCM through the usual path.
+        if getattr(self.backend, "owns_client_audio", False) is not True:
+            self.loops.append(asyncio.create_task(self._audio()))
+        if not delegates_only:
+            self.loops.append(asyncio.create_task(self._frames()))
 
     async def close(self) -> None:
         self.closed = True
@@ -347,6 +353,8 @@ class LiveAgent:
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
+        if getattr(self.backend, "owns_client_audio", False) is True:
+            return
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:
@@ -497,7 +505,7 @@ class LiveAgent:
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
-            if self.speak and not self.heard_stop:
+            if self.speak and not self.heard_stop and getattr(self.backend, "owns_client_audio", False) is not True:
                 now = s.clock.now()
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
                 await s.emit_media(3, ev.audio)

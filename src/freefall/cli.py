@@ -128,6 +128,7 @@ def _key_vendor(spec: str) -> str | None:
         "openai-compatible",
         "whisper-local",
         "chatgpt",
+        "chatgpt-live",  # ChatGPT Live: the user's ChatGPT plan through Codex
         "codex",
         "parakeet",
         "canary",

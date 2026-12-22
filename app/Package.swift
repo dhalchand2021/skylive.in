@@ -45,6 +45,7 @@ let package = Package(
         .executable(name: "FreefallApp", targets: ["FreefallApp"]),
         .executable(name: "freefall-client", targets: ["freefall-client"]),
         .executable(name: "FixtureApp", targets: ["FixtureApp"]),
+        .executable(name: "freefall-call-helper", targets: ["FreefallCallHelper"]),
     ],
     targets: [
         // Pure Foundation: protocol, parser, mapping, event planning, kill switch.
@@ -74,6 +75,9 @@ let package = Package(
         ),
         .executableTarget(name: "freefall-client", dependencies: ["FreefallCore", "FreefallClient"], swiftSettings: v5),
         .executableTarget(name: "FixtureApp", swiftSettings: v5),
+        .executableTarget(
+            name: "FreefallCallHelper", swiftSettings: v5,
+            linkerSettings: [.linkedFramework("WebKit"), .linkedFramework("AppKit"), .linkedFramework("Network")]),
         .testTarget(name: "FreefallAppTests", dependencies: ["FreefallApp"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(name: "FreefallCoreTests", dependencies: ["FreefallCore"], swiftSettings: testSwift, linkerSettings: testLink),
         .testTarget(

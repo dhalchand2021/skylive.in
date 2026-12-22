@@ -22,6 +22,7 @@ extension AppState {
             defaults.set(model, forKey: "modelBeforeChatGPT")
             provider = ChatGPTPlan.providerName
             model = BrainLaunch.provider(named: provider).defaultModel
+            liveProvider = "chatgpt-live:default"
         } else {
             // Never back to the Demo model: the user already chose a real one.
             let before = defaults.string(forKey: "providerBeforeChatGPT")

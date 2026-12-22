@@ -1270,6 +1270,7 @@ final class AppState: ObservableObject {
     /// audio still delivers PCM, so it stays healthy.
     func checkMicrophoneAudio() {
         guard listening || live else { return }
+        if live, LiveProviders.forApp(liveProvider).hasPrefix("chatgpt-live:") || LiveProviders.forApp(liveProvider).hasPrefix("chatgpt:") { return }
         let now = audioClock()
         audioWatchLock.lock()
         let stalled = audioWatch.check(now: now)
@@ -1318,11 +1319,17 @@ final class AppState: ObservableObject {
         }
         if listening { stopListening() }
         mic.deviceID = chosenMicrophone
-        beginAudioCapture(requiresLive: true)
-        do { try mic.start() } catch {
-            endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
-            return
+        // The ChatGPT Live helper owns the microphone and speaker inside its
+        // WebView, so the app must not capture the same device a second time.
+        let helperCapturesMic = LiveProviders.forApp(liveProvider).hasPrefix("chatgpt-live:")
+            || LiveProviders.forApp(liveProvider).hasPrefix("chatgpt:")
+        if !helperCapturesMic {
+            beginAudioCapture(requiresLive: true)
+            do { try mic.start() } catch {
+                endAudioCapture()
+                overlay.model.showError("Microphone unavailable")
+                return
+            }
         }
         live = true
         liveDetail = "Starting"

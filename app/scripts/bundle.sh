@@ -98,10 +98,11 @@ sign() {
   if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
 }
 
-echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client)"
+echo "==> swift build -c $CONFIG (FreefallApp, FixtureApp, freefall-client, freefall-call-helper)"
 swift build -c "$CONFIG" --product FreefallApp
 swift build -c "$CONFIG" --product FixtureApp
 swift build -c "$CONFIG" --product freefall-client
+swift build -c "$CONFIG" --product freefall-call-helper
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 
 make_app() {
@@ -118,6 +119,15 @@ make_app() {
     # The benchmark's model picks (best overall, best value, best local per
     # provider), read by the app for its defaults and the Models page.
     cp ../src/freefall/model_picks.json "$app/Contents/Resources/model_picks.json"
+    # The ChatGPT Live call helper (hidden WKWebView) travels with the app.
+    # The brain finds it in Contents/Helpers, see live/webkit.py.
+    mkdir -p "$app/Contents/Helpers"
+    cp "$BIN/freefall-call-helper" "$app/Contents/Helpers/freefall-call-helper"
+    if [ -n "$SIGN_ID" ]; then
+      sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$app/Contents/Helpers/freefall-call-helper"
+    else
+      codesign --force --options runtime --sign - "$app/Contents/Helpers/freefall-call-helper"
+    fi
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
   if [ -n "$SIGN_ID" ]; then
