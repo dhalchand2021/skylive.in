@@ -79,6 +79,11 @@ from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
 
+# Python 3.11.0 to 3.11.4 match possessive groups wrongly (gh-106052), so the
+# deny rules below miss `powershell -w hidden -enc ...` and `curl x | python3 -`.
+if not re.search(r"(?:(?!-e)-\w++\s++)*+-e", "-w -e"):
+    raise RuntimeError("Freefall needs Python 3.11.5 or newer: this Python's re module breaks the safety gate")
+
 # Running a script straight from the network, however it is spelled:
 # - piped into a shell later on the same line (`curl x | sh`, `| /bin/bash`,
 #   `| tee f | sh`), also behind a wrapper (`| env -i sh`, `| xargs sh`,

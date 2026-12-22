@@ -468,7 +468,7 @@ public enum BrainLaunch {
             return "The folder ~/.freefall is shared with other users. Run: chmod 700 ~/.freefall"
         }
         if t.contains("requires a different Python") || t.contains("SyntaxError") {
-            return "The brain needs Python 3.11 or newer. Run: make app"
+            return "The brain needs Python 3.11.5 or newer. Run: make app"
         }
         let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
         if let last, !last.isEmpty {

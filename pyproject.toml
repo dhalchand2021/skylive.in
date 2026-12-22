@@ -8,7 +8,7 @@ version = "0.3.0"
 description = "Open-source, model-agnostic voice-and-screen computer-use agent for macOS, with an experimental Windows CLI"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"  # 3.11.0-3.11.4: re bug (gh-106052) lets denied commands past safety/gate.py
 authors = [{ name = "Freefall contributors" }]
 classifiers = [
   "Operating System :: MacOS :: MacOS X",

@@ -50,7 +50,7 @@ curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
 
 Homebrew is not published yet. Use the one-line installer or the DMG above.
 
-From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11+ or [uv](https://docs.astral.sh/uv/)):
+From source (needs the Command Line Tools, `xcode-select --install`, no Xcode, and Python 3.11.5+ or [uv](https://docs.astral.sh/uv/)):
 
 ```bash
 git clone https://github.com/walidboulanouar/freefall && cd freefall

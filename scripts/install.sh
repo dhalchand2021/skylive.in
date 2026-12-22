@@ -12,7 +12,7 @@
 # permissions when you rebuild (public #831; see app/scripts/bundle.sh for
 # which identity, and the build output for how to undo it).
 #
-# Needs macOS 14+, the Command Line Tools (Swift 6) and Python 3.11+ (or uv,
+# Needs macOS 14+, the Command Line Tools (Swift 6) and Python 3.11.5+ (or uv,
 # which fetches Python for you). Installs pinned dependencies only, into
 # .venv inside this folder. Writes one small file that tells the app where
 # its brain lives: ~/Library/Application Support/Freefall/brain.json.
@@ -49,20 +49,20 @@ pick_python() {
   for name in python3.13 python3.12 python3.11 python3; do
     p="$(command -v "$name" || true)"
     [ -n "$p" ] || continue
-    if "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    if "$p" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11, 5) else 1)' 2>/dev/null; then
       echo "$p"; return 0
     fi
   done
   return 1
 }
-if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11, 5) else 1)' 2>/dev/null; then
   rm -rf "$VENV"
   if [ -n "$UV" ]; then
     # On-device speech has no wheels for 3.14 yet: prefer 3.12 or 3.13 if one is here.
     "$UV" venv --quiet --no-python-downloads --python ">=3.12,<3.14" "$VENV" 2>/dev/null \
-      || "$UV" venv --quiet --python ">=3.11" "$VENV"
+      || "$UV" venv --quiet --python ">=3.11.5" "$VENV"
   else
-    PY="$(pick_python)" || fail "Python 3.11 or newer is missing. Install uv (https://docs.astral.sh/uv/) or Python from python.org or Homebrew (brew install python)."
+    PY="$(pick_python)" || fail "Python 3.11.5 or newer is missing. Install uv (https://docs.astral.sh/uv/) or Python from python.org or Homebrew (brew install python)."
     "$PY" -m venv "$VENV"
   fi
 fi

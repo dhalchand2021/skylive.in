@@ -110,4 +110,4 @@ technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 
 ## Style
 
-Python 3.11+, type hints, small modules, plain docstrings that say why. Run `make ci` before sending a change.
+Python 3.11.5+, type hints, small modules, plain docstrings that say why. Run `make ci` before sending a change.
