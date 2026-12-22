@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import re
 import sys
 import tomllib
 from dataclasses import dataclass, field, fields
@@ -123,6 +124,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # Tool servers for the planner: each is a program to run or a place
+        # that receives what the planner sends it.
+        "mcp_servers",
     }
 )
 
@@ -294,6 +298,13 @@ class Config:
     # client can turn them off per session (session.create `app_notes: false`).
     app_notes: bool = True
 
+    # Tool lane (tool_lane.py): MCP servers whose listed tools the planner may
+    # call with `call NAME.TOOL {json}`. Empty: no tools, no `call` line in
+    # the prompt. Each [mcp_servers.NAME] table has `command` (+ `args`,
+    # `env_vars`) or `url` (+ `bearer_token_env_var`), `enabled_tools` and,
+    # for tools that may run without asking, `read_only_tools`.
+    mcp_servers: dict[str, Any] = field(default_factory=dict)
+
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
 
@@ -415,6 +426,58 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
 INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note"})
 
 
+_MCP_SERVER_KEYS = {
+    "command": str,
+    "args": list,
+    "env_vars": list,
+    "url": str,
+    "bearer_token_env_var": str,
+    "enabled_tools": list,
+    "read_only_tools": list,
+}
+_NAME = r"[A-Za-z0-9_-]{1,32}"
+
+
+def _checked_mcp_servers(value: Any) -> dict[str, Any]:
+    """[mcp_servers.NAME]: `command` (+ `args`, `env_vars`) for a stdio
+    server, or `url` (+ `bearer_token_env_var`) for streamable HTTP, and
+    `enabled_tools`, the only tools the planner is offered. `read_only_tools`
+    names the enabled tools that may run without asking. Secrets are named
+    by environment variable; any other key (`token`, `headers`, `env`) is an
+    error, so a literal secret cannot sit in the file unnoticed."""
+    if not isinstance(value, dict):
+        raise ValueError(f"config 'mcp_servers' must be a table, got {value!r}")
+    for name, spec in value.items():
+        where = f"config 'mcp_servers.{name}'"
+        if not re.fullmatch(_NAME, name) or not isinstance(spec, dict):
+            raise ValueError(f"{where} must be a table named with letters, digits, - or _ (at most 32)")
+        if unknown := sorted(set(spec) - set(_MCP_SERVER_KEYS)):
+            raise ValueError(f"{where} has unknown keys: {', '.join(unknown)} (secrets go in bearer_token_env_var)")
+        for key, item in spec.items():
+            ok = isinstance(item, str) and bool(item.strip())
+            if _MCP_SERVER_KEYS[key] is list:
+                ok = isinstance(item, list) and all(isinstance(i, str) and i for i in item)
+            if not ok:
+                raise ValueError(
+                    f"{where}.{key} must be a {'list of strings' if _MCP_SERVER_KEYS[key] is list else 'string'}"
+                )
+        if ("command" in spec) == ("url" in spec):
+            raise ValueError(f"{where} needs either command (a local program) or url, not both")
+        wrong = {"args", "env_vars"} if "url" in spec else {"bearer_token_env_var"}
+        if extra := sorted(wrong & set(spec)):
+            raise ValueError(f"{where}: {', '.join(extra)} does not apply to a {'url' if 'url' in spec else 'command'}")
+        if "url" in spec:
+            check_base_url(f"mcp_servers.{name}", spec["url"])
+            if "?" in spec["url"] or "#" in spec["url"]:
+                raise ValueError(f"{where}.url must not have a query or fragment (a key goes in bearer_token_env_var)")
+        tools = spec.get("enabled_tools")
+        if not tools or not all(re.fullmatch(r"[A-Za-z0-9_./-]{1,128}", t) for t in tools):
+            raise ValueError(f"{where}.enabled_tools must list the tool names the planner may call (no wildcards)")
+        if extra := sorted(set(spec.get("read_only_tools", [])) - set(tools)):
+            raise ValueError(f"{where}.read_only_tools has tools that are not in enabled_tools: {', '.join(extra)}")
+    return {name: dict(spec) for name, spec in value.items()}
+
+
 def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
     """Set what `data` names; returns the settings it set."""
     names = {f.name for f in fields(cfg)} - INTERNAL_FIELDS
@@ -433,6 +496,8 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
                 cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
+        elif key == "mcp_servers":
+            cfg.mcp_servers = _checked_mcp_servers(value)
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
     return applied

@@ -23,6 +23,12 @@ One command per line; a line is executed as soon as its newline arrives.
                                                      card on the overlay, see
                                                      draw.py; an `ink ` prefix
                                                      is accepted)
+    call SERVER.TOOL {"arg": "value"}   (tool lane, tool_lane.py: one MCP
+                                         tool call, its arguments as one
+                                         JSON object on the same line; runs
+                                         in the brain, never sent to a client.
+                                         A command only for a parser created
+                                         with `calls=True`, prose otherwise)
 
 Coordinates are screenshot pixels. Element lines are valid only when the
 parser has the element table the model was shown (`elements=`); the id must
@@ -34,6 +40,7 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Union
@@ -115,6 +122,8 @@ MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
 MAX_ELEMENT_ID = 100_000
+MAX_CALL_CHARS = 4_000  # a `call` line's JSON arguments
+_CALL = re.compile(r"([A-Za-z0-9_-]{1,32})\.([A-Za-z0-9_./-]{1,128})(?:\s+(.*))?$", re.S)
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
 
 
@@ -354,14 +363,68 @@ def _element_line(verb: str, verb_raw: str, verb_word: str, rest: str, raw: str,
     return Command(kind, args, line, index, source=raw if raw != line else None)
 
 
+def _unique_keys(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("duplicate key")
+    return out
+
+
+def _bad_constant(name: str):
+    raise ValueError(name)
+
+
+def _call_line(verb_word: str, rest: str, raw: str, index: int) -> Parsed | None:
+    """`call SERVER.TOOL {json}`. The arguments must be one JSON object (none:
+    `{}`). `raw` becomes the line with the JSON written compactly: what a
+    confirmation shows is exactly what is sent. Whether the tool exists and
+    is allowed is the brain's check, not the parser's."""
+
+    def bad(reason: str) -> Rejected:
+        return Rejected(raw=raw, reason=reason, index=index)
+
+    m = _CALL.match(rest)
+    if not m:
+        # "Call the bank about the rate." is prose.
+        return (
+            None if verb_word[0].isupper() else bad('call needs SERVER.TOOL and a JSON object: call fx.rate {"a": 1}')
+        )
+    server, tool, text = m.group(1), m.group(2), (m.group(3) or "{}").strip()
+    if len(text) > MAX_CALL_CHARS:
+        return bad(f"call arguments longer than {MAX_CALL_CHARS} chars")
+    try:
+        arguments = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_bad_constant)
+    except (ValueError, RecursionError):
+        arguments = None
+    if not isinstance(arguments, dict):
+        return bad("call arguments must be one JSON object on the same line, each key once")
+    try:
+        sent = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except ValueError:  # 1e999 parses to inf: shown as Infinity, sent as null
+        return bad("call arguments hold a number that is too large")
+    line = f"call {server}.{tool} " + sent
+    if not line.isprintable():
+        return bad("call arguments contain invisible characters")
+    args = {"server": server, "tool": tool, "arguments": arguments}
+    return Command("call", args, line, index, source=raw if raw != line else None)
+
+
 def parse_line(
-    line: str, *, width: int | None = None, height: int | None = None, index: int = 0, elements=None
+    line: str,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    index: int = 0,
+    elements=None,
+    calls: bool = False,
 ) -> Parsed | None:
     """Parse one line. Returns None for blank lines and prose.
 
     `elements`: the element table the model was shown this turn (anything
     with `.get(n) -> dict`, optionally `.table` for its id). Without it,
     element lines are rejected so the model falls back to coordinates.
+    `calls`: the brain offers tools this turn (tool lane). Without it a line
+    that starts with `call` is prose, as it was before the lane existed.
     """
     s = _clean(line)
     if not s or s.startswith("#") or s.startswith("//"):
@@ -373,6 +436,8 @@ def parse_line(
     rest = m.group(2).strip()
     verb_raw = verb
     verb = VERB_ALIASES.get(verb, verb)
+    if verb == "call" and calls:
+        return _call_line(m.group(1), rest, s, index)
     if verb not in VERBS:
         return None
     # A capitalised prose sentence like "Move the mouse to..." has no numbers;
@@ -642,6 +707,7 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    calls: bool = False  # `call SERVER.TOOL {json}` is a command (the brain offers tools this turn)
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -674,11 +740,15 @@ class LineParser:
             line = rest
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
-            p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
+            p = parse_line(
+                line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements, calls=self.calls
+            )
             if isinstance(p, Command):
                 p = grid_to_frame(p, self.width, self.height)
         else:
-            p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)
+            p = parse_line(
+                line, width=self.width, height=self.height, index=self.count, elements=self.elements, calls=self.calls
+            )
         if p is None:
             if stripped:
                 self.prose.append(stripped)

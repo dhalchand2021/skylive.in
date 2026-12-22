@@ -910,6 +910,7 @@ async def _run_async(args, cfg: Config) -> int:
     from .safety import KillSwitch, SafetyGate, terminal_confirm
     from .tasks import TaskStore
     from .telemetry import Telemetry
+    from .tool_lane import tool_lane
 
     live = bool(args.live)
     clock = SessionClock()
@@ -1003,6 +1004,7 @@ async def _run_async(args, cfg: Config) -> int:
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
+        tools=tool_lane(cfg),
         config=BrainConfig(
             max_turns=cfg.turns_for("drive" if live else "dry-run"),
             max_seconds=cfg.max_seconds,

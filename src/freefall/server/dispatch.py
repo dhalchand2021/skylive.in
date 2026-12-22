@@ -520,6 +520,8 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
+        if self.refuses_call(cmd, timing, assessment):
+            return  # not a tool this brain offers: no command id, the run goes on
         if not s.local:
             sync_held(self.executor.held, s.state.get("held", []))
         s.serial += 1

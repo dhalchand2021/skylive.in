@@ -381,6 +381,35 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+### Tools for the planner (experimental, off by default)
+
+The other direction: Freefall's own planner can call tools on MCP servers you list, next to its clicks and keys. Instead of clicking through a currency site it writes one line:
+
+```
+call fx.ecb_rate {"from":"GBP","to":"EUR","date":"2026-11-20"}
+```
+
+Servers and tools go in `~/.config/freefall/config.toml`. Nothing is on until you add a server, and only the tools you name are offered. A `./freefall.toml` cannot add one.
+
+```toml
+[mcp_servers.fx]
+url = "https://mcp.example.com/mcp"       # streamable HTTP; https, or http on this computer only
+bearer_token_env_var = "FX_API_KEY"       # the name of the variable, never the token
+enabled_tools = ["ecb_rate", "alert"]     # the only tools the planner is offered
+read_only_tools = ["ecb_rate"]            # of those, the ones that may run without asking
+
+[mcp_servers.files]
+command = "my-mcp-server"                 # or a local program over stdio
+args = ["--read-only"]
+env_vars = ["MY_SERVER_HOME"]             # it gets HOME, PATH and these; no model keys
+enabled_tools = ["search"]
+```
+
+- Every call asks first and shows the server, the tool and the full arguments. A tool runs without asking only when you list it in `read_only_tools` and its server marks it read-only too (`readOnlyHint`). Turning confirmations off does not turn this off.
+- Dry-run plans a call and never makes it. Guide never calls. Esc twice cuts a running call short.
+- A call ends the planner's turn. The result comes back on the next turn as untrusted text, cut to 4,000 characters, and each call is a step in the run log.
+- Arguments leave your computer and go to that server. The planner writes them after looking at your screen, so list only servers you trust with what is on it.
+
 ## Use any model
 
 | Provider string | Uses |
@@ -469,6 +498,7 @@ press #N            type #N "text"      focus #N             (accessibility elem
 open "Safari"       open "Downloads"                        (open an app or a folder)
 open "https://example.com"   open "mailto:hello@example.com"  (Mac app, web page or mail draft)
 point X Y ["label"] | point #N ["label"]                     (Guide mode: show, never act)
+call SERVER.TOOL {"arg": "value"}                            (an MCP tool you listed, when configured)
 circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the overlay)
 ```
 
@@ -510,6 +540,7 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 | Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
+| A tool server you listed (off by default) | The arguments the planner writes for a call | Per call, after you confirm; tools you listed as read-only without asking |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.

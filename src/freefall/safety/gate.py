@@ -6,7 +6,8 @@ Order of checks:
    that starts an agent asks.
 2. Always-confirm rules (key combos that delete files, quit an app or close
    a window or tab, send shortcuts, typed text with a line break: it presses Return mid-text, which can send
-   a message).
+   a message). A `call` line (tool lane) asks unless the brain marked its
+   tool read-only: its arguments leave this computer.
 3. Decider `risk` score for mutating commands, with a timeout; the offline
    heuristic answers if the decider is slow or fails. The question asks only
    about irreversible, high-risk actions: sending a message or email,
@@ -1993,6 +1994,13 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if cmd.verb == "call":
+            # Tool lane: the brain sets `read_only` when the user listed the
+            # tool as read-only and its server agrees (never the model: the
+            # parser does not read it). Anything else asks, with the reason.
+            if cmd.args.get("read_only") is True:
+                return None
+            return Verdict("confirm", f"tool call: {cmd.args.get('asks_because') or 'not marked read-only'}")
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)
@@ -2256,6 +2264,8 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
+        if v.action == "confirm" and not self.confirmations and cmd.verb == "call":
+            return v  # confirmations off covers clicks and keys; a tool call still asks
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
