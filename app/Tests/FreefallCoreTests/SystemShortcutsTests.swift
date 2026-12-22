@@ -138,6 +138,38 @@ final class MemoryDefaults: UserDefaults {
         #expect(calls == 3)
     }
 
+    @Test func keyPresenceExpiresExactlyAtTheTTL() {
+        let start = Date(timeIntervalSince1970: 1000)
+        var clock = start
+        var calls = 0
+        var saved = false
+        let cache = KeyPresence(ttl: 5, now: { clock }, lookup: { _ in calls += 1; return saved })
+
+        #expect(!cache.has("sample"))
+        saved = true
+        clock = start.addingTimeInterval(4.5)
+        #expect(!cache.has("sample"))
+        #expect(calls == 1)
+        clock = start.addingTimeInterval(5)
+        #expect(cache.has("sample"))
+        #expect(calls == 2)
+    }
+
+    @Test func keyPresenceRefreshesWhenTheClockMovesBack() {
+        var clock = Date(timeIntervalSince1970: 1000)
+        var calls = 0
+        var saved = true
+        let cache = KeyPresence(ttl: 5, now: { clock }, lookup: { _ in calls += 1; return saved })
+
+        #expect(cache.has("sample"))
+        saved = false
+        #expect(cache.has("sample"))  // An unchanged clock is still a cache hit.
+        #expect(calls == 1)
+        clock = clock.addingTimeInterval(-1)
+        #expect(!cache.has("sample"))
+        #expect(calls == 2)
+    }
+
     @Test func severalKeyboardsMoveTheDefaultTalkShortcut() {
         let talk = SystemShortcuts.defaultTalk(symbolicHotKeys: nil, keyboardSources: 2)
         #expect(talk == SystemShortcuts.fallbackTalk)
