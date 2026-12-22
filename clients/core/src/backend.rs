@@ -41,6 +41,10 @@ pub enum AxAction {
 }
 
 pub trait Accessibility {
+    /// From now on give up waiting for another program as soon as the user
+    /// presses Esc twice or, with `takeover`, uses the mouse or keyboard. The
+    /// session says this before a round of calls. See [`crate::offthread`].
+    fn watch(&mut self, _takeover: bool) {}
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.

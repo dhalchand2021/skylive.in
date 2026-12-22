@@ -12,7 +12,7 @@
 #![cfg(windows)]
 
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
@@ -126,6 +126,20 @@ fn fixture() -> Fixture {
     }
 }
 
+/// The fixture as a Private-mode target, once its window is there.
+fn bound(fx: &Fixture) -> TargetBinding {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    target
+}
+
 /// Records every tree the real backend returns.
 struct RecordingAx {
     inner: Box<dyn Accessibility>,
@@ -134,6 +148,9 @@ struct RecordingAx {
 }
 
 impl Accessibility for RecordingAx {
+    fn watch(&mut self, takeover: bool) {
+        self.inner.watch(takeover);
+    }
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         let t = self.inner.tree(target, region, frame)?;
@@ -193,15 +210,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     win::init().unwrap();
     let fx = fixture();
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let target = loop {
-        match win::find_target("freefall-fixture") {
-            Ok(t) => break t,
-            Err(e) if Instant::now() > deadline => panic!("{e}"),
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    };
-    assert_eq!(target.pid, fx.pid);
+    let target = bound(&fx);
 
     // A Background session: focus-stealing UIA actions are refused (#747);
     // typing (SetValue) and pressing (Invoke) still run.
@@ -326,33 +335,35 @@ fn full_screen_capture_sends_the_primary_display() {
     assert!(f.width as f64 <= bounds[2] && f.width <= 1920 && f.height > 0);
 }
 
+/// Esc down and up, marked as the agent's own with `EXTRA_INFO`, as the user's with 0.
+fn esc(extra: usize) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
+    };
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_ESCAPE,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: extra,
+            },
+        },
+    };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: two initialized keyboard records.
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    std::thread::sleep(Duration::from_millis(50));
+}
+
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
         return;
     }
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_ESCAPE,
-    };
     let monitor = win::monitor::Monitor::start().unwrap();
-    let esc = |extra: usize| {
-        let key = |flags| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VK_ESCAPE,
-                    wScan: 0,
-                    dwFlags: flags,
-                    time: 0,
-                    dwExtraInfo: extra,
-                },
-            },
-        };
-        let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
-        // SAFETY: two initialized keyboard records.
-        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-        std::thread::sleep(Duration::from_millis(50));
-    };
     // The agent's own Esc (tagged) twice: ignored.
     esc(freefall_windows::keys::EXTRA_INFO);
     esc(freefall_windows::keys::EXTRA_INFO);
@@ -380,15 +391,7 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     win::init().unwrap();
     let fx = fixture();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let target = loop {
-        match win::find_target("freefall-fixture") {
-            Ok(t) => break t,
-            Err(e) if Instant::now() > deadline => panic!("{e}"),
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    };
-    assert_eq!(target.pid, fx.pid);
+    let target = bound(&fx);
     let mut b = win::backends(Some(target), false).unwrap();
     // SAFETY: reads key state only.
     let lshift_down = || unsafe { GetAsyncKeyState(0xA0) } < 0;
@@ -425,4 +428,38 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
             .contains("off_target_window")
     );
     assert!(b.input.held().is_empty(), "nothing went down");
+}
+
+/// A program that really stops responding while its controls are read: Esc
+/// twice ends the wait at once, not when UI Automation gives up.
+#[test]
+fn escape_twice_ends_the_wait_for_an_app_that_hangs() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::offthread::INTERRUPTED;
+    win::init().unwrap();
+    let mut fx = fixture();
+    let target = bound(&fx);
+    let mut b = win::backends(Some(target), false).unwrap();
+    let _monitor = win::monitor::Monitor::start().unwrap();
+    let mut read = || b.ax.tree(target, [120.0, 120.0, 440.0, 200.0], [440, 200]);
+    assert!(!read().unwrap().is_empty(), "it answers at first");
+
+    writeln!(fx._proc.0.stdin.as_mut().unwrap(), "hang").unwrap();
+    assert_eq!(fx.out.recv_timeout(Duration::from_secs(5)).unwrap(), "hanging");
+    let hung = Instant::now();
+    let user = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(1));
+        esc(0);
+        esc(0);
+        Instant::now()
+    });
+    while read() != Err(INTERRUPTED.into()) {
+        assert!(hung.elapsed() < Duration::from_secs(10), "no stop");
+    }
+    let stopped = Instant::now();
+    let late = stopped.saturating_duration_since(user.join().unwrap());
+    eprintln!("stopped {late:?} after Esc twice");
+    assert!(late < Duration::from_secs(1), "{late:?}");
 }

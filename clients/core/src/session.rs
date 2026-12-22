@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::offthread::{INTERRUPTED, NOT_ANSWERING};
 use crate::owner;
 use crate::plan::{self, Mapping};
-use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::privacy::{self, AxNode, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
@@ -351,8 +352,21 @@ impl<T: Transport> Client<T> {
         Ok(true)
     }
 
+    /// The target's controls. One that hangs, or a wait the user cut short,
+    /// has none for now; the run goes on, or the stop comes next.
+    fn read_tree(&mut self, target: TargetBinding, region: [f64; 4], size: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        self.watch();
+        match self.b.ax.tree(target, region, size) {
+            Err(e) if e == INTERRUPTED || e == NOT_ANSWERING => {
+                self.log.push(e);
+                Ok(Vec::new())
+            }
+            read => read,
+        }
+    }
+
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
-        let tree = self.b.ax.tree(target, region, size)?;
+        let tree = self.read_tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -441,7 +455,7 @@ impl<T: Transport> Client<T> {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
                     (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+                        let tree = self.read_tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
                     }
                     _ => (Vec::new(), None),
@@ -471,6 +485,7 @@ impl<T: Transport> Client<T> {
         while let Some(c) = self.queue.front().cloned() {
             // The user moves first: a takeover or Esc twice since the last
             // command NACKs the rest, which then never run.
+            self.watch();
             if self.poll_user()? != Decision::Ignore {
                 break;
             }
@@ -484,6 +499,10 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
+            // Cut short: the command is still queued, so the NACK covers it.
+            if result.error.as_deref() == Some(INTERRUPTED) && self.poll_user()? != Decision::Ignore {
+                break;
+            }
             self.finished.push(result);
             self.queue.pop_front();
         }
@@ -611,6 +630,18 @@ impl<T: Transport> Client<T> {
         self.monitor = Some(monitor);
     }
 
+    /// Whether the user's mouse and keyboard interrupt the agent now.
+    fn can_take_over(&self) -> bool {
+        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
+        interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty())
+    }
+
+    /// Before a round of reads: what the user does from now on cuts it short.
+    fn watch(&mut self) {
+        let takeover = self.can_take_over();
+        self.b.ax.watch(takeover);
+    }
+
     /// Feed everything the user did since the last poll to the session.
     /// Returns the strongest decision (KillAll over Interrupt over Ignore).
     pub fn poll_user(&mut self) -> Result<Decision, String> {
@@ -724,8 +755,7 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        let busy = self.can_take_over();
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),

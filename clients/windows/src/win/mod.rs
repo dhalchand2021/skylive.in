@@ -9,6 +9,7 @@ pub mod monitor;
 pub mod probe;
 
 use freefall_client_core::backend::Backends;
+use freefall_client_core::offthread::{LIMIT, OffThread};
 use freefall_client_core::privacy::TargetBinding;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -46,9 +47,15 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {
+    let capture = capture::WinCapture::new(target)?;
+    // Only this part waits for other programs, so it gets its own thread.
+    let ax = OffThread::start(LIMIT, Box::new(monitor::signals), move |permit| {
+        init()?;
+        ax::WinAx::new(background, permit)
+    })?;
     Ok(Backends {
-        capture: Box::new(capture::WinCapture::new(target)?),
-        ax: Box::new(ax::WinAx::new(background)?),
+        capture: Box::new(capture),
+        ax: Box::new(ax),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })
