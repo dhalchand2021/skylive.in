@@ -155,6 +155,9 @@ struct RecordingCapture {
 }
 
 impl Capture for RecordingCapture {
+    fn refresh(&mut self) {
+        self.inner.refresh();
+    }
     fn displays(&self) -> Vec<DisplayInfo> {
         self.inner.displays()
     }
