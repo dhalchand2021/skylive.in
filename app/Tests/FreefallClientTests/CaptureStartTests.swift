@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import Testing
 @testable import FreefallClient
@@ -42,6 +43,19 @@ import FreefallCore
         session.captureStartFailed(source, error: NSError(domain: "Different", code: 2), permitted: true)
         #expect(errors == ["Choose an app to share", "Screen capture failed. Try reconnecting."])
         #expect(session.configCapture().mode == .app && session.configCapture().targetApp == nil)
+    }
+
+    @Test func aReplacementCapturerStartsAtTheRunningTasksRate() {
+        let session = ClientSession(config: SessionConfig())
+        let area = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 64, heightPt: 40, scale: 1)
+        func interval(_ c: ScreenCapturer) -> CMTime { c.configuration(for: area).minimumFrameInterval }
+        session.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Thinking"]))
+        #expect(interval(session.newCapturer()) == CMTime(value: 1, timescale: 15))
+        session.handle(Envelope(type: EventType.liveState, ts: 1, data: ["on": true]))
+        #expect(interval(session.newCapturer()) == CMTime(value: 1, timescale: 4))
+        session.handle(Envelope(type: EventType.liveState, ts: 2, data: ["on": false]))
+        session.handle(Envelope(type: EventType.labelUpdated, ts: 3, data: ["label": "Listening"]))
+        #expect(interval(session.newCapturer()) == CMTime(value: 1, timescale: 4))
     }
 
     @Test func ignoresLateFailureAfterReplacementOrClose() {

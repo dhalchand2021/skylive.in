@@ -405,6 +405,7 @@ public final class ClientSession {
             }
         }
         c.seq = max(c.seq, lastFrameSeq)
+        c.setActive(planning && live == nil)  // a restart during a task keeps the task's rate
         return c
     }
 
