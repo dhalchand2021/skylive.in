@@ -377,15 +377,23 @@ def windows_deny_v1(text: str) -> bool:
 # switches, -AttackSurfaceReductionOnlyExclusions,
 # -ControlledFolderAccessAllowedApplications), its registry policy keys
 # through reg add, Set-ItemProperty or New-ItemProperty, its WMI or CIM class
-# MSFT_MpPreference, and stopping or reconfiguring its service WinDefend.
+# MSFT_MpPreference, and stopping or reconfiguring its service (WinDefend /
+# Windows Defender Antivirus Service / Microsoft Defender Antivirus Service).
 WINDOWS_ASK_TEXT = re.compile(
     r"\b(?:set|add)-mppreference\b"
-    r"|\breg(?:\.exe)?\s++add\b[^;&|\r\n]*windows\s*+defender"
+    r"""|\breg(?:\.exe)?['"]?\s++add\b[^;&|\r\n]*windows\s*+defender"""
     r"|\b(?:set|new)-itemproperty\b[^;&|\r\n]*windows\s*+defender"
     r"|\bmsft_mppreference\b"
-    r"|\bsc(?:\.exe)?\s++(?:stop|config|delete)\s++windefend\b"
-    r"|\b(?:stop|set|suspend)-service\b[^;&|\r\n]*\bwindefend\b"
-    r"|\bnet(?:\.exe)?\s++stop\s++windefend\b",
+    r"""|\bsc(?:\.exe)?['"]?\s++(?:['"]?\\\\[^\s;&|()<>"']++['"]?\s++)?(?:stop|config|delete)\s++['"]?windefend\b"""
+    r"|\b(?:(?:stop|set|suspend)-service|spsv)\b"
+    r"(?:(?!\b(?:(?:stop|set|suspend)-service|spsv)\b)[^;&|\r\n])*?"
+    r"\b(?:windef(?:end\b|[a-z0-9_]*+[*?])|(?:windows|microsoft)\s*+defender\b(?!\s*+firewall\b))"
+    r"|\b(?:get-service|gsv)\b"
+    r"(?:(?!\b(?:get-service|gsv)\b)[^;&|\r\n])*?"
+    r"\b(?:windef(?:end\b|[a-z0-9_]*+[*?])|(?:windows|microsoft)\s*+defender\b(?!\s*+firewall\b))"
+    r"(?:(?!\b(?:(?:get-service|gsv)\b|windef|(?:windows|microsoft)\s*+defender\b))[^;&|\r\n])*+"
+    r"\|\s*+(?:(?:stop|set|suspend)-service|spsv)\b"
+    r"""|\bnet1?(?:\.exe)?['"]?\s++stop\s++(?:[/-]y(?:es)?\s++)?['"]?(?:windefend\b|(?:windows|microsoft)\s*+defender\b(?!\s*+firewall\b))""",
     re.I,
 )
 DEFENDER_REASON = "changes Microsoft Defender's protection"

@@ -953,10 +953,43 @@ def test_windows_deny_variants_round_two_are_denied(monkeypatch, text):
         "Invoke-CimMethod -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference -MethodName Set",
         "wmic /namespace:\\\\root\\Microsoft\\Windows\\Defender path MSFT_MpPreference call Set",
         "sc stop WinDefend",
+        'sc stop "WinDefend"',
+        "sc stop 'WinDefend'",
         "sc config WinDefend start= disabled",
+        'sc config "WinDefend" start= disabled',
+        "sc \\\\localhost stop WinDefend",
+        'sc \\\\127.0.0.1 config "WinDefend" start= disabled',
+        'sc "\\\\localhost" delete WinDefend',
+        '"C:\\Windows\\System32\\sc.exe" stop "WinDefend"',
         "Stop-Service WinDefend",
+        "Stop-Service WinDef*",
+        'Stop-Service -Name "WinDef?nd"',
+        'Stop-Service -DisplayName "Windows Defender Antivirus Service"',
+        'Stop-Service -DisplayName "Microsoft Defender Antivirus Service"',
         "Set-Service -Name WinDefend -StartupType Disabled",
+        "Set-Service -DisplayName 'Windows Defender Antivirus Service' -StartupType Disabled",
+        "Set-Service -DisplayName 'Microsoft Defender Antivirus Service' -StartupType Disabled",
+        'Suspend-Service -DisplayName "Windows Defender Antivirus Service"',
+        'Suspend-Service -DisplayName "Microsoft Defender Antivirus Service"',
+        "spsv WinDefend",
+        "spsv WinDef*",
+        'spsv -DisplayName "Windows Defender Antivirus Service"',
+        'spsv -DisplayName "Microsoft Defender Antivirus Service"',
+        "Get-Service WinDefend | Stop-Service",
+        "Get-Service WinDef* | Stop-Service",
+        "gsv WinDefend | spsv",
+        'Get-Service -DisplayName "Microsoft Defender Antivirus Service" | Set-Service -StartupType Disabled',
         "net stop WinDefend",
+        'net stop "WinDefend"',
+        "net stop 'WinDefend'",
+        'net stop "Windows Defender Antivirus Service"',
+        'net stop "Microsoft Defender Antivirus Service"',
+        'net stop /y "WinDefend"',
+        "net1 stop WinDefend",
+        'net1.exe stop "Windows Defender Antivirus Service"',
+        'net1.exe stop "Microsoft Defender Antivirus Service"',
+        '"C:\\Windows\\System32\\net.exe" stop "WinDefend"',
+        '"C:\\Windows\\System32\\reg.exe" add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender" /v DisableAntiSpyware /d 1',
     ],
 )
 def test_changes_to_microsoft_defender_ask(monkeypatch, text):
@@ -966,6 +999,25 @@ def test_changes_to_microsoft_defender_ask(monkeypatch, text):
     as_brain_host(monkeypatch, "windows")
     v = SafetyGate(platform="windows").rule_check(Command("type", {"text": text}, raw=""))
     assert v is not None and (v.action, v.reason) == ("confirm", DEFENDER_REASON), (text, v)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'sc stop "WinDefend"',
+        'net stop "Windows Defender Antivirus Service"',
+        'net stop "Microsoft Defender Antivirus Service"',
+        'Stop-Service -DisplayName "Windows Defender Antivirus Service"',
+        "Get-Service WinDefend | Stop-Service",
+    ],
+)
+def test_defender_service_ask_is_windows_only(monkeypatch, text):
+    from freefall.commands import Command
+    from freefall.safety.gate import DEFENDER_REASON, SafetyGate
+
+    as_brain_host(monkeypatch, "macos")
+    v = SafetyGate(platform="macos").rule_check(Command("type", {"text": text}, raw=""))
+    assert v is None or v.reason != DEFENDER_REASON, (text, v)
 
 
 @pytest.mark.parametrize(
@@ -981,6 +1033,23 @@ def test_changes_to_microsoft_defender_ask(monkeypatch, text):
         "powershell -File build.ps1 -e prod",
         "reg add HKCU\\Software\\Acme /v x /d 1",
         "sc query WinDefend",
+        'sc query "WinDefend"',
+        "sc \\\\localhost query WinDefend",
+        "sc \\\\localhost stop Spooler",
+        'net start "Windows Defender Antivirus Service"',
+        'net start "Microsoft Defender Antivirus Service"',
+        'net stop "Windows Defender Firewall"',
+        'net stop "Print Spooler"',
+        'Get-Service -DisplayName "Windows Defender Antivirus Service"',
+        'Get-Service -DisplayName "Microsoft Defender Antivirus Service"',
+        "Get-Service WinDefend | Format-Table",
+        "Get-Service WinDefend; Stop-Service Spooler",
+        "Get-Service Spooler | Stop-Service",
+        'Get-Service -DisplayName "Windows Defender Firewall" | Stop-Service',
+        'Stop-Service -DisplayName "Windows Defender Firewall"',
+        'Stop-Service -DisplayName "Print Spooler"',
+        "Stop-Service Spooler; echo Windows Defender",
+        "Stop-Service Spooler; echo Microsoft Defender",
     ],
 )
 def test_prose_and_ordinary_windows_commands_pass(monkeypatch, text):
