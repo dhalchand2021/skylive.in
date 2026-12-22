@@ -383,6 +383,19 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 ## Use any model
 
+For a server that streams OpenAI Chat Completions, save the following as `planner.toml` and start `freefall serve --config planner.toml`. Replace the model ID and address with yours. Choose a model that accepts images for screen tasks.
+
+```toml
+provider = "openai-compatible:my-vision-model"
+
+[base_urls]
+openai-compatible = "http://127.0.0.1:8080/v1"
+```
+
+The planner accepts the API base above or the full URL ending in `/chat/completions`. Use HTTPS for a remote server. If the server requires a key, set `OPENAI_COMPATIBLE_API_KEY` in the environment that starts the brain.
+
+In the Mac app, **Settings > Brain** takes the Freefall WebSocket address (normally `ws://127.0.0.1:8765/v1/session`). The model's HTTP address belongs in the TOML file. Start your configured brain first and turn off **Start the brain automatically** to use it.
+
 | Provider string | Uses |
 |---|---|
 | `openai:<model>` | OpenAI Responses API, streamed |

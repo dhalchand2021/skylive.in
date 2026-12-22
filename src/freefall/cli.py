@@ -340,6 +340,8 @@ def _local_server_status(r, url: str) -> str:
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
     import httpx
 
+    from .providers.openai_compatible import endpoint_url
+
     out = []
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     async with (
@@ -358,7 +360,7 @@ async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
             key = cfg.api_key(vendor)
             headers = {"authorization": f"Bearer {key}"} if key else None
             try:
-                r = await c.get(f"{url}/models", headers=headers)
+                r = await c.get(endpoint_url(url, "models"), headers=headers)
                 out.append((vendor, _local_server_status(r, url)))
             except Exception:
                 out.append((vendor, f"not running ({url})"))

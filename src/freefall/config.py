@@ -333,7 +333,9 @@ class Config:
         stricter check of their own (whisper-local: loopback only, in
         audio/stt.loopback_url)."""
         env = os.environ.get(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL")
-        return (env or self.base_urls.get(vendor) or "").rstrip("/")
+        url = env or self.base_urls.get(vendor) or ""
+        # A trailing slash after ? or # belongs to the query or fragment.
+        return url if "?" in url or "#" in url else url.rstrip("/")
 
     def ollama_think(self, model: str) -> bool:
         """True when config keeps Ollama thinking on for `model`."""

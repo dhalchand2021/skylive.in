@@ -40,6 +40,13 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     }
 
 
+def endpoint_url(base_url: str, route: str) -> str:
+    """Resolve a route against an API base or a complete Chat Completions URL."""
+    base = urlsplit(base_url)
+    prefix = base.path.rstrip("/").removesuffix("/chat/completions")
+    return base._replace(path=f"{prefix}/{route}").geturl()
+
+
 class OpenAICompatibleProvider:
     supports_images = True
     supports_audio_in = False
@@ -95,7 +102,7 @@ class OpenAICompatibleProvider:
             raise ProviderError(f"no base URL for {self.vendor}")
         self.timing = StreamTiming()
         async for ev in sse_json(
-            f"{self.base_url}/chat/completions",
+            endpoint_url(self.base_url, "chat/completions"),
             headers=self.headers(),
             payload=self.payload(messages, images, max_tokens),
             timing=self.timing,

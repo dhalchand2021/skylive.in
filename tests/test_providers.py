@@ -115,6 +115,52 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("/v1", "/v1/chat/completions"),
+        ("/v1/chat/completions", "/v1/chat/completions"),
+        ("/proxy/v1/chat/completions/", "/proxy/v1/chat/completions"),
+        ("/proxy/chat/completions/v1", "/proxy/chat/completions/v1/chat/completions"),
+        ("/proxy/v1?version=2", "/proxy/v1/chat/completions?version=2"),
+        ("/v1/chat/completions?version=2", "/v1/chat/completions?version=2"),
+    ],
+)
+def test_compatible_planner_accepts_a_base_or_complete_route(mock, monkeypatch, tmp_path, path, expected):
+    monkeypatch.delenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", raising=False)
+    monkeypatch.delenv("FREEFALL_PROVIDER", raising=False)
+    monkeypatch.delenv("OPENAI_COMPATIBLE_API_KEY", raising=False)
+    base = "http://127.0.0.1:9876"
+    config = tmp_path / "planner.toml"
+    config.write_text(
+        f'provider = "openai-compatible:vision"\n[base_urls]\nopenai-compatible = "{base}{path}"\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(config)
+    seen = mock(lambda _: sse([{"choices": [{"delta": {"content": "ok"}}]}]))
+    assert collect(get_provider(cfg.provider, cfg)) == ["ok"]
+    assert len(seen) == 1 and str(seen[0].url) == base + expected
+    assert json.loads(seen[0].content)["model"] == "vision"
+    assert "authorization" not in seen[0].headers
+
+
+@pytest.mark.parametrize("source", ["toml", "env"])
+@pytest.mark.parametrize("suffix", ["", "/chat/completions"])
+def test_compatible_planner_keeps_the_last_slash_in_query_values(mock, monkeypatch, tmp_path, source, suffix):
+    monkeypatch.delenv("OPENAI_COMPATIBLE_API_KEY", raising=False)
+    key = "FREEFALL_OPENAI_COMPATIBLE_BASE_URL"
+    monkeypatch.delenv(key, raising=False)
+    base = "http://127.0.0.1:9876/proxy/v1"
+    url = f"{base}{suffix}?prefix=/demo/"
+    config = tmp_path / "planner.toml"
+    config.write_text(f'[base_urls]\nopenai-compatible = "{url if source == "toml" else base}"\n', encoding="utf-8")
+    if source == "env":
+        monkeypatch.setenv(key, url)
+    seen = mock(lambda _: sse([{"choices": [{"delta": {"content": "ok"}}]}]))
+    assert collect(get_provider("openai-compatible:vision", load_config(config))) == ["ok"]
+    assert [str(r.url) for r in seen] == [f"{base}/chat/completions?prefix=/demo/"]
+
+
 def test_ollama_uses_ollama_api_key_when_set(mock, monkeypatch):
     # public #1276, #1283.
     seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 1\n"}}]}]))
