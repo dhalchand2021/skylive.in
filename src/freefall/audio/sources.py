@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 CHUNK_MS = 30
+MAX_MIC_BACKLOG_MS = 60_000
 
 
 def read_wav(path: str | Path) -> tuple[bytes, int]:
@@ -102,12 +103,30 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'freefall[voice]'") from exc
     loop = asyncio.get_running_loop()
-    q: asyncio.Queue[bytes] = asyncio.Queue()
+    q: asyncio.Queue[bytes | RuntimeError] = asyncio.Queue(maxsize=max(1, MAX_MIC_BACKLOG_MS // max(1, chunk_ms)))
+    failed = False
+
+    def enqueue(pcm: bytes, overflow: bool) -> None:
+        nonlocal failed
+        if failed:
+            return
+        if overflow or q.full():
+            # Do not let the VAD join two parts of a request across lost audio.
+            failed = True
+            while not q.empty():
+                q.get_nowait()
+            reason = "input overrun" if overflow else "speech processing could not catch up"
+            q.put_nowait(RuntimeError(f"microphone stopped ({reason}); start voice input again"))
+        else:
+            q.put_nowait(pcm)
 
     def cb(indata, frames, t, status):  # pragma: no cover - needs hardware
-        loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
+        loop.call_soon_threadsafe(enqueue, bytes(indata), status.input_overflow)
 
     blocksize = rate * chunk_ms // 1000
     with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
         while True:
-            yield await q.get(), rate
+            pcm = await q.get()
+            if isinstance(pcm, RuntimeError):
+                raise pcm
+            yield pcm, rate
