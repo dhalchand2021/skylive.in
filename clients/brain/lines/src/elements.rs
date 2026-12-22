@@ -140,6 +140,8 @@ impl ElementTable {
             }
             if el.get("enabled") == Some(&Value::Bool(false)) {
                 line += " (disabled)";
+            } else if el.get("can_type") == Some(&Value::Bool(false)) {
+                line += &format!(" (no type #{n})");
             }
             if let Some(layer) = el.get("layer").and_then(Value::as_str)
                 && !layer.is_empty()
@@ -227,6 +229,9 @@ pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static s
         }
         if e.get("enabled") == Some(&Value::Bool(false)) {
             el.insert("enabled".into(), Value::Bool(false));
+        }
+        if e.get("can_type") == Some(&Value::Bool(false)) {
+            el.insert("can_type".into(), Value::Bool(false));
         }
         if let Some(Value::String(layer)) = e.get("layer")
             && LAYERS.contains(&layer.as_str())
@@ -334,6 +339,24 @@ mod tests {
         );
         assert_eq!(t.lines("norm1000", 1), vec!["#1 button \"Send\" @75,67".to_string()]);
         assert_eq!(t.state_text(40), "button \"Send\"; textfield = \"a b\"");
+    }
+
+    #[test]
+    fn a_field_without_text_insertion_still_accepts_other_element_lines() {
+        use crate::{Elements, Parsed, parse_line};
+
+        let t = parse_table(&obj(json!({
+            "table": "t1", "frame_seq": 1, "frame": [400, 300],
+            "elements": [{"n": 3, "role": "combobox", "title": "Search", "can_type": false,
+                          "x": 10, "y": 50, "w": 200, "h": 24}],
+        })))
+        .unwrap();
+        assert_eq!(t.lines("pixels", 1), [r#"#3 combobox "Search" (no type #3) @110,62"#]);
+        let mut elements = Elements::default();
+        elements.items.insert(3, Value::Object(t.get(3).unwrap().clone()));
+        let parse = |line| parse_line(line, None, None, 0, Some(&elements), false);
+        assert!(matches!(parse(r#"type #3 "Jev""#), Some(Parsed::Rejected(_))));
+        assert!(matches!(parse("press #3"), Some(Parsed::Command(_))));
     }
 
     #[test]

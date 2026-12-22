@@ -408,6 +408,11 @@ fn element_line(
     if kind != "el_focus" && kind != "el_point" && el.get("enabled") == Some(&Value::Bool(false)) {
         return bad(format!("element #{n} is disabled"));
     }
+    if kind == "el_type" && el.get("can_type") == Some(&Value::Bool(false)) {
+        return bad(format!(
+            "type #{n} is unavailable: the client cannot insert text in this element"
+        ));
+    }
     let mut a = args! {"el" => n, "element" => el.clone(), "table" => elements.table.clone()};
     let line = if kind == "el_point" {
         let l = point_label.unwrap_or_default();

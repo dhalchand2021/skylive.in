@@ -202,6 +202,8 @@ pub struct AxNode {
     pub id: Option<String>,
     pub value: Option<String>,
     pub enabled: bool,
+    /// Whether the backend supports `type #N`, independently of press and focus.
+    pub can_type: Option<bool>,
     /// Password or other protected text: never listed, nor anything under it.
     pub secure: bool,
     pub owner: Option<TargetBinding>,
@@ -313,6 +315,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             id: n.id.clone(),
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
+            can_type: n.can_type,
             dialog,
             x: n.rect[0],
             y: n.rect[1],

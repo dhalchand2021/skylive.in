@@ -168,6 +168,7 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         id: non_empty(&e.automation_id),
         value: if e.is_password { None } else { e.value.clone() },
         enabled: e.is_enabled,
+        can_type: None,
         secure: e.is_password,
         owner: start_time(e.process_id).map(|start_time| TargetBinding {
             pid: e.process_id,

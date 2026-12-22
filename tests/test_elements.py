@@ -102,6 +102,19 @@ def test_element_lines_are_rejected_without_a_usable_table():
     assert parse_line('type "#1 hello"', elements=t).args["text"] == "#1 hello"
 
 
+def test_typing_support_is_independent_of_enabled():
+    t = table(dict(FIELD, can_type=False))
+    for line in ('type #1 "Jev"', 'write #1 "Jev"'):
+        rejected = parse_line(line, elements=t)
+        assert isinstance(rejected, Rejected) and "type #1" in rejected.reason
+    for line in ("press #1", "focus #1", "point #1"):
+        assert isinstance(parse_line(line, elements=t), Command)
+    for field in (FIELD, dict(FIELD, can_type=True)):
+        assert parse_line('type #1 "Jev"', elements=table(field)).verb == "el_type"
+    disabled = table(dict(FIELD, enabled=False, can_type=True))
+    assert isinstance(parse_line('type #1 "Jev"', elements=disabled), Rejected)
+
+
 def test_line_parser_threads_the_table_in_grid_space():
     t = table(FIELD, SEARCH)
     p = LineParser(width=W, height=H, space="norm1000", elements=t)
@@ -410,6 +423,28 @@ def test_planner_gets_the_table_and_acts_by_id(monkeypatch):
             assert lines == ['type #1 "Jev"', "press #2", 'done "searched"']
             msgs = planner.calls[0]["messages"]
             assert "press #N" in msgs[0].content and '#2 button "Search" @105,18' in msgs[1].content
+
+    asyncio.run(run())
+
+
+def test_linux_planner_sees_unsupported_typing_and_replans_before_dispatch(monkeypatch):
+    as_brain_host(monkeypatch, "linux")
+    planner = FakeProvider(script=['type #1 "Jev"\npress #2\n', 'say "Could you enter the search text?"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(platform="linux", decider="fake") as (ws, s):
+            box = dict(n=1, role="combobox", title="Search", can_type=False, x=4, y=10, w=80, h=16)
+            await send(ws, "ax.elements", **payload(box, SEARCH))
+            async with asyncio.timeout(2):
+                await s.elements.next_table(None)
+            await send(ws, "input.text.append", text="search for Jev")
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == 'say "Could you enter the search text?"'
+            await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+            await until(ws, "task.updated", state="done")
+            assert '#1 combobox "Search" (no type #1)' in planner.calls[0]["messages"][1].content
+            assert "type #1 is unavailable" in planner.calls[1]["messages"][1].content
 
     asyncio.run(run())
 

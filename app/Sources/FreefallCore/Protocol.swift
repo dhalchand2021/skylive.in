@@ -263,6 +263,8 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var n: Int?
     /// false when the element is disabled (`ax.elements` only; omitted when enabled).
     public var enabled: Bool?
+    /// False when the client cannot insert text with `type #N`.
+    public var can_type: Bool?
     /// AX help text (tooltip): the name of many icon buttons.
     public var help: String?
     /// For an element with no name: its nearest named ancestor (not a window).

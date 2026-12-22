@@ -123,6 +123,8 @@ class ElementTable:
                 line += " = " + quote(value[:PROMPT_VALUE_CHARS])
             if el.get("enabled") is False:
                 line += " (disabled)"
+            elif el.get("can_type") is False:
+                line += f" (no type #{n})"
             if el.get("layer"):
                 line += f" (in open {el['layer']})"
             out.append(f"{line} @{cx},{cy}")
@@ -178,6 +180,8 @@ def parse_table(data: dict) -> ElementTable:
                 el[k] = v
         if e.get("enabled") is False:
             el["enabled"] = False
+        if e.get("can_type") is False:
+            el["can_type"] = False
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
         out[n] = el

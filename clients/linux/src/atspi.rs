@@ -84,6 +84,7 @@ pub struct Accessible {
     pub text: Option<String>,
     /// STATE_ENABLED / STATE_SENSITIVE.
     pub enabled: bool,
+    pub can_type: Option<bool>,
     /// Component.GetExtents mapped to frame pixels by the backend.
     pub rect: [i64; 4],
     /// A dialog, alert or file chooser by its numeric role (`is_dialog`);
@@ -105,6 +106,7 @@ pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
         id: None,
         value: if secure { None } else { a.text.clone() },
         enabled: a.enabled,
+        can_type: a.can_type,
         secure,
         owner: Some(app),
         rect: a.rect,
@@ -308,6 +310,8 @@ impl Walk<'_> {
             description: info.description.clone(),
             text,
             enabled,
+            // A browser can expose Text for a field without offering InsertText.
+            can_type: (matches!(norm, "field" | "combobox") && !info.has("EditableText")).then_some(false),
             rect,
             dialog: !secure && is_dialog(info.role, &info.role_name),
             children: Vec::new(),
@@ -786,6 +790,29 @@ pub mod tests {
         };
         let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
+    }
+
+    #[test]
+    fn text_without_editable_text_marks_only_the_unsupported_fields() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7)]));
+        for role in ["entry", "combo box"] {
+            let mut bus = FakeBus::fixture();
+            let key = obj(":1.5", "/name");
+            bus.nodes.get_mut(&key).unwrap().0.role_name = role.into();
+            let rows = |bus: &mut FakeBus| {
+                let (roots, _) = read_tree(bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+                let (table, _) = element_table(&roots, target, [400, 300]);
+                serde_json::to_value(table).unwrap()
+            };
+            let mut expected = rows(&mut bus);
+            assert!(expected[0].get("can_type").is_none());
+            // Chromium exposes Text on the search box, but no EditableText.
+            let info = &mut bus.nodes.get_mut(&key).unwrap().0;
+            info.interfaces.retain(|i| !i.ends_with(".EditableText"));
+            expected[0]["can_type"] = false.into();
+            assert_eq!(rows(&mut bus), expected);
+        }
     }
 
     #[test]
