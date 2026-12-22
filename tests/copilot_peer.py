@@ -61,12 +61,42 @@ def main(mode, log):
         elif mode == "request":
             write(id=42, method="userInput.request", params={})
         event("assistant.reasoning_delta", deltaContent="private detail")
+        event("model.call_start", turnId="0")
+        # Shapes seen from Copilot CLI 1.0 with GPT models: command lines in a
+        # "commentary" message, in the "final_answer", or split across both.
+        if mode in ("commentary", "empty-final", "done-final"):
+            event("assistant.message_start", messageId="c", phase="commentary")
+            event("assistant.message_delta", messageId="c", deltaContent="click 1 2")
+            event("assistant.message", messageId="c", phase="commentary", content="click 1 2")
+            event("assistant.message_start", messageId="a", phase="final_answer")
+        if mode == "whole":  # no deltas: only completed messages
+            write(id=req["id"], result={"messageId": "u"})
+            event("assistant.message", messageId="c", phase="commentary", content="click 1 2")
+            event("assistant.message", messageId="a", phase="final_answer", content='open "Safari"\n')
+            event("session.idle")
+            continue
+        if mode == "empty-final":
+            write(id=req["id"], result={"messageId": "u"})
+            event("assistant.message", messageId="a", phase="final_answer", content="")
+            event("session.idle")
+            continue
+        if mode == "done-final":
+            write(id=req["id"], result={"messageId": "u"})
+            event("assistant.message_delta", messageId="a", deltaContent='done "Opened"')
+            event("assistant.message", messageId="a", phase="final_answer", content='done "Opened"')
+            event("session.idle")
+            continue
         event("assistant.message_delta", messageId="a", deltaContent="open ")
         if mode == "hang":
             time.sleep(30)
         write(id=req["id"], result={"messageId": "u"})
         event("assistant.message_delta", messageId="a", deltaContent='"Safari"\n')
-        event("assistant.message", messageId="a", content='open "Safari"\n')
+        if mode == "second":  # a retried model call would replay the turn
+            event("model.call_start", turnId="0")
+            event("assistant.message_delta", messageId="b", deltaContent='open "Safari"\n')
+        # The completed message can carry a new id (seen with Copilot CLI 1.0).
+        final_id = "renamed" if mode in ("renamed", "commentary") else "a"
+        event("assistant.message", messageId=final_id, phase="final_answer", content='open "Safari"\n')
         event("session.idle")
 
 

@@ -65,6 +65,33 @@ def test_image_and_conversation_stream_once(runtime):
 
 
 @pytest.mark.parametrize(
+    "mode,reply",
+    [
+        ("commentary", 'click 1 2\nopen "Safari"\n'),
+        ("renamed", 'open "Safari"\n'),
+        ("whole", 'click 1 2\nopen "Safari"\n'),
+        ("empty-final", "click 1 2"),
+        ("done-final", 'click 1 2\ndone "Opened"'),
+    ],
+)
+def test_every_message_of_one_reply_reaches_the_brain_once(runtime, mode, reply):
+    """Copilot CLI streams command lines in "commentary" as well as in the
+    "final_answer", and repeats the reply, sometimes under a new id, when
+    it completes. All of it is the reply, and nothing is sent twice."""
+    configure, _, _ = runtime
+    configure(mode)
+    assert "".join(asyncio.run(collect(get_provider("github-copilot:vision")))) == reply
+
+
+def test_a_second_model_call_stops_the_turn(runtime):
+    configure, _, processes = runtime
+    configure("second")
+    with pytest.raises(ProviderError, match="second response"):
+        asyncio.run(collect(get_provider("github-copilot:vision")))
+    assert processes[0].returncode is not None
+
+
+@pytest.mark.parametrize(
     "mode,error",
     [
         ("signed-out", "copilot login"),

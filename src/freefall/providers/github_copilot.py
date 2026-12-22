@@ -273,8 +273,16 @@ class CopilotProvider:
                         prompt=prompt,
                         attachments=[{"type": "blob", "mimeType": frame.mime, "data": frame.b64()} for frame in images],
                     )
-                # The acknowledgement can follow the first events. Never replay the final message after deltas.
-                message_id = None
+                # The acknowledgement can follow the first events. One model call can
+                # write several messages: GPT models put command lines in "commentary"
+                # as often as in the "final_answer" (either may be empty), so every
+                # message is part of the reply, in order. The streamed deltas are the
+                # reply; completed assistant.message events repeat it (sometimes
+                # under a new id) and are used only when nothing streamed. A second
+                # model call after text would replay the turn: stop instead.
+                streamed = ""
+                current = None
+                whole: list[str] = []
                 while True:
                     async with asyncio.timeout_at(deadline):
                         msg = await rpc.read()
@@ -282,22 +290,38 @@ class CopilotProvider:
                     if not kind or msg["params"]["sessionId"] != sid:
                         continue
                     if kind == "session.idle":
-                        if message_id is None:
-                            raise ProviderError("GitHub Copilot returned no text.")
+                        if not streamed:
+                            text = "".join(t if t.endswith("\n") else t + "\n" for t in whole if t.strip())
+                            if not text:
+                                raise ProviderError("GitHub Copilot returned no text.")
+                            self.timing.mark_token()
+                            yield text
                         return
-                    if kind not in ("assistant.message_delta", "assistant.message"):
+                    if kind == "model.call_start":
+                        if streamed or whole:
+                            raise ProviderError(
+                                "Copilot started a second response. Stopping to avoid duplicate actions."
+                            )
                         continue
-                    if message_id is not None and data["messageId"] != message_id:
-                        raise ProviderError("Copilot started a second response. Stopping to avoid duplicate actions.")
-                    if kind == "assistant.message" and message_id is not None:
+                    if kind == "assistant.message":
+                        if not isinstance(data["content"], str):
+                            raise ProviderError(_PROTOCOL_ERROR)
+                        if not streamed:
+                            whole.append(data["content"])
                         continue
-                    text = data["deltaContent" if kind == "assistant.message_delta" else "content"]
-                    if not isinstance(text, str) or not isinstance(data["messageId"], str):
+                    if kind != "assistant.message_delta":
+                        continue
+                    mid, text = data["messageId"], data["deltaContent"]
+                    if not isinstance(mid, str) or not isinstance(text, str):
                         raise ProviderError(_PROTOCOL_ERROR)
-                    if text:
-                        message_id = data["messageId"]
-                        self.timing.mark_token()
-                        yield text
+                    if not text:
+                        continue
+                    if current is not None and mid != current and not streamed.endswith("\n"):
+                        text = "\n" + text  # a new message starts a new line
+                    current = mid
+                    streamed = (streamed + text)[-1:]
+                    self.timing.mark_token()
+                    yield text
         except TimeoutError:
             raise ProviderError("GitHub Copilot timed out.") from None
         finally:
