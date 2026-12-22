@@ -96,6 +96,13 @@ changes, so every change goes through the same steps:
 3. Add a key env var default in `config.py` (`DEFAULT_KEY_ENVS`) and a base URL if needed.
 4. Add a mocked streaming test in `tests/test_providers.py`.
 
+For a vision planner, run `make bench-click` for the offline scorer check.
+Then use `python scripts/bench_click.py --provider vendor:MODEL --plan` to
+inspect the workload before making a request. Include the suite digest,
+first-click successes, misses and moved-target checks in a comparison.
+The [click benchmark guide](scripts/bench_click.md) covers coordinate
+spaces, a fixed-point negative control and the explicit request budget.
+
 ## Adding a decider
 
 Implement `decide/base.py`'s `Decider` protocol in `decide/<name>.py` with `create(spec_rest, config)`, register it in `decide/__init__.py`, and test it with a mocked transport.

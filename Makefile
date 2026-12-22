@@ -16,6 +16,7 @@ help:
 	@echo "make brain       run the brain on ws://127.0.0.1:8765 (the app starts one by itself)"
 	@echo "make dmg         dist/Freefall.dmg with the brain inside (scripts/build_dmg.sh)"
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
+	@echo "make bench-click   check first clicks on paired synthetic screens, offline (scripts/bench_click.py)"
 	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
 	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
 	@echo "make test        Python tests and Swift tests"
@@ -300,6 +301,11 @@ ci-leaks:
 # Merge conflict markers in any tracked text file, docs/ included (stdlib only).
 ci-conflicts:
 	$(GATE_PY) scripts/ci/gate.py conflicts
+
+# Scripted click controls only. Real adapters require the explicit CLI options.
+.PHONY: bench-click
+bench-click: venv
+	@$(PY) scripts/bench_click.py
 
 # End of speech to feedback, first action and first written answer, offline:
 # fake model, fixture audio, a simulated FixtureApp, fixed seed.
