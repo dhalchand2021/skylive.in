@@ -323,6 +323,20 @@ class LiveAgent:
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
         ]
+        for task in self.loops:
+            task.add_done_callback(self._pump_done)
+
+    def _pump_done(self, task: asyncio.Task) -> None:
+        """A pump that dies on an error must end Live, not leave it half-running
+        (the session would stay "on" while nothing is heard or seen any more)."""
+        if task.cancelled() or self.closed:
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+        if self.s.live is self:
+            asyncio.create_task(self.s.live_stop(disconnected=True))
 
     async def close(self) -> None:
         self.closed = True
