@@ -110,6 +110,51 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+# A PEM private key block: a Google service-account JSON, an SSH key or a .p8
+# echoed back in an error body. It is multi-line, so no token pattern reaches
+# it, and the base64 body is the key itself. The header names the kind (RSA,
+# EC, OPENSSH, ENCRYPTED, PGP ... BLOCK), so both delimiters are matched by
+# shape rather than by one fixed string.
+_PEM_HEAD = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+_PEM_FOOT = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+
+
+def _scrub_pem(text: str) -> str:
+    """Every PEM private key block replaced by MARK, in one linear pass.
+
+    A block runs from a BEGIN header to the first END footer after it. A header
+    with no footer after it (an error body cut off mid-key) is scrubbed to the
+    end of the text, because a half-key is still a key. Header and footer
+    positions are found once each and the pieces are joined, so an error body
+    full of headers and no footers cannot make the scan quadratic; the regex
+    this replaces took a second on 64 KB of headers.
+    """
+    if "PRIVATE KEY" not in text:
+        return text
+    heads = [m.start() for m in _PEM_HEAD.finditer(text)]
+    if not heads:
+        return text
+    ends = [m.end() for m in _PEM_FOOT.finditer(text)]
+    out: list[str] = []
+    pos = 0
+    e = 0
+    for h in heads:
+        if h < pos:
+            continue  # inside a block already scrubbed
+        while e < len(ends) and ends[e] <= h:
+            e += 1
+        out.append(text[pos:h])
+        out.append(MARK)
+        if e < len(ends):
+            pos = ends[e]
+            e += 1
+        else:
+            pos = len(text)  # no footer: everything after the header goes
+            break
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def remember_env(name: str) -> None:
     """Treat env var `name` as holding a secret from now on."""
     if name:
@@ -167,6 +212,7 @@ def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     for value in values:
         if value in text:
             text = text.replace(value, MARK)
+    text = _scrub_pem(text)
     if "://" in text:
         text = _TOKEN.sub(_scrub_url_credentials, text)
     for pattern, repl in _PATTERNS:

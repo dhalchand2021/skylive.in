@@ -201,6 +201,69 @@ def test_redact_stays_fast_on_long_text_without_spaces(unit):
     assert len(out) <= len(text)
 
 
+
+
+# A PEM private key block, assembled from parts so no literal in the tree looks
+# like a credential. A Google service-account JSON and an SSH key both carry
+# one, and a gateway that echoes the request body puts the whole block in an
+# error message that the brain then shows and writes to runs/*.jsonl.
+BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"
+
+
+def _pem(kind: str = "PRIVATE KEY", body: tuple[str, ...] = (BODY,), close: bool = True) -> str:
+    head, tail = "-----BEGIN ", "-----"
+    lines = [head + kind + tail, *body]
+    if close:
+        lines.append("-----END " + kind + tail)
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+    ],
+)
+def test_pem_private_key_block_is_scrubbed(kind):
+    # Every PEM kind a key can arrive in, whole block gone, the message kept.
+    block = _pem(kind)
+    out = redact(f"provider rejected the request: {block} (status 401)")
+    assert "BEGIN" not in out and BODY not in out
+    assert MARK in out and out.startswith("provider rejected the request:") and "(status 401)" in out
+
+
+def test_pem_block_without_its_footer_is_scrubbed_to_the_end():
+    # A truncated error body: a half-key is still a key, so fail closed.
+    block = _pem("PRIVATE KEY", close=False)
+    out = redact(f"bad key: {block}\nMOREBODY")
+    assert BODY not in out and "MOREBODY" not in out
+    assert out.startswith("bad key: " + MARK)
+
+
+def test_pem_block_inside_json_with_escaped_newlines_is_scrubbed():
+    # A service-account JSON echoed back as a string keeps its newlines escaped.
+    block = _pem().replace("\n", "\\n")
+    out = redact(json.dumps({"error": "invalid_grant", "key": block}))
+    assert BODY not in out
+    assert "invalid_grant" in out
+
+
+def test_private_key_words_without_a_block_are_left_alone():
+    # Ordinary prose and a public key must not be eaten: only a BEGIN/END block
+    # is a private key, and a public key is not a secret.
+    for text in (
+        "PRIVATE KEY is not a phrase we use",
+        "the private key file is missing",
+        "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END PUBLIC KEY-----",
+    ):
+        assert redact(text) == text
+
+
 def test_redact_scans_only_the_first_64_kb():
     from freefall.redact import MAX_SCAN
 
