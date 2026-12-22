@@ -41,7 +41,7 @@ def test_defaults_are_hosted():
     assert HOSTED_STT.startswith("openai:")
 
 
-@pytest.mark.parametrize("provider", ["ollama:qwen3-vl:8b", "lmstudio:m", "vllm:m", "openai-compatible:m"])
+@pytest.mark.parametrize("provider", ["ollama:qwen3-vl:8b", "lmstudio:m", "vllm:m", "rapid-mlx:m", "openai-compatible:m"])
 def test_a_local_planner_keeps_the_safety_check_and_voice_local(env, provider):
     if provider.startswith("openai-compatible"):
         env.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "http://127.0.0.1:9000/v1")
@@ -62,6 +62,12 @@ def test_ollama_on_another_host_is_not_local(env):
     env.setenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", "1")
     env.setenv("FREEFALL_OLLAMA_BASE_URL", "http://gpu-box.lan:11434/v1")
     cfg = load_config(overrides={"provider": "ollama:m"})
+    assert (cfg.decider, cfg.stt, cfg.kept_local) == (HOSTED_DECIDER, HOSTED_STT, [])
+
+
+def test_rapid_mlx_on_another_host_is_not_local(env):
+    env.setenv("FREEFALL_RAPID_MLX_BASE_URL", "https://gpu-box.example.com/v1")
+    cfg = load_config(overrides={"provider": "rapid-mlx:m"})
     assert (cfg.decider, cfg.stt, cfg.kept_local) == (HOSTED_DECIDER, HOSTED_STT, [])
 
 
