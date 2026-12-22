@@ -38,6 +38,9 @@ def read_wav(path: str | Path) -> tuple[bytes, int]:
 def write_wav(path: str | Path, pcm: bytes, rate: int) -> None:
     if rate <= 0:
         raise ValueError("WAV sample rate must be positive")
+    # Mono PCM16 uses two bytes per sample. The WAV byte rate is an unsigned 32-bit field.
+    if rate * 2 > 0xFFFFFFFF:
+        raise ValueError("PCM16 byte rate exceeds the WAV header limit")
     if len(pcm) % 2:
         raise ValueError("PCM16 audio must contain whole samples")
     with wave.open(str(path), "wb") as w:
