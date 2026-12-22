@@ -928,6 +928,21 @@ class Session:
             origin="user" if t.id in self.user_tasks else "model",
         )
 
+    def task_inbox(self, limit: int) -> dict:
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("limit must be between 1 and 50")
+        counts = dict(active=0, queued=0, completed=0, stopped=0, needs_input=0)
+        ids: list[int] = []
+        for task_id, status in self.tasks.states_newest_first():
+            if task_id in self.stopped:
+                status = "stopped"
+            elif status == "done":
+                status = "needs_input" if task_id in self.asked else "completed"
+            counts[status] += 1
+            if status == "needs_input" and len(ids) < limit:
+                ids.append(task_id)
+        return dict(**counts, question_ids=ids, has_more=counts["needs_input"] > len(ids))
+
     def describe_mcp(self, t):
         """`describe` plus `outcome`, for MCP clients only (the app's
         task.updated schema stays as it is): how a finished task ended.
@@ -1749,6 +1764,8 @@ class Session:
                     mode=self.mode,
                     tasks=await self.call("tasks"),
                 )
+            case "inbox":
+                return self.task_inbox(args.get("limit", 10))
             case "tasks":
                 return [self.describe_mcp(t) for t in self.tasks.list()]
             case "task_status":

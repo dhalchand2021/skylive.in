@@ -78,6 +78,11 @@ class Bridge:
         return reader, writer, token
 
     async def call(self, op, **args):
+        # Keep inbox IDs readable if the app connects during local work.
+        # Unknown IDs may belong to the app, so leave those on the normal path.
+        if op in ("inbox", "task_status") and self.local and self.local.tasks.active() is not None:
+            if op == "inbox" or self.local.tasks.get(args["id"]) is not None:
+                return await self.local.call(op, **args)
         path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
         conn = None
         if sys.platform == "win32":
@@ -169,6 +174,15 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         "needs_input" (done on a question for the user: bring it back to them), "completed",
         "stopped", or null while active or queued."""
         return await bridge.call("tasks")
+
+    @m.tool()
+    async def freefall_inbox(limit: int = 10) -> dict:
+        """Count task states and return newest task IDs that ended on a question, without
+        titles, notes or images. The limit (1–50) caps IDs only. Questions are outcomes,
+        not read receipts. Use freefall_task_status for the details of one task."""
+        if not 1 <= limit <= 50:
+            raise ValueError("limit must be between 1 and 50")
+        return await bridge.call("inbox", limit=limit)
 
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:

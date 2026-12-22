@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -121,6 +121,10 @@ class TaskStore:
         else:
             rows = self.db.execute("SELECT id, title, status FROM tasks ORDER BY id")
         return [self._row(r) for r in rows]
+
+    def states_newest_first(self) -> Iterator[tuple[int, str]]:
+        """Read only task IDs and states, without fetching titles or notes."""
+        yield from self.db.execute("SELECT id, status FROM tasks ORDER BY id DESC")
 
     def recent(self, limit: int) -> list[Task]:
         """The last tasks, in the same order as list()."""
