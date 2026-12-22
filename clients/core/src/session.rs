@@ -299,7 +299,14 @@ impl<T: Transport> Client<T> {
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
         let display = self.cfg.scope.display();
-        let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
+        // A display can go away between captures (lid closed, monitor
+        // unplugged, a resolution change). The macOS client keeps the session
+        // and reports it; this one ended the whole run with "unknown display"
+        // instead, so a transient layout change killed the task.
+        let Some(bounds) = self.b.capture.display_bounds(display) else {
+            self.log.push(format!("no frame: UnknownDisplay {display}"));
+            return Ok(false);
+        };
         let windows = self.b.capture.windows();
         let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
