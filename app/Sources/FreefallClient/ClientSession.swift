@@ -24,6 +24,12 @@ public struct SessionConfig {
     /// picks this shorter one. 10 matches the old hard cap.
     public var confirmCountdown: Double = 10
     public var capture = CaptureOptions()
+    public var allDisplays = false
+    public var adaptiveZoom = false
+    var usesOverview: Bool {
+        allDisplays && captureEnabled && captureMode == .screen && targetApp == nil &&
+            capture.targetApp == nil && ownerToken != nil && (mode == .drive || mode == .dryRun || mode == .guide)
+    }
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
@@ -117,6 +123,10 @@ public struct SessionEvents {
 /// acknowledges every line, NACKs on user input, releases held input on stop.
 public final class ClientSession {
     public let config: SessionConfig
+    let overview: OverviewLayout?
+    private var closeBinding: ZoomWindow.CloseBinding?
+    // Verification can inspect the original AX object but cannot press it again.
+    private var pressedWindow: ZoomWindow.CloseBinding?
     /// Pill timeout, copied from `config` so Settings can change it on the
     /// session that is already open.
     public var confirmCountdown: Double
@@ -208,6 +218,7 @@ public final class ClientSession {
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
+        overview = config.usesOverview ? OverviewLayout(Displays.all()) : nil
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
@@ -262,6 +273,9 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = Freefall.capabilities
+        if overview != nil && config.adaptiveZoom {
+            c += ["overview.detail", "overview.window", "overview.native_close"]
+        }
         if overlay != nil {
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -309,7 +323,7 @@ public final class ClientSession {
         overlay?.model.onStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
-            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok, resolution: self?.overlay?.model.confirmationResolution))
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
@@ -338,7 +352,8 @@ public final class ClientSession {
     }
 
     func opened() {
-        let displays = Displays.all().map(Displays.info)
+        var displays = (overview?.tiles.map(\.display) ?? Displays.all()).map(Displays.info)
+        if let overview { displays.insert(Displays.info(overview.area), at: 0) }
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
                                    capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
         var data = (try? JSONValue.from(create)) ?? [:]
@@ -409,6 +424,10 @@ public final class ClientSession {
     }
 
     func startCapture() {
+        if config.usesOverview && overview == nil {
+            events.error(ErrorEvent(code: "capture_start", message: "Unsupported display layout. Check mirroring or turn off All displays."))
+            return
+        }
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
@@ -417,6 +436,9 @@ public final class ClientSession {
         c.onError = { [weak self] e in
             DispatchQueue.main.async {
                 self?.events.log(e)
+                if self?.overview != nil && self?.capturer?.stopped == true {
+                    self?.events.error(ErrorEvent(code: "capture_start", message: e))
+                }
                 if e.contains("target app exited") { self?.capturing = false }
                 if e == ScreenCapturer.needsAccessibility {
                     self?.overlay?.model.showError("Allow Accessibility to share the screen")
@@ -489,6 +511,7 @@ public final class ClientSession {
         var o = config.capture
         if o.targetApp == nil { o.targetApp = config.targetApp }
         o.mode = config.captureMode
+        o.overview = overview
         // Screen mode: the display the user is working on (the pointer's).
         if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
         return o
@@ -635,6 +658,7 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
+        guard !config.usesOverview else { return }
         stopped = false
         tap?.resetKillSwitch()
         send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
@@ -646,6 +670,25 @@ public final class ClientSession {
     }
 
     func answerAX(_ q: AXQuery) {
+        if q.zoom_request != nil || q.zoom_check != nil {
+            guard let overview, config.adaptiveZoom, config.usesOverview, !stopped,
+                  framesHeld == nil, capturer?.stopped == false else { return }
+            closeBinding = nil
+            if q.zoom_request != nil { pressedWindow = nil }
+            let previous = pressedWindow
+            let ticket = generation
+            axWork.async { [weak self] in
+                var captured: ZoomWindow.CloseBinding?
+                let reply = ZoomWindow.query(q, layout: overview, binding: &captured, pressed: previous)
+                let binding = captured
+                DispatchQueue.main.async {
+                    guard let self, self.generation == ticket, !self.stopped, self.framesHeld == nil, self.mayTalk else { return }
+                    self.closeBinding = binding
+                    self.send(EventType.axResult, reply)
+                }
+            }
+            return
+        }
         // A session with a target app answers about that target only (in
         // Private mode, the process the capture is bound to); the query's own
         // `app` is ignored.
@@ -1023,7 +1066,7 @@ public final class ClientSession {
         } else {
             let ok = config.autoConfirm ?? false
             events.log("confirmation \(ok ? "approved" : "denied") by --confirm policy")
-            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok))
+            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: ok, resolution: "no_overlay"))
         }
     }
 
@@ -1222,7 +1265,42 @@ public final class ClientSession {
             return
         }
         let ticket = generation
+        // Only a one-shot, locally bound native close can use live AX
+        // validation instead of the screenshot history. No HID fallback.
+        if let id = cmd.close_window {
+            let binding = closeBinding
+            closeBinding = nil
+            guard config.mode == .drive, backend.mode == .drive, config.driveConsent,
+                  config.usesOverview, config.adaptiveZoom, let overview, let binding,
+                  framesHeld == nil, capturer?.stopped == false, overview.matches(Displays.all()),
+                  let action = CommandParser.parse(cmd.line, width: overview.width, height: overview.height)?.command,
+                  binding.accepts(id, action) else {
+                finish(cmd, ExecOutcome(ok: false, error: "invalid_close_target", via: "none"))
+                return
+            }
+            work.async { [weak self] in
+                guard let self, self.generation == ticket else { return }
+                backend.injected.begin()
+                defer { backend.injected.end() }
+                let out = binding.press {
+                    backend.held.isEmpty && overview.matches(Displays.all()) && self.generation == ticket
+                }
+                DispatchQueue.main.async {
+                    guard self.generation == ticket else { return }
+                    if out.ok { self.pressedWindow = binding }
+                    self.finish(cmd, out)
+                }
+            }
+            return
+        }
         let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
+        if config.usesOverview {
+            guard let overview, capturer?.stopped == false, overview.matches(Displays.all()),
+                  mapping?.tiles == overview.tiles, cmd.frame_seq.map({ frames[$0] != nil }) ?? true else {
+                finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
+                return
+            }
+        }
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         guard let p = parsed, let command = p.command else {
             var reason = "unparsed"
@@ -1238,6 +1316,21 @@ public final class ClientSession {
             // No screen point to act on, so no stale check: the picture is the
             // frame region the model chose, cut by the brain.
             finish(cmd, backend.copyPicture(cmd.image.flatMap { Data(base64Encoded: $0.png) }))
+            return
+        }
+        if cmd.detail == true, config.adaptiveZoom, let overview, let c = capturer,
+           let region = DetailRegion(command, layout: overview) {
+            Task { [weak self] in
+                let data = try? await c.detail(region, layout: overview)
+                await MainActor.run {
+                    guard let self, self.generation == ticket, self.capturer === c else { return }
+                    var out = ExecOutcome(ok: true, via: "noop")
+                    if let data, !c.stopped, self.framesHeld == nil, overview.matches(Displays.all()) {
+                        out.observed["detail_jpeg"] = data.base64EncodedString()
+                    }
+                    self.finish(cmd, out)
+                }
+            }
             return
         }
         // inspect posts no input, and the brain cuts its zoom from the turn's
@@ -1376,6 +1469,8 @@ public final class ClientSession {
         inFlight = nil
         busy = false
         generation = UUID()
+        closeBinding = nil
+        pressedWindow = nil
         let released = work.sync {
             simulation.releaseAll()
             return executor.releaseAll()

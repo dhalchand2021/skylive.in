@@ -243,6 +243,8 @@ public struct LiveActivity: Codable, Equatable, Sendable {
 }
 
 public struct AXQuery: Codable, Equatable, Sendable {
+    public var zoom_request: String? = nil
+    public var zoom_check: UInt32? = nil
     public var query_id: String
     public var app: String?
 }
@@ -294,6 +296,9 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
 }
 
 public struct AXResult: Codable, Equatable, Sendable {
+    public var zoom_status: String?
+    public var zoom_id: UInt32?
+    public var zoom_close: [Int]?
     public var query_id: String
     public var app: String?
     public var elements: [AXElementInfo]
@@ -402,7 +407,9 @@ public struct DrawEvent: Codable, Equatable, Sendable {
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
+    public var resolution: String?
+    public init(confirmID: String, approved: Bool, resolution: String? = nil) {
+        self.resolution = resolution
         self.confirm_id = confirmID
         self.approved = approved
     }
@@ -542,6 +549,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var target: Target?
     public var mode: String?
     public var image: Picture?
+    public var detail: Bool?
+    public var close_window: UInt32?
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
     public var element: ElementRef?

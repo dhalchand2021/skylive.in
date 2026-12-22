@@ -253,9 +253,25 @@ struct SettingsView: View {
                         ForEach(Self.appChoices(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                 }
+                if state.captureMode == .screen {
+                    Toggle("All displays", isOn: $state.allDisplays)
+                        .disabled(!state.canUseAllDisplays && !state.allDisplays)
+                    if state.allDisplays && state.canUseAllDisplays {
+                        Toggle("Remember All displays", isOn: $state.rememberAllDisplays)
+                        Text("Share every display with the local model on future launches. Turning off All displays clears this choice.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                        Toggle("Adaptive zoom", isOn: $state.adaptiveZoom)
+                        Text("Freefall looks for a named app and requests a fresh close-up before planning. Guide only points. Drive checks the close button before clicking.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                    Text("Shares every visible window across all monitors with the local model. Use Drive, Guide or Dry-run with Local and automatic brain startup. Off after quitting unless you choose to remember it.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                }
                 Text(state.sendingText + ".").font(T.callout).foregroundStyle(P.ink2)
                 Text(state.captureMode == .screen
-                     ? "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using."
+                     ? (state.canUseAllDisplays && state.allDisplays
+                        ? "All displays are shared together, plus your voice and the text of the app you are using."
+                        : "Every window on the display you are using streams to the model while Freefall runs, plus your voice and the text of the app you are using.")
                      : "Only that app's windows are sent; everything else is blacked out, and Freefall reads and acts in that app only.")
                     .font(T.callout).foregroundStyle(P.ink2)
                 if state.companion.memoryEnabled {

@@ -3,6 +3,7 @@
 import base64
 import math
 import os
+import sys
 import uuid
 from contextlib import suppress
 from io import BytesIO
@@ -18,8 +19,63 @@ from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Co
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside
 from ..tasks.routines import Recording
+from ..types import Frame
+from . import window_zoom
+
+
+# Only fixed categories reach brain.log. Client errors and gate explanations
+# can include arbitrary screen text, app names or command arguments.
+CLICK_ERRORS = frozenset(
+    """
+    stale_target invalid_close_target close_target_changed no_frame_mapping
+    window_list_unavailable window_not_visible close_button_unverified close_press_failed
+    mode_unavailable bad_command no_target_app off_target_app target_changed
+    user_input stopped permission_denied accessibility_denied post_failed
+""".split()
+)
+
+
+def click_error(error):
+    if error == "no acknowledgement":
+        return "no_ack"
+    code = error.partition(":")[0] if isinstance(error, str) else ""
+    return code if code in CLICK_ERRORS else "other_error"
+
+
+def drive_trace(s, stage, outcome):
+    if os.getenv("FREEFALL_DISPLAY_DEBUG") == "1" and s.mode == "drive":
+        with suppress(OSError, ValueError):
+            print(
+                f"drive task={getattr(s, 'current', None) or '-'} cmd={getattr(s, 'cmd_id', '-')} {stage}={outcome}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+
+def detail_frame(observed, cmd, frame):
+    """Only a bounded JPEG, labelled with the originating overview rectangle."""
+    data = observed.get("detail_jpeg") if isinstance(observed, dict) else None
+    if not isinstance(data, str) or not 0 < len(data) <= 4_000_000:
+        return None
+    a = cmd.args
+    x, y, w, h = (a[k] for k in ("x", "y", "w", "h"))
+    if min(x, y) < 0 or min(w, h) < 1 or x + w > frame.width or y + h > frame.height:
+        return None
+    try:
+        jpeg = base64.b64decode(data, validate=True)
+        with Image.open(BytesIO(jpeg), formats=["JPEG"]) as image:
+            iw, ih = image.size
+            if not (8 <= iw <= 1920 and 8 <= ih <= 1920) or (iw <= w and ih <= h):
+                return None
+            if not math.isclose(iw / ih, w / h, rel_tol=0.08):
+                return None
+            image.load()
+    except (ValueError, OSError, Image.DecompressionBombError, SyntaxError):
+        return None
+    label = f"fresh close-up of overview pixels {(x, y, x + w, y + h)} at {iw}x{ih}"
+    return Frame(jpeg, iw, ih, frame.t, label=label)
 
 
 def target(cmd, frame):
@@ -82,7 +138,7 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
-def stale(cmd, frame, latest, now):
+def stale(cmd, frame, latest, now, *, native_close=False):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
@@ -96,6 +152,10 @@ def stale(cmd, frame, latest, now):
         latest.meta.get("display"),
     ):
         return True
+    # A bound AX press uses the current control, never the old pixels.
+    # Keep the geometry guard and the separate frame-hold checks.
+    if native_close and cmd.verb == "click" and cmd.args.get("_window_close"):
+        return frame.meta.get("overview") != latest.meta.get("overview")
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
@@ -166,6 +226,11 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    def closes(self, cmd):
+        if cmd.args.get("_window_close"):
+            return "close the identified window"
+        return super().closes(cmd)
+
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
@@ -178,6 +243,10 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if cmd.args.get("_window_close"):
+            what = "Close the identified window on monitor " + str(cmd.args["_monitor"]) + "?"
+        if cmd.verb == "click":
+            drive_trace(s, "confirmation", "requested")
         approved = await s.request(
             key,
             "confirm.request",
@@ -187,10 +256,18 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
+        if cmd.verb == "click":
+            drive_trace(
+                s,
+                "confirmation",
+                "approved" if approved is True else "no_reply" if approved is None else "not_approved",
+            )
         await s.label("Working")
         return approved is True
 
     async def finalize(self, cmd, v):
+        if cmd.args.get("_window_close") and v.action == "allow":
+            v = Verdict("confirm", "close the identified window")
         v = self.ordered_verdict(cmd, v)
         s = self.s
         await s.emit(
@@ -200,6 +277,8 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
+        if cmd.verb == "click":
+            drive_trace(s, "safety", v.action if v.action in ("allow", "confirm", "deny") else "unknown")
         return await super().finalize(cmd, v)
 
 
@@ -289,7 +368,15 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        native_close = bool(
+            cmd.verb == "click"
+            and cmd.args.get("_window_close")
+            and s.mode == "drive"
+            and s.owner
+            and s.consent
+            and "overview.native_close" in s.capabilities
+        )
+        if stale(cmd, frame, s.ring.newest(), s.clock.now(), native_close=native_close):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -300,6 +387,10 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if cmd.verb == "inspect" and frame.meta.get("adaptive_zoom") and s.frame_guard is None:
+            item["detail"] = True
+        if cmd.verb == "click" and cmd.args.get("_window_close"):
+            item["close_window"] = cmd.args["_window_close"]
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb == "copy":
@@ -328,9 +419,23 @@ class WireSink(Executor):
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
         s.sent_cmd_id = s.cmd_id
+        if cmd.verb == "click":
+            drive_trace(s, "client", "revalidating_native_close" if native_close else "sending_click")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        if cmd.verb == "click":
+            drive_trace(
+                s,
+                "client",
+                "acknowledged"
+                if reply and reply.get("ok") is True
+                else click_error((reply or {}).get("error") or "no acknowledgement"),
+            )
         if not reply or reply.get("ok") is not True:
             return ExecResult(cmd, error=(reply or {}).get("error") or "no acknowledgement")
+        if native_close:
+            obs = reply.get("observed")
+            pressed = isinstance(obs, dict) and obs.get("via") == "ax-press"
+            drive_trace(s, "native_close", "pressed" if pressed else "unconfirmed_method")
         if cmd.verb in MUTATING:
             acked = s.clock.now()
             s.acted.append((acked, cmd.verb, cmd.raw))
@@ -357,6 +462,8 @@ class WireSink(Executor):
         observed = reply.get("observed")
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
+        if item.get("detail") and s.frame_guard is None and s.frame_hold(frame) is None and not self.stopping():
+            result.detail = detail_frame(observed, cmd, frame)
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
@@ -422,6 +529,94 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+
+    window_plan = None
+    window_checked = False
+    zoom_report = ""
+    window_actions_blocked = False
+
+    def block_close(self, reason, message):
+        self.window_actions_blocked = True
+        drive_trace(self.executor.s, "close_blocked", reason)
+        self.killswitch.trigger(message + " No action taken.")
+
+    async def prepare_window(self, turn, frame):
+        s = self.executor.s
+        task = self.transcript[-1] if self.transcript else self.task
+        if self.window_checked or self._stopping():
+            return
+        # Decide before planning. A missing overview must never turn a
+        # named close into an unrestricted coordinate click on another app.
+        protected = (
+            s.mode == "drive" and resolve_platform(s.platform) == "macos" and window_zoom.needs_window_binding(task)
+        )
+        if not window_zoom.enabled(s, frame, task):
+            if protected:
+                self.block_close(
+                    "overview_unavailable", "Enable All displays and Adaptive zoom to close a named window."
+                )
+            return
+        self.window_checked = True
+        self.zoom_report = "no unique window or numbered monitor"
+        reply = await window_zoom.query(s, zoom_request=task[:2000])
+        if self._stopping():
+            return
+        target = window_zoom.WindowPlan.read(reply, frame, task)
+        if protected and (not target or not target.closing):
+            self.block_close(
+                "unmatched", "Could not match one window to the requested app. Check the app name and visibility."
+            )
+            return
+        if protected and target.close is None:
+            self.block_close("control_unavailable", "The requested window's close button is unavailable or covered.")
+            return
+        if not target:
+            if reply.get("zoom_status") == "ambiguous" or window_zoom.close_requested(task):
+                self.window_actions_blocked = True
+                self.feedback.append("No unique window was found. Ask which window to use. Do not act.")
+                return
+            region = window_zoom.monitor_region(task, frame)
+            if region is None:
+                return
+            monitor, line = region
+        else:
+            self.window_plan = target
+            monitor, line = target.monitor, target.inspect
+        now = self.clock.now()
+        cmd = parse_line(line, width=frame.width, height=frame.height)
+        timing = ActionTiming(turn, 0, line, frame.t, now, now, now, now)
+        await self._dispatch(cmd, timing, frame)
+        if self._stopping():
+            return
+        fresh = any(im.label.startswith("fresh close-up") for im in self.extra_images)
+        self.zoom_report = f"monitor {monitor}, " + ("fresh close-up" if fresh else "overview crop only")
+        if not fresh:
+            if protected:
+                self.block_close("no_detail", "Could not refresh the requested window.")
+                return
+            self.window_actions_blocked = True
+            self.feedback.append("Fresh window detail unavailable. Explain the limitation without acting.")
+            return
+        self.hints.append(
+            f"The requested area is on monitor {monitor}. Its close-up is already supplied. "
+            "Use the full overview coordinates for actions and marks."
+        )
+        if target and target.closing:
+            drive_trace(s, "native_close", "unavailable" if target.close is None else "located")
+            if target.close is None:
+                self.window_actions_blocked = True
+                self.hints.append("Close button unavailable or obscured. Ask the user to uncover it. Do not guess.")
+            else:
+                x, y = target.close
+                self.hints.append(
+                    f"Native close button in overview pixels: {x} {y}. "
+                    + (
+                        f"Guide only: point at {x} {y}, never act."
+                        if self.cfg.guide
+                        else f"If the view agrees and closing is requested, use exactly click {x} {y} then done. "
+                        "No shortcuts or other actions. Ask if unsure."
+                    )
+                )
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -503,6 +698,18 @@ class SessionBrain(Brain):
         return el
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        target_window = self.window_plan
+        if not self._releasing and not self.cfg.guide and (cmd.verb in MUTATING or cmd.verb in ("point", "move")):
+            closing = target_window and target_window.closing and self.executor.s.mode == "drive"
+            if self.window_actions_blocked or (closing and not target_window.accepts(cmd)):
+                if assessment is not None:
+                    assessment.cancel()
+                drive_trace(self.executor.s, "target", "blocked" if self.window_actions_blocked else "command_mismatch")
+                self.killswitch.trigger("Window or close control could not be confirmed. No further input sent.")
+                return
+            if closing:
+                cmd.args["_window_close"] = target_window.window
+                cmd.args["_monitor"] = target_window.monitor
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
             # one comes back through this method (cmd id, gate, client ack).
@@ -524,6 +731,8 @@ class SessionBrain(Brain):
             sync_held(self.executor.held, s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
+        if cmd.verb == "click":
+            drive_trace(s, "target", "validated_close" if cmd.args.get("_window_close") else "ordinary_click")
         # Where the line will act, so the overlay can fly there while the gate
         # decides (feedback only: nothing is posted before the gate allows it,
         # and a denied or stopped line never reaches the client).
@@ -542,6 +751,16 @@ class SessionBrain(Brain):
                 # takes the overlay back instead of leaving it on that target.
                 with suppress(Exception):
                     await s.emit("computer.safety.finished", cmd_id=cmd_id, withdrawn=True)
+        if cmd.verb == "click":
+            if timing.extra.get("error"):
+                outcome = click_error(timing.extra["error"])
+            elif timing.extra.get("verdict") == "deny":
+                outcome = "denied"
+            elif timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
+                outcome = "skipped"
+            else:
+                outcome = "completed" if s.sent_cmd_id == cmd_id else "not_sent"
+            drive_trace(s, "click", outcome)
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
         if timing.extra.get("repeat_skipped") or timing.extra.get("skipped"):
@@ -575,6 +794,22 @@ class SessionBrain(Brain):
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
             self._recoveries = 0
+            if cmd.args.get("_window_close"):
+                target_window.clicked = True
+                verified = await target_window.check_closed(s, self._stopping)
+                drive_trace(s, "closure_check", target_window.verification)
+                if not verified:
+                    self.killswitch.trigger(
+                        {
+                            "present": "The original window is still open.",
+                            "minimized": "The original window is minimized.",
+                        }.get(
+                            target_window.verification,
+                            "The close button was pressed, but closure could not be verified.",
+                        )
+                    )
+                else:
+                    self._done_summary = "Verified the target window closed."
             if self.recording is not None and timing.extra.get("verdict") in ("allow", "confirm"):
                 hit = None
                 if cmd.verb in COORD_VERBS:
@@ -644,13 +879,29 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
+    async def _verify_done(self, summary):
+        if self.window_plan and self.window_plan.verified:
+            return 1.0
+        return await super()._verify_done(summary)
+
     async def _turn(self, turn):
+        await self.prepare_window(turn, self.ring.newest())
+        if self._stopping():
+            return 0, True
         result = await super()._turn(turn)
         await self.report_updates()
         return result
 
     async def run(self, task):
         result = await super().run(task)
+        if self.executor.s.mode == "drive" and result.status == "done":
+            if self.window_actions_blocked or (
+                self.window_plan and self.window_plan.closing and not self.window_plan.verified
+            ):
+                result.status = "unverified"
+                result.error = "Could not verify the requested window action."
+            elif self.window_plan and self.window_plan.verified:
+                result.summary = "Verified the target window closed."
         await self.report_updates()
         return result
 

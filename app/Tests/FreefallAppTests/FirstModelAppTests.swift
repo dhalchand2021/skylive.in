@@ -197,3 +197,23 @@ private func freshState(suite: String = "ai.freefall.app.first-model-tests") -> 
     #expect(next.model == s.model)
     #expect(!next.providerPickedForMe)
 }
+
+@MainActor @Test func rememberingDisplaysRequiresConsentAndResetsWhenDisabled() {
+    let (s, d) = freshState(suite: "ai.freefall.app.remember-displays-tests")
+    s.provider = "Local"
+    s.mode = .drive
+    s.captureMode = .screen
+    s.allDisplays = true
+    #expect(!AppState(store: d).allDisplays)
+    s.rememberAllDisplays = true
+    let next = AppState(store: d)
+    #expect(next.allDisplays && next.rememberAllDisplays)
+    next.rememberAllDisplays = false
+    #expect(next.allDisplays && !AppState(store: d).allDisplays)
+    next.rememberAllDisplays = true
+    next.allDisplays = false
+    #expect(!next.rememberAllDisplays && !AppState(store: d).allDisplays)
+    s.rememberAllDisplays = true
+    s.captureMode = .app
+    #expect(!AppState(store: d).allDisplays)
+}

@@ -29,6 +29,19 @@ import FreefallCore
         return (m, b)
     }
 
+    @Test func distinguishesTimeoutFromDeclineAndStateChange() {
+        let (m, b) = model()
+        m.advance(pointer: .zero, now: 111)
+        #expect(m.confirmationResolution == "countdown_expired")
+        m.requestConfirm(id: "c2", summary: "Test", countdown: 10)
+        m.answerConfirm(false)
+        #expect(m.confirmationResolution == "declined")
+        m.requestConfirm(id: "c3", summary: "Test", countdown: 10)
+        m.set(state: .idle)
+        #expect(m.confirmationResolution == "state_changed")
+        #expect(b.answers.map { $0.1 } == [false, false, false])
+    }
+
     @Test func nowIgnoresTheFirstHalfSecond() {
         let (m, b) = model()
         b.t = 100.4

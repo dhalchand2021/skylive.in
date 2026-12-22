@@ -33,6 +33,16 @@ public struct DisplayGeometry: Equatable, Sendable, Codable {
 /// Screenshot pixels <-> Quartz global points. Pure math; mirrors `act/mapping.py`.
 /// Retina is handled by mapping to points, never backing pixels.
 public struct Mapping: Equatable, Sendable {
+    public struct Tile: Equatable, Sendable {
+        public let display: DisplayGeometry
+        public let rect: CGRect
+        public init(display: DisplayGeometry, rect: CGRect) {
+            self.display = display
+            self.rect = rect
+        }
+    }
+
+    public var tiles: [Tile] = []
     public var shotW: Int
     public var shotH: Int
     public var display: DisplayGeometry
@@ -52,6 +62,11 @@ public struct Mapping: Equatable, Sendable {
     }
 
     public func toGlobal(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
+        if let tile = tiles.first(where: { $0.rect.contains(CGPoint(x: x, y: y)) }) {
+            let r = tile.rect
+            return Mapping(shotW: Int(r.width), shotH: Int(r.height), display: tile.display)
+                .toGlobal(x - r.minX, y - r.minY)
+        }
         let cx = min(max(x, 0), Double(shotW - 1))
         let cy = min(max(y, 0), Double(shotH - 1))
         let gx = display.x + (cx + 0.5) * display.widthPt / Double(shotW)
@@ -61,6 +76,13 @@ public struct Mapping: Equatable, Sendable {
 
     /// Global point -> screenshot pixel, or nil if not on this display.
     public func toShot(_ gx: Double, _ gy: Double) -> (x: Int, y: Int)? {
+        if !tiles.isEmpty {
+            guard let tile = tiles.first(where: { $0.display.contains(gx, gy) }) else { return nil }
+            let r = tile.rect
+            guard let p = Mapping(shotW: Int(r.width), shotH: Int(r.height), display: tile.display)
+                .toShot(gx, gy) else { return nil }
+            return (Int(r.minX) + p.x, Int(r.minY) + p.y)
+        }
         let lx = gx - display.x, ly = gy - display.y
         guard lx >= 0, lx < display.widthPt, ly >= 0, ly < display.heightPt else { return nil }
         return (Int(lx * Double(shotW) / display.widthPt), Int(ly * Double(shotH) / display.heightPt))

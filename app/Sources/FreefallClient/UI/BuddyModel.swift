@@ -107,6 +107,8 @@ public final class BuddyModel: ObservableObject {
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
     public var onStop: (() -> Void)?
+    // Metadata for the synchronous reply. Only the original Bool grants approval.
+    private(set) var confirmationResolution: String?
     public var onConfirm: ((String, Bool) -> Void)?
 
     var flight: Flight?
@@ -148,6 +150,7 @@ public final class BuddyModel: ObservableObject {
             // on the reply. Leaving the waiting state answers no.
             confirm = nil
             cancelPreview()  // the previewed line will not run
+            confirmationResolution = "state_changed"
             onConfirm?(c.id, false)
         }
     }
@@ -190,6 +193,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func requestConfirm(id: String, summary: String, countdown: Double) {
+        confirmationResolution = nil
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
         set(state: .waiting, text: "Waiting for you")
         Announcer.shared.announce("Freefall wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
@@ -208,6 +212,7 @@ public final class BuddyModel: ObservableObject {
         }
         confirm = nil
         if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run
+        confirmationResolution = approved ? "approved" : (confirmationResolution ?? "declined")
         onConfirm?(c.id, approved)
         set(state: approved ? .working : .idle)
     }
@@ -386,7 +391,10 @@ public final class BuddyModel: ObservableObject {
         }
         if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
         if let b = bubble, b.expired(at: t) { bubble = nil }
-        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
+        if let c = confirm, c.remaining(at: t) <= 0 {
+            confirmationResolution = "countdown_expired"
+            answerConfirm(false)
+        }
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
         if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
         if let r = ripple, t - r.time > 0.6 { ripple = nil }

@@ -85,6 +85,8 @@ public enum EventPlanner {
         let f = held.flags
         func g(_ x: Int, _ y: Int) throws -> (Double, Double) {
             guard let m = mapping else { throw PlanError.noMapping }
+            guard m.tiles.isEmpty || m.tiles.contains(where: { $0.rect.contains(CGPoint(x: x, y: y)) })
+            else { throw PlanError.noMapping }
             let p = m.toGlobal(Double(x), Double(y))
             return (p.x, p.y)
         }

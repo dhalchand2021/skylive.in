@@ -25,7 +25,8 @@ public struct CapturedFrame: Sendable {
     /// nil when unknown, e.g. the gray placeholder frame.
     public var captured: Double?
 
-    public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
+    var overview: OverviewLayout?
+    public var mapping: Mapping { overview?.mapping ?? Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
         FrameMeta(seq: seq, width: width, height: height, display: display.id, scale: display.scale, changedRect: changedRect,
                   region: cropped ? [display.x, display.y, display.widthPt, display.heightPt] : nil, windows: windows,
@@ -34,6 +35,7 @@ public struct CapturedFrame: Sendable {
 }
 
 public struct CaptureOptions: Sendable {
+    var overview: OverviewLayout?
     public var maxFPS: Double = 4
     public var maxEdge: Int = 1280
     public var jpegQuality: Double = 0.7
@@ -111,6 +113,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     public func start() async throws {
         wireMaskLog()
+        if let layout = options.overview, options.mode == .screen, options.targetApp == nil {
+            try await startOverview(layout)
+            return
+        }
         var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         // A just-launched app can take a moment to appear in the shareable
         // content. Wait for it; never fall back to the whole display, or the
@@ -450,6 +456,52 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    // Only one batch in flight. A changed desktop invalidates this session's mapping.
+    private var previousOverview: Data?
+
+    func startOverview(_ layout: OverviewLayout) async throws {
+        guard !stopped else { return }
+        let began = clock.now()
+        let image = try await DisplayOverview.capture(layout, includeOwn: options.includeOwnWindows)
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.sendOverview(image, layout: layout, captured: began)
+            self.queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, !self.stopped else { return }
+                Task {
+                    do { try await self.startOverview(layout) }
+                    catch {
+                        guard !self.stopped else { return }
+                        self.stop()
+                        self.onError?("Display capture changed or failed. Reconnect before using Drive.")
+                    }
+                }
+            }
+        }
+    }
+
+    func sendOverview(_ image: CGImage, layout: OverviewLayout, captured: Double) {
+        framesSeen += 1
+        guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+        let clean = Self.redacted(CIImage(cgImage: image), fields: fields, width: layout.width,
+                                  height: layout.height, area: layout.area)
+        guard let jpeg = Self.jpeg(clean, quality: options.jpegQuality, context: ci), !stopped else { return }
+        // Activity on a different monitor must not invalidate every old target.
+        // Never assume a changed image is safe if the sample grid missed it.
+        var changed: [Int]?
+        if let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
+           image.bitsPerPixel == 32 {
+            let grid = FrameGate.grid(bytes: bytes, width: image.width, height: image.height,
+                                      bytesPerRow: image.bytesPerRow)
+            changed = gate.feed(grid, width: image.width, height: image.height)
+        }
+        let unchanged = previousOverview == jpeg
+        guard !unchanged || clock.now() - lastSent >= options.heartbeat else { return }
+        previousOverview = jpeg
+        send(jpeg, width: layout.width, height: layout.height, changed: unchanged ? [] : changed,
+             area: layout.area, windows: nil, captured: captured)
+    }
+
     public func stop() {
         if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
         stopLock.lock()
@@ -704,7 +756,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows, captured: captured))
+                              cropped: area != fullDisplay, windows: windows, captured: captured, overview: options.overview))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

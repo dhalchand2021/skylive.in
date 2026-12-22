@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 
-from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
+from ..commands import GRID, MAX_STROKE_POINTS, MAX_STROKES_PER_TURN, grid_to_px
 from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
 from ..types import Frame
 
@@ -300,6 +301,71 @@ def system_prompt(
     return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
 
 
+def overview_tiles(displays, width, height):
+    """Only numeric bounds enter the prompt. Display zero is the virtual desktop."""
+    if not isinstance(displays, dict) or 0 not in displays or not 1 < len(displays) <= 65:
+        return []
+
+    def bounds(d):
+        x, y = d["origin"]
+        w, h = d["width_pt"], d["height_pt"]
+        if not all(type(v) in (float, int) and abs(v) <= 1_000_000 for v in (x, y, w, h)) or min(w, h) < 1:
+            raise ValueError
+        return x, y, w, h
+
+    try:
+        left, top, w, h = bounds(displays[0])
+        scale = max(width, height) / max(w, h)
+        tiles = []
+        for key, display in displays.items():
+            if key == 0:
+                continue
+            x, y, dx, dy = bounds(display)
+            x1, y1 = int((x - left) * scale + 0.5), int((y - top) * scale + 0.5)
+            x2, y2 = int((x + dx - left) * scale + 0.5), int((y + dy - top) * scale + 0.5)
+            if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
+                return []
+            tiles.append((x1, y1, x2 - 1, y2 - 1))
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return []
+    return sorted(tiles)
+
+
+def _grid_bounds(low: int, high: int, size: int) -> tuple[int, int]:
+    """Invert the actual click decoder on an inclusive pixel interval."""
+
+    def decode(value: int) -> int:
+        return grid_to_px(value, size)
+
+    values = range(GRID)
+    return bisect_left(values, low, key=decode), bisect_left(values, high + 1, key=decode) - 1
+
+
+def overview_hint(displays, width, height, *, zoom=False, grid=False):
+    tiles = overview_tiles(displays, width, height)
+    if not tiles:
+        return ""
+    if grid:
+        # Preserve the pixel tile order, including when adjacent edges quantize together.
+        normalized = []
+        for left, top, right, bottom in tiles:
+            x1, x2 = _grid_bounds(left, right, width)
+            y1, y2 = _grid_bounds(top, bottom, height)
+            if x1 > x2 or y1 > y2:
+                return ""  # no safe coordinate for this display; never renumber the others
+            normalized.append((x1, y1, x2, y2))
+        tiles = normalized
+    regions = "; ".join(f"{i}: {a},{b} to {c},{d}" for i, (a, b, c, d) in enumerate(tiles, 1))
+    if zoom and not grid:
+        regions += ". Full-monitor zoom commands: " + "; ".join(
+            f"{i}: inspect {a} {b} {c - a + 1} {d - b + 1}" for i, (a, b, c, d) in enumerate(tiles, 1)
+        )
+    return (
+        f"Desktop overview of {len(tiles)} monitors. Use coordinates across the entire image, "
+        f"never relative to one monitor. Avoid gaps. Monitor bounds (top left to bottom right): {regions}"
+    )
+
+
 def build_context(
     *,
     task: str,
@@ -348,6 +414,23 @@ def build_context(
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
     lines.append(screen)
+    if frame.meta.get("display") == 0 and frame.meta.get("overview"):
+        hint = overview_hint(
+            frame.meta["overview"],
+            frame.width,
+            frame.height,
+            grid=grid,
+            zoom=bool(frame.meta.get("adaptive_zoom")) and not grid,
+        )
+        if hint:
+            lines.append(hint)
+            if frame.meta.get("adaptive_zoom") and not grid:
+                lines.append(
+                    "To read small text, first copy the exact full-monitor inspect command above and end "
+                    "the turn. For finer detail inspect X Y W H (top left, width, height) within one monitor. "
+                    "A fresh close-up can arrive next turn. Use the overview for all action coordinates. "
+                    "If the views disagree, inspect again before acting."
+                )
     if cursor_px is not None:
         cx, cy = cursor_px
         if grid:

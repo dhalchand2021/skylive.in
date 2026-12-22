@@ -41,6 +41,7 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    detail: Frame | None = field(default=None, repr=False)
 
 
 class Executor:
