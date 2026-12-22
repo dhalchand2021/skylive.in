@@ -27,3 +27,19 @@ def test_a_flag_prefix_is_an_error(argv, capsys):
 def test_whole_flags_still_parse():
     args = build_parser().parse_args(["run", "--text", "x", "--live", "--yes-live", "--no-confirm"])
     assert args.live and args.yes_live and args.text == "x"
+
+
+@pytest.mark.parametrize("port", ["99999", "-1", "65536", "70000", "abc"])
+def test_an_out_of_range_port_is_an_argument_error_not_a_traceback(port, capsys):
+    # `serve --port 99999` used to reach bind() and end in an OverflowError
+    # traceback. argparse now refuses it the way it refuses every other bad
+    # argument: exit 2 and a sentence.
+    with pytest.raises(SystemExit) as exc:
+        build_parser().parse_args(["serve", "--port", port])
+    assert exc.value.code == 2
+    assert "--port" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("port", "expected"), [("0", 0), ("8765", 8765), ("65535", 65535)])
+def test_a_valid_port_is_accepted(port, expected):
+    assert build_parser().parse_args(["serve", "--port", port]).port == expected

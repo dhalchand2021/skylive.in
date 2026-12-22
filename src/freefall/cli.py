@@ -1444,6 +1444,20 @@ class _ExactArgs(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
 
+def _port_number(value: str) -> int:
+    """A TCP port a user typed. 0 asks the OS for a free one, which is how the
+    tests and a second brain on this Mac get an unused port. Anything outside
+    the range bind() accepts is an argument error: without this, `serve --port
+    99999` reached bind() and ended in an OverflowError traceback."""
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {value!r}") from None
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"must be 0-65535, not {port}")
+    return port
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = _ExactArgs(
         prog="freefall",
@@ -1547,7 +1561,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--port", type=_port_number, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument(
