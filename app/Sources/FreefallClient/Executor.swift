@@ -701,8 +701,10 @@ public final class Executor {
                                       list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
             return t
         }
-        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return ApplicationNames.installed(name)
+        guard !name.hasPrefix("/"), !name.hasPrefix("~") else { return nil }
+        return ApplicationNames.running(name, in: NSWorkspace.shared.runningApplications) {
+            ApplicationNames.installed(name)
+        }
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
