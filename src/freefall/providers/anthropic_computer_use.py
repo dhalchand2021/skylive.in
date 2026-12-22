@@ -197,10 +197,15 @@ def build_payload(
     if images:
         idx = screen_index(images)
         sent = fit_frame(images[idx])
-        # Text before images: the target description first helps click accuracy.
-        convo[-1]["content"].extend(_image_block(f.jpeg) for i, f in enumerate(images) if i != idx)
+        # The images keep the brain's order (earlier frames, the screen, then
+        # `inspect` crops), because its feedback numbers them that way ("Use
+        # image N for screen coordinates"). Text first: the target description
+        # before the image helps click accuracy.
+        before = [_image_block(f.jpeg) for f in images[:idx]]
+        after = [_image_block(f.jpeg) for f in images[idx + 1 :]]
+        convo[-1]["content"].extend(before)
         if screenshot_delivery == "user":
-            convo[-1]["content"].append(_image_block(sent.jpeg))
+            convo[-1]["content"].extend([_image_block(sent.jpeg), *after])
         else:
             tid = tool_use_id or f"toolu_ff{secrets.token_hex(12)}"
             convo.append(
@@ -220,7 +225,10 @@ def build_payload(
                             "tool_use_id": tid,
                             "toolset_name": TOOLSET_NAME,
                             "content": [_image_block(sent.jpeg)],
-                        }
+                        },
+                        # Crops after the result, outside it: the screenshot's
+                        # pixels stay the only coordinate space.
+                        *after,
                     ],
                 }
             )
@@ -448,7 +456,11 @@ class AnthropicComputerUseProvider:
             headers["anthropic-beta"] = FALLBACK_BETA
 
         blocks: dict[int, dict[str, Any]] = {}
-        at_line_start = True  # the text yielded so far ends a line
+        # The text yielded so far ends a line. A text block that ends mid-line
+        # is not ended here: the separator goes out only with the next block's
+        # output, so a last line cut at max_tokens stays in the brain's buffer
+        # and is never run (brain/loop.py, "reply cut at the token limit").
+        at_line_start = True
         yielded = False
 
         async for ev in sse_json(
@@ -486,12 +498,15 @@ class AnthropicComputerUseProvider:
                     "name": block.get("name"),
                     "toolset": block.get("toolset_name"),
                     "json": [],
+                    "started": False,  # this text block has yielded text
                 }
                 if btype == "text" and isinstance(block.get("text"), str) and block["text"]:
                     self.timing.mark_token()
                     yielded = True
-                    at_line_start = block["text"].endswith("\n")
-                    yield block["text"]
+                    blocks[index]["started"] = True
+                    out = ("" if at_line_start else "\n") + block["text"]  # an earlier block ended mid-line
+                    at_line_start = out.endswith("\n")
+                    yield out
             elif kind == "content_block_delta":
                 delta = ev.get("delta")
                 if not isinstance(delta, dict):
@@ -502,10 +517,15 @@ class AnthropicComputerUseProvider:
                     if not isinstance(text, str):
                         raise ProviderError("Anthropic sent an invalid content block delta")
                     if text:
+                        entry = blocks.get(ev.get("index"))
+                        new_block = entry is not None and not entry["started"]
+                        if entry is not None:
+                            entry["started"] = True
+                        out = ("\n" if new_block and not at_line_start else "") + text
                         self.timing.mark_token()
                         yielded = True
-                        at_line_start = text.endswith("\n")
-                        yield text
+                        at_line_start = out.endswith("\n")
+                        yield out
                 elif dtype == "input_json_delta":
                     entry = blocks.get(ev.get("index"))
                     part = delta.get("partial_json")
@@ -515,12 +535,7 @@ class AnthropicComputerUseProvider:
                 entry = blocks.pop(ev.get("index"), None)
                 if entry is None:
                     continue
-                if entry["type"] == "text":
-                    if not at_line_start:
-                        at_line_start = True
-                        yield "\n"
-                    continue
-                if entry["type"] != "tool_use":
+                if entry["type"] != "tool_use":  # a text block's last line waits for the next output
                     continue
                 lines = self._lines_for(entry, mapper)
                 if not lines:

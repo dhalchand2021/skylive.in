@@ -6,6 +6,7 @@ All HTTP traffic is mocked; no network access is used.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 from contextlib import contextmanager
@@ -220,15 +221,50 @@ def test_generated_tool_use_ids_are_fresh():
     assert a["messages"][2]["content"][0]["tool_use_id"] == id_a
 
 
-def test_inspect_crops_go_in_the_user_message_and_the_screen_frame_in_the_result():
+def test_inspect_crops_follow_the_screenshot_result():
     crop = Frame(jpeg=b"crop", width=640, height=400, t=1.0, label="inspect (0, 0, 320, 200)")
     payload, sent = build_payload(DEFAULT_MODEL, MSGS, [FRAME, crop], tool_use_id="toolu_ffx")
     assert screen_index([FRAME, crop]) == 0
     assert sent is not None and sent.width == 1280
-    user = payload["messages"][0]
-    assert [b["type"] for b in user["content"]] == ["text", "image"]
-    result_image = payload["messages"][2]["content"][0]["content"][0]["source"]["data"]
-    assert result_image == FRAME.b64()
+    user, _, result = payload["messages"]
+    assert [b["type"] for b in user["content"]] == ["text"]
+    # The screen in the result, the crop after it and outside it.
+    assert [b["type"] for b in result["content"]] == ["tool_result", "image"]
+    assert result["content"][0]["content"][0]["source"]["data"] == FRAME.b64()
+    assert result["content"][1]["source"]["data"] == base64.b64encode(b"crop").decode()
+
+
+def outgoing_images(payload):
+    """Image bytes in the order the model reads them, tool results included."""
+    out = []
+    for m in payload["messages"]:
+        for b in m["content"]:
+            if b["type"] == "image":
+                out.append(base64.b64decode(b["source"]["data"]))
+            elif b["type"] == "tool_result":
+                out += [base64.b64decode(x["source"]["data"]) for x in b["content"] if x["type"] == "image"]
+    return out
+
+
+@pytest.mark.parametrize("delivery", ["tool_result", "user"])
+@pytest.mark.parametrize("screens", [1, 2, 3])
+@pytest.mark.parametrize("crops", [0, 1, 2])
+def test_images_keep_the_brains_order_so_its_numbering_names_the_screen(delivery, screens, crops):
+    # The brain sends list(frames) + inspect crops and tells the model "Use
+    # image len(frames) for screen coordinates. Image len(frames)+1 shows ...".
+    frames = [Frame(jpeg=f"frame{i}".encode(), width=1280, height=800, t=float(i)) for i in range(screens)]
+    zooms = [
+        Frame(jpeg=f"crop{i}".encode(), width=640, height=400, t=9.0, label=f"inspect (0, 0, {i + 10}, 10)")
+        for i in range(crops)
+    ]
+    images = frames + zooms
+    payload, sent = build_payload(DEFAULT_MODEL, MSGS, images, screenshot_delivery=delivery)
+    order = outgoing_images(payload)
+    assert order == [f.jpeg for f in images]
+    assert order[screens - 1] == sent.jpeg == frames[-1].jpeg  # image N (1-based N = screens) is the screen
+    if delivery == "tool_result":
+        result = payload["messages"][2]["content"][0]
+        assert [base64.b64decode(x["source"]["data"]) for x in result["content"]] == [frames[-1].jpeg]
 
 
 def test_no_images_sends_no_screenshot_turn():
@@ -518,6 +554,61 @@ def test_max_tokens_marks_the_reply_truncated():
     p = provider()
     run_stream(p, events)
     assert p.timing.truncated
+
+
+def test_a_text_block_that_ends_mid_line_is_not_ended_by_the_adapter():
+    # A line cut at max_tokens must reach the brain unfinished, so its
+    # truncation guard drops it ("wait 12" may be "wait 1200" cut short).
+    events = START + text_block(0, 'say "Ready"\nwait 12') + end("max_tokens")
+    p = provider()
+    _, chunks = run_stream(p, events)
+    assert "".join(chunks) == 'say "Ready"\nwait 12'
+    assert p.timing.truncated
+
+
+def test_the_next_block_ends_a_text_line_left_open():
+    events = START + text_block(0, 'open "Safari"') + text_block(1, 'done "ok"') + end("end_turn")
+    _, chunks = run_stream(provider(), events)
+    assert "".join(chunks) == 'open "Safari"\ndone "ok"'
+    events = START + text_block(0, 'open "Safari"') + tool_use(1, "left_click", ['{"coordinate": [1, 2]}']) + end()
+    _, chunks = run_stream(provider(), events)
+    assert "".join(chunks) == 'open "Safari"\nclick 1 2\n'
+
+
+def test_the_planner_loop_never_runs_a_line_cut_at_max_tokens(monkeypatch):
+    from brain_host import as_brain_host
+
+    from freefall.act.executor import Executor
+    from freefall.act.quartz import DryRunBackend
+    from freefall.brain import Brain, BrainConfig
+    from freefall.capture.ring import FrameRing
+    from freefall.clock import SessionClock
+    from freefall.decide.fake import FakeDecider
+    from freefall.safety.gate import SafetyGate
+    from freefall.safety.killswitch import KillSwitch
+    from freefall.types import DisplayGeometry
+
+    as_brain_host(monkeypatch, "macos")
+    events = START + text_block(0, 'say "Ready"\nwait 12') + end("max_tokens")
+    clock, ring, ks = SessionClock(), FrameRing(), KillSwitch()
+    ring.push(Frame(FRAME.jpeg, W, H, clock.now(), display=DisplayGeometry(1, 0, 0, W, H, 1.0)))
+    decider = FakeDecider({"risk": 0, "step_done": 0.9})
+    brain = Brain(
+        provider=provider(),
+        decider=decider,
+        ring=ring,
+        executor=Executor(DryRunBackend(), clock, ks),
+        gate=SafetyGate(decider, platform="macos"),
+        clock=clock,
+        killswitch=ks,
+        config=BrainConfig(max_turns=1, dry_run=True, platform="macos"),
+        printer=lambda msg: None,
+    )
+    with mock_http(lambda request: sse_response(events)):
+        result = asyncio.run(brain.run("test"))
+    commands = [t.command for t in result.timings]
+    assert 'say "Ready"' in commands
+    assert not [c for c in commands if c.startswith("wait")]
 
 
 def test_unreadable_input_and_foreign_tools_become_say_lines():
