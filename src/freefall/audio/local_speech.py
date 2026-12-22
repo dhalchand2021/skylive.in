@@ -385,7 +385,10 @@ class Model:
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        model = MODELS[self.spec]
+        # Whisper detects automatically unless the user explicitly selects Czech.
+        use_hint = language_hint in model.languages or (model.kind == "whisper" and language_hint == "cs")
+        options = {"language": language_hint} if use_hint else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
 
 
