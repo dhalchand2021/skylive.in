@@ -1,0 +1,5 @@
+*.exe
+*.pdb
+*.dat
+.env*
+notch-test.txt
