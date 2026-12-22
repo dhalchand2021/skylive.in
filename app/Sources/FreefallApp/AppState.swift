@@ -376,6 +376,36 @@ final class AppState: ObservableObject {
     let defaults: UserDefaults
     let overlay = OverlayController()
     let brain = BrainProcess()
+    @Published private(set) var localProxyPort: UInt16?
+
+    var proxyChangeBlocked: String? {
+        guard autoStartBrain, let url = BrainLaunch.sessionURL(brainURL),
+              BrainLaunch.localEndpoint(url.absoluteString) != nil else {
+            return "Only a local brain started by Freefall can use this setting."
+        }
+        let busy = menuBarActivity.isActive || (status == .connected && label == .paused)
+        if status == .connecting || busy || current != nil || !pendingText.isEmpty || demo == .running {
+            return "Wait for the connection or task to finish and stop listening before applying."
+        }
+        if status == .connected && !brain.running {
+            return "This brain is managed outside Freefall. Configure its proxy separately."
+        }
+        return nil
+    }
+
+    func setLocalProxyPort(_ port: UInt16?) {
+        guard proxyChangeBlocked == nil, port != localProxyPort, port != 0 else { return }
+        localProxyPort = port
+        if let port {
+            defaults.set(Int(port), forKey: "localProxyPort")
+        } else {
+            defaults.removeObject(forKey: "localProxyPort")
+        }
+        // Mark the connection busy immediately. The launch queue replaces the
+        // owned process when its port changes, without a separate async stop.
+        if status != .off { connect() }
+    }
+
     /// Keychain read for the brain we start; `--self-test` reads nothing.
     var brainKeys: ([String]) -> [String: String] = { KeychainStore.keys(for: $0) }
     /// The account names saved in the Keychain (no values); `--self-test` lists none.
@@ -464,6 +494,9 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        if let port = UInt16(exactly: d.integer(forKey: "localProxyPort")), port > 0 {
+            localProxyPort = port
+        }
         if let saved = d.string(forKey: "provider") {
             provider = saved
             model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
@@ -813,7 +846,7 @@ final class AppState: ObservableObject {
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          keys: { read(accounts) }, done: done)
+                          localProxyPort: self.localProxyPort, keys: { read(accounts) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a

@@ -249,6 +249,13 @@ Live mode is a preview. Results with real models are still being measured, and t
 
 ## The macOS app
 
+If your Mac uses a local HTTP proxy, open Settings > Models > Local HTTP proxy.
+Enter the port your proxy listens on at 127.0.0.1 and click Apply when idle.
+Freefall restarts its own brain with HTTP and HTTPS proxy variables that the
+Codex CLI also inherits. Existing bypass rules are kept and loopback is added.
+Clear the field and apply to restore inherited settings. This does not configure
+a separately managed brain or change macOS network settings.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/freefall-app-popover-dark.png">

@@ -477,3 +477,20 @@ public enum BrainLaunch {
         return "The brain did not start. See ~/Library/Logs/Freefall/brain.log"
     }
 }
+
+extension BrainLaunch {
+    /// Derive a fresh child environment so clearing the override restores inherited settings.
+    public static func withLocalProxy(_ base: [String: String], port: UInt16?) -> [String: String] {
+        guard let port, port > 0 else { return base }
+        var env = base
+        let url = "http://127.0.0.1:\(port)"
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            env[key] = url
+        }
+        let bypass = [base["NO_PROXY"], base["no_proxy"], "localhost,127.0.0.1,::1"]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ",")
+        env["NO_PROXY"] = bypass
+        env["no_proxy"] = bypass
+        return env
+    }
+}
