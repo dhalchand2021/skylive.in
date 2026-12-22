@@ -99,6 +99,30 @@ def test_a_folder_where_no_file_can_be_created_is_reported(tmp_path, monkeypatch
     assert "not writable (Access is denied)" in text
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_a_runs_folder_that_cannot_be_read_is_named(tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    os.chmod(runs, 0)
+    try:
+        text = joined(datadir.report(tmp_path))
+    finally:
+        os.chmod(runs, 0o700)
+    assert "runs/" in text and "cannot be read" in text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_a_folder_that_cannot_be_listed_is_reported(tmp_path):
+    locked = tmp_path / "data"
+    locked.mkdir()
+    os.chmod(locked, 0)
+    try:
+        text = joined(datadir.report(locked))
+    finally:
+        os.chmod(locked, 0o700)
+    assert str(locked) in text and "cannot be listed" in text
+
+
 def test_reporting_writes_nothing(tmp_path):
     AppNotes.in_data_dir(tmp_path).add("Mail", "sign with Best, Sam")
     before = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}

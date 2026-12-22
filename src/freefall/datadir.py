@@ -161,8 +161,13 @@ def stores(data_dir: str | Path) -> list[Store]:
         )
     runs = folder / RUNS_DIR
     if runs.is_dir():
-        logs = [p for p in runs.iterdir() if p.is_file() and LOG_NAME.fullmatch(p.name)]
-        out.append(Store(RUNS_DIR + "/", f"{len(logs)} timing log(s)", _tree_size(runs)))
+        try:
+            logs = [p for p in runs.iterdir() if p.is_file() and LOG_NAME.fullmatch(p.name)]
+        except OSError as exc:  # e.g. created by another user (sudo)
+            why = f"cannot be read ({exc.strerror or type(exc).__name__})"
+            out.append(Store(RUNS_DIR + "/", "timing logs", 0, why))
+        else:
+            out.append(Store(RUNS_DIR + "/", f"{len(logs)} timing log(s)", _tree_size(runs)))
     return out
 
 
@@ -171,7 +176,11 @@ def report(data_dir: str | Path) -> list[str]:
     folder = Path(data_dir).expanduser()
     privacy, why = _privacy(folder)
     lines = [f"\nData folder: {folder} ({privacy}, {_writable(folder)}; {why})"]
-    items = stores(folder)
+    try:
+        items = stores(folder)
+    except OSError as exc:  # the folder itself cannot be listed, e.g. made under sudo
+        lines.append(f"  cannot be listed ({exc.strerror or type(exc).__name__})")
+        return lines
     if not items:
         lines.append("  nothing stored yet")
         return lines
