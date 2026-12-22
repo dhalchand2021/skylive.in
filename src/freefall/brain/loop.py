@@ -494,6 +494,7 @@ class Brain:
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
+        self._dispatched_this_turn = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
@@ -1486,6 +1487,7 @@ class Brain:
             # The settle wait is for the last line sent, failed or not; the
             # no-change check is for the last line that succeeded (#263): its
             # post time, seq and change count always describe that one line.
+            self._dispatched_this_turn = True
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
@@ -2158,6 +2160,10 @@ class Brain:
         A client's frame can reach the brain before the action's
         acknowledgement; when the client says when it posted the input and
         when each frame was captured, that frame counts (ring.shows_after)."""
+        # Keep the timestamp for the replan watcher across turns, but only
+        # wait for a new dispatch, including one inside a pointer instruction.
+        if not self._dispatched_this_turn:
+            return False
         no_change = False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             changed = await self.ring.wait_change_after(
@@ -2405,6 +2411,7 @@ class Brain:
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
+            self._dispatched_this_turn = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
