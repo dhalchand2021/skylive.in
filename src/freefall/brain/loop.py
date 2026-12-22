@@ -579,6 +579,9 @@ class Brain:
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
 
+    def turn_hints(self) -> list[str]:
+        return self.hints
+
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
             return None
@@ -1757,6 +1760,7 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
+        hints = self.turn_hints()
         parts = dict(
             task=self.task,
             frame=frame,
@@ -1769,7 +1773,7 @@ class Brain:
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
@@ -1780,7 +1784,7 @@ class Brain:
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{**parts, "hints": [h for h in hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
         images = list(frames) + self.extra_images
