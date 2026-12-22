@@ -1366,7 +1366,52 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Talk shortcut: hold to talk, double-tap to lock
+
+    /// The talk shortcut's hold / tap / double-tap state (FreefallCore/TalkTap.swift).
+    private var talkTap = TalkTap()
+    private var talkPendingStop: DispatchWorkItem?
+    /// True while a double-tap holds the microphone open; the next press stops it.
+    var talkLocked: Bool { talkTap.locked }
+
+    /// Talk shortcut pressed: hold to talk, tap twice to lock, press again to stop.
+    func talkShortcutDown() {
+        performTalk(talkTap.down(at: ProcessInfo.processInfo.systemUptime, listening: listening))
+    }
+
+    /// Talk shortcut released.
+    func talkShortcutUp() {
+        performTalk(talkTap.up(at: ProcessInfo.processInfo.systemUptime, listening: listening))
+    }
+
+    private func performTalk(_ action: TalkTap.Action) {
+        switch action {
+        case .none:
+            break
+        case .start:
+            startListening()
+        case .stop:
+            stopListening()
+        case .scheduleStop(let after):
+            talkPendingStop?.cancel()
+            let stop = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.talkPendingStop = nil
+                self.performTalk(self.talkTap.pendingStopFired())
+            }
+            talkPendingStop = stop
+            DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: stop)
+        case .lock:
+            talkPendingStop?.cancel()
+            talkPendingStop = nil
+            overlay.model.set(state: .listening)
+        }
+    }
+
     func stopListening() {
+        talkTap.reset()
+        talkPendingStop?.cancel()
+        talkPendingStop = nil
         guard listening, !live else { return }
         mic.stop()
         endAudioCapture()
