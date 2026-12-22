@@ -100,6 +100,9 @@ def collect(provider, messages=MSGS, images=(FRAME,)):
 
 
 # ------------------------------------------------------------------ finding and sign-in
+CODEX_NAME = "codex.cmd" if sys.platform == "win32" else "codex"
+
+
 def make_exe(path: Path, mode=0o755) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -109,7 +112,7 @@ def make_exe(path: Path, mode=0o755) -> Path:
 
 def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     home = tmp_path / "home"
-    exe = make_exe(home / ".local/bin/codex")
+    exe = make_exe(home / ".local/bin" / CODEX_NAME)
     # The GUI app's bare PATH has no codex; ~/.local/bin is searched too.
     assert chatgpt.find_codex(None, env={"PATH": os.pathsep.join(["/usr/bin", "/bin"])}, home=home) == str(exe)
     assert chatgpt.find_codex(None, env={"PATH": "/usr/bin"}, home=tmp_path / "nobody") is None
@@ -150,18 +153,18 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
 def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monkeypatch):
     """PATH=. or an empty PATH entry must not pick ./codex from wherever the brain runs."""
     work = tmp_path / "work"
-    planted = make_exe(work / "codex")
+    planted = make_exe(work / CODEX_NAME)
     monkeypatch.chdir(work)
     nobody = tmp_path / "nobody"
     sep = os.pathsep
     for path in [".", "", sep, "./", "work", f"{work}", f"{sep}{sep}{work}{sep}", f"bin{sep}."]:
         assert chatgpt.find_codex(None, env={"PATH": path}, home=nobody) is None, path
     # A relative explicit choice is refused too, even though ./codex exists.
-    assert chatgpt.find_codex(SimpleNamespace(codex_bin="codex"), env={}, home=nobody) is None
-    assert chatgpt.find_codex(SimpleNamespace(codex_bin="./codex"), env={}, home=nobody) is None
-    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": "codex"}, home=nobody) is None
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=CODEX_NAME), env={}, home=nobody) is None
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=f"./{CODEX_NAME}"), env={}, home=nobody) is None
+    assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": CODEX_NAME}, home=nobody) is None
     # An absolute PATH folder that is not the current folder is fine.
-    other = make_exe(tmp_path / "tools/codex")
+    other = make_exe(tmp_path / "tools" / CODEX_NAME)
     assert chatgpt.find_codex(None, env={"PATH": f".{sep}{other.parent}"}, home=nobody) == str(other)
     assert planted.exists()
 
@@ -183,8 +186,8 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
 
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     home = tmp_path / "home"
-    installed = make_exe(home / ".local/bin/codex")
-    shadow = make_exe(tmp_path / "early/codex")
+    installed = make_exe(home / ".local/bin" / CODEX_NAME)
+    shadow = make_exe(tmp_path / "early" / CODEX_NAME)
     assert chatgpt.find_codex(None, env={"PATH": str(shadow.parent)}, home=home) == str(installed)
 
 
@@ -217,16 +220,16 @@ def test_codex_others_can_replace_is_refused(tmp_path, what):
     nobody = tmp_path / "nobody"
     changed: list[Path] = []
     if what == "file":
-        exe = make_exe(tmp_path / "a/codex")
+        exe = make_exe(tmp_path / "a" / CODEX_NAME)
         _grant_everyone_write(exe)
         changed.append(exe)
     elif what == "folder":
-        exe = make_exe(tmp_path / "b/codex")
+        exe = make_exe(tmp_path / "b" / CODEX_NAME)
         _grant_everyone_write(exe.parent)
         changed.append(exe.parent)
     else:
         target = make_exe(tmp_path / "shared/codex.js")
-        exe = tmp_path / "c/codex"
+        exe = tmp_path / "c" / CODEX_NAME
         exe.parent.mkdir()
         try:
             exe.symlink_to(target)
@@ -243,8 +246,8 @@ def test_codex_others_can_replace_is_refused(tmp_path, what):
     finally:
         for p in changed:
             _revoke_everyone(p)
-    good = make_exe(tmp_path / "d/codex")
-    link = tmp_path / "e/codex"
+    good = make_exe(tmp_path / "d" / CODEX_NAME)
+    link = tmp_path / "e" / CODEX_NAME
     link.parent.mkdir()
     try:
         link.symlink_to(good)
@@ -270,6 +273,25 @@ def test_windows_owner_rights_ace_is_trusted(tmp_path):
     assert chatgpt._safe_owner(exe.parent)
     assert chatgpt._safe_owner(exe)
     assert chatgpt.trusted_executable(exe) == str(exe)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher lookup test")
+def test_windows_lookup_skips_extensionless_npm_stub_for_real_launcher(tmp_path):
+    """On Windows, npm places an extensionless POSIX shell stub `codex` next to
+    `codex.cmd`. Lookup must skip an extensionless stub in an earlier folder (or
+    the same folder) and pick a real Windows launcher (.exe/.cmd/.bat)."""
+    home = tmp_path / "home"
+    # Earlier candidate folder has only an extensionless npm shell stub.
+    stub = make_exe(home / "AppData/Roaming/npm/codex")
+    # Later PATH folder has a real Windows launcher.
+    real_exe = make_exe(tmp_path / "later/codex.exe")
+    assert chatgpt.trusted_executable(stub) is None
+    assert chatgpt.find_codex(SimpleNamespace(codex_bin=str(stub)), env={}, home=home) is None
+    assert chatgpt.find_codex(None, env={"PATH": str(real_exe.parent)}, home=home) == str(real_exe)
+
+    # Same folder with both extensionless stub and .cmd launcher selects .cmd.
+    cmd_launcher = make_exe(home / "AppData/Roaming/npm/codex.cmd")
+    assert chatgpt.find_codex(None, env={"PATH": str(real_exe.parent)}, home=home) == str(cmd_launcher)
 
 
 def test_launch_argv_rejects_cmd_shell_metacharacters_in_mcp_names():

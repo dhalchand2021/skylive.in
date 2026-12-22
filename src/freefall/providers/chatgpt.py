@@ -171,7 +171,8 @@ _SYSTEM_PATH = (
     if sys.platform == "win32"
     else ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 )
-_CODEX_NAMES = ("codex.exe", "codex.cmd", "codex.bat", "codex") if sys.platform == "win32" else ("codex",)
+_WINDOWS_EXECUTABLE_SUFFIXES = frozenset({".exe", ".cmd", ".bat"})
+_CODEX_NAMES = ("codex.exe", "codex.cmd", "codex.bat") if sys.platform == "win32" else ("codex",)
 
 
 def _candidate_dirs(home: Path) -> list[str]:
@@ -179,6 +180,7 @@ def _candidate_dirs(home: Path) -> list[str]:
     folder cannot shadow a normal install."""
     if sys.platform == "win32":
         return [
+            str(home / "AppData/Local/Programs/OpenAI/Codex/bin"),
             str(home / "AppData/Roaming/npm"),
             str(home / ".local/bin"),
             str(home / ".npm-global/bin"),
@@ -238,6 +240,10 @@ def trusted_executable(path: str | Path) -> str | None:
     except (OSError, RuntimeError):
         return None
     if not real.is_file() or not os.access(real, os.X_OK):
+        return None
+    # On Windows, os.access(X_OK) is True for any file, including extensionless
+    # npm shell stubs that CreateProcessW cannot launch.
+    if sys.platform == "win32" and p.suffix.lower() not in _WINDOWS_EXECUTABLE_SUFFIXES:
         return None
     if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
         return str(p)
