@@ -90,3 +90,16 @@ def test_code_fences_and_flush():
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]
+
+
+def test_backslashes_in_typed_text():
+    # A Windows path: "\n" in it reads as a newline (Return on Windows) unless
+    # the backslash is escaped, which the prompt now asks for.
+    from freefall.brain.prompt import ELEMENT_PROMPT, system_prompt
+
+    assert cmd(r'type "C:\\Users\\me\\notes.txt"').args == {"text": r"C:\Users\me\notes.txt"}
+    assert cmd(r'type "C:\Users\me\notes.txt"').args == {"text": "C:\\Users\\me\notes.txt"}
+    assert cmd(r'type "a\qb"').args == {"text": r"a\qb"}  # an unknown escape stays as written
+    for platform in ("macos", "windows", "linux"):
+        assert r"\\ for a backslash" in system_prompt(platform=platform)
+    assert r"\\" in ELEMENT_PROMPT
