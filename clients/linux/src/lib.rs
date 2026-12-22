@@ -181,15 +181,15 @@ pub fn main() -> i32 {
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
-    let a = match runner::parse_args(&args) {
+    let a = match runner::parse_cli(
+        CLIENT_NAME,
+        Some(MAX_WIDTH_USAGE),
+        &args,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    ) {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}");
-            if e.starts_with("usage:") || e.contains("\nusage:") {
-                eprintln!("{MAX_WIDTH_USAGE}");
-            }
-            return 2;
-        }
+        Err(code) => return code,
     };
     let print = |line: String| println!("{line}");
     // A run without --text only checks the connection: it builds no screen
