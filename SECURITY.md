@@ -4,7 +4,15 @@ Freefall can see your screen and, in `--live` mode, control your mouse and keybo
 
 ## Reporting a vulnerability
 
-Please report privately to the maintainers (open a private security advisory on the repository once it is public). Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
+Please report privately to the maintainers (open a private security advisory on this repository). Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
+
+## Linux preview (AppImage and `freefall-linux`)
+
+- **Terminal client.** `freefall-linux`, also bundled in the AppImage, is a terminal program for X11 and Wayland with no window or menu bar. What has run where is in the Linux client section of `clients/README.md#linux-client`.
+- **Consent before the first frame.** A real run with `--text` asks in the terminal once per recipient set, naming the hosted services and the brain if it is on another machine; accepted names are remembered in `~/.freefall/client-consent.json`. A recipient set with no remembered acceptance needs a terminal or `--yes`; without one it sends no frame. `--yes` accepts without asking; `--fake` sends the fixture frame without asking. A run without `--text` only checks the connection and sends nothing. `--private NAME|pid:N` binds one app for accessibility and actions; on Wayland the captured window is still the window the user picks in the ScreenCast portal, which does not report its owning process.
+- **Modes and stop monitor.** Dry-run is the default; the headless client refuses drive mode (`--mode drive`) and sends no mouse or keyboard input. Background mode needs `--private` and a working stop monitor (Esc twice on X11 via XInput2, or a bound GlobalShortcuts shortcut on Wayland); without one only dry-run and guide run. Background mode acts through AT-SPI, not the pointer or keyboard.
+- **Owner proof.** When the AppImage starts its bundled brain, it gives it a fresh owner token; before the brain proves the token back the client sends only the session handshake (metadata and the owner proof), with no screen frame or action, and it stops with "brain not verified" otherwise. A brain started elsewhere (no launcher token) is used after consent and named "brain not verified".
+- **Passwords and frames.** AT-SPI password field values are never read. Linux frames are not pixel-redacted (unlike the macOS app): a full-screen run sends what is on the shared display. On Wayland, Private mode captures the window the user picks in the portal; the portal does not say which process owns it.
 
 ## What the project guarantees
 
