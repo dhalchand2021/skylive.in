@@ -66,7 +66,13 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
                 press: false,
             }),
             PlannedEvent::Unicode { text } => {
-                for c in text.chars() {
+                // Windows treats CRLF as one Return (keys.rs `typed`).
+                let mut chars = text.chars().peekable();
+                while let Some(mut c) = chars.next() {
+                    if c == '\r' && chars.peek() == Some(&'\n') {
+                        chars.next();
+                        c = '\n';
+                    }
                     let keysym = keysyms::char_keysym(c).ok_or("bad_command: control character in text")?;
                     out.push(Op::Key { keysym, press: true });
                     out.push(Op::Key { keysym, press: false });
@@ -183,6 +189,19 @@ mod tests {
         );
         assert!(ops(&[PlannedEvent::KeyDown { key: "hyper".into() }]).is_err());
         assert!(ops(&[PlannedEvent::Unicode { text: "\u{7}".into() }]).is_err());
+    }
+
+    #[test]
+    fn crlf_is_one_return_and_a_lone_cr_is_return() {
+        let out = ops(&[PlannedEvent::Unicode { text: "a\r\nb\rc".into() }]).unwrap();
+        let keysyms: Vec<u32> = out
+            .chunks(2)
+            .map(|pair| match pair {
+                [Op::Key { keysym, press: true }, Op::Key { keysym: _, press: false }] => *keysym,
+                other => panic!("not a press/release pair: {other:?}"),
+            })
+            .collect();
+        assert_eq!(keysyms, [0x61, 0xff0d, 0x62, 0xff0d, 0x63]);
     }
 
     #[test]
