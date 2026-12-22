@@ -62,9 +62,10 @@ pub mod property {
     pub const IS_ENABLED: i32 = 30010;
     pub const AUTOMATION_ID: i32 = 30011;
     pub const HELP_TEXT: i32 = 30013;
+    pub const LABELED_BY: i32 = 30018;
     pub const IS_PASSWORD: i32 = 30019;
 
-    pub const CACHED: [i32; 8] = [
+    pub const CACHED: [i32; 9] = [
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -72,6 +73,7 @@ pub mod property {
         IS_ENABLED,
         AUTOMATION_ID,
         HELP_TEXT,
+        LABELED_BY,
         IS_PASSWORD,
     ];
 }
@@ -113,6 +115,7 @@ pub struct UiaElement {
     pub name: String,
     pub automation_id: String,
     pub help_text: String,
+    pub labeled_by: String,
     /// ValuePattern.Value; never read for password fields.
     pub value: Option<String>,
     pub is_enabled: bool,
@@ -135,7 +138,7 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
     AxNode {
         role: role(e.control_type).to_string(),
         title: non_empty(&e.name),
-        label: non_empty(&e.help_text),
+        label: non_empty(&e.labeled_by).or_else(|| non_empty(&e.help_text)),
         placeholder: None,
         id: non_empty(&e.automation_id),
         value: if e.is_password { None } else { e.value.clone() },
@@ -317,8 +320,17 @@ mod tests {
             el(control::BUTTON, "OK", 10, [0, 80, 50, 20]),
             el(control::BUTTON, "Injected", 11, [0, 120, 50, 20]),
         ];
+        window.children[0].labeled_by = "Account name".into();
+        window.children[0].help_text = "Fallback help".into();
         let start = |pid: u32| Some(if pid == 10 { 99 } else { 1 });
         let node = to_ax(&window, &start);
+        assert_eq!(node.children[0].label.as_deref(), Some("Account name"));
+        let fallback = UiaElement {
+            help_text: "Help label".into(),
+            ..el(control::EDIT, "Fallback", 10, [0, 0, 100, 20])
+        };
+        let fallback_node = to_ax(&fallback, &start);
+        assert_eq!(fallback_node.label.as_deref(), Some("Help label"));
         assert_eq!(node.children[1].value, None);
         let (table, _) = element_table(&[node], me, [400, 300]);
         let names: Vec<_> = table
