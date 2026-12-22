@@ -505,6 +505,7 @@ struct Normalizer {
     caret_line: Regex,
     backtick_line: Regex,
     escape_line: Regex,
+    dollar_at: Regex,
 }
 
 fn normalizer() -> &'static Normalizer {
@@ -516,6 +517,7 @@ fn normalizer() -> &'static Normalizer {
         ))
         .unwrap(),
         ansi_c_v1_escape: Regex::new(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})").unwrap(),
+        dollar_at: Regex::new(r#"(^|[^"'])\$(?:[@*]|\{[@*]\})"#).unwrap(),
         ifs: Regex::new(r"\$\{IFS\}|\$IFS").unwrap(),
         continuation: Regex::new(r"\\\r?\n").unwrap(),
         // Python: _ANSI_C_KEEP.fullmatch(ch) with [\w./-].
@@ -1240,6 +1242,8 @@ pub fn normalize_for_deny(text: &str) -> String {
     }
     let mut done: Vec<String> = vec![];
     for r in readings {
+        // $@ and $* expand to no arguments when the shell has none, so rm$@ is rm.
+        let r = n.dollar_at.replace_all(&r, |c: &Captures| c[1].to_string());
         let r = n.quoted.replace_all(&r, |c: &Captures| {
             c.get(1).or_else(|| c.get(2)).map_or("", |m| m.as_str()).to_string()
         });

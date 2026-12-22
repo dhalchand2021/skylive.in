@@ -1404,6 +1404,8 @@ def normalize_for_deny(text: str) -> str:
     )
     done = []
     for r in readings:
+        # $@ and $* expand to no arguments when the shell has none, so rm$@ is rm.
+        r = re.sub(r"""(^|[^"'])\$(?:[@*]|\{[@*]\})""", r"\1", r)
         r = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", r)
         # The shell drops a backslash before a letter, digit, - . or /: s\udo
         # runs sudo and rm \-rf / runs rm -rf /. Not before _: sudo\_ is the
