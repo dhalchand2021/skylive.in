@@ -33,6 +33,10 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// `--live`: required with `--mode drive` on a real run. Drive then
+    /// still needs the typed DRIVE confirmation before the first frame;
+    /// `--yes` never substitutes for it.
+    pub live: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +48,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        live: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,20 +61,24 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--live" => a.live = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Drive moves the real pointer and types on the real keyboard
+    // (SendInput on Windows, behind the safety gate, Esc twice stops,
+    // user input takes over). It is opt-in twice over: `--live` here,
+    // then the typed DRIVE confirmation in run_with_output before the
+    // first frame. `--fake` drive runs the fake input recorder and
+    // needs neither. Dry-run stays the default.
+    if a.mode == Mode::Drive && !a.fake && !a.live {
+        return Err(
+            "drive mode moves your real mouse and keyboard: add --live --mode drive, then type DRIVE when asked".into(),
+        );
+    }
+    if a.live && a.mode != Mode::Drive {
+        return Err("--live only applies to --mode drive".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -82,7 +91,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes] [--live]";
+
+/// The exact word a real Drive run must type before the first frame.
+pub const DRIVE_CONFIRMATION: &str = "DRIVE";
+
+/// True only for the exact typed confirmation (surrounding space ok).
+pub fn drive_confirmed(answer: Option<&str>) -> bool {
+    answer.is_some_and(|a| a.trim() == DRIVE_CONFIRMATION)
+}
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -145,6 +162,7 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     let mut hooks = RunHooks::fake();
     if !a.fake {
         hooks.consent = Some(consent::Gate::terminal(a.yes));
+        hooks.drive_ask = Some(Box::new(consent::ask_terminal));
     }
     exit_code(run_with_output(client_name, &a, backends, hooks, |line| {
         println!("{line}")
@@ -167,6 +185,10 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Asks the typed DRIVE confirmation on a real Drive run. None:
+    /// nobody can answer, so Drive is refused (headless). `--fake`
+    /// runs never ask.
+    pub drive_ask: Option<consent::Ask>,
 }
 
 impl RunHooks {
@@ -178,6 +200,7 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            drive_ask: None,
         }
     }
 }
@@ -232,6 +255,28 @@ pub fn run_with_output(
             binding: hooks.target,
             name: name.clone(),
         };
+    }
+    // Drive: typed confirmation before connecting, so session.create
+    // carries drive_consent and no frame/input precedes it. --yes does
+    // not substitute. Fake runs use the input recorder: consented by
+    // construction. A no-text run captures and posts nothing, so it
+    // does not ask (and consent stays false).
+    if a.mode == Mode::Drive && a.text.is_some() {
+        if a.fake {
+            cfg.drive_consent = true;
+            output("drive: fake input recorder, nothing on this machine is touched".into());
+        } else {
+            let answer = hooks.drive_ask.as_mut().and_then(|ask| {
+                ask("Drive mode will move your real mouse and type on your real keyboard. \
+                     Esc twice stops everything; your own input takes over. \
+                     Type DRIVE and press Enter to allow it for this run: ")
+            });
+            if !drive_confirmed(answer.as_deref()) {
+                return Err("drive mode not confirmed: type DRIVE to allow real mouse and keyboard input".into());
+            }
+            cfg.drive_consent = true;
+            output("drive: confirmed for this run; Esc twice stops everything".into());
+        }
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
@@ -509,10 +554,12 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
-    /// What a stub brain received: frames, and the kinds of text messages.
+    /// What a stub brain received: frames, the kinds of text messages,
+    /// and each `session.create` payload.
     struct Received {
         frames: usize,
         kinds: Vec<String>,
+        creates: Vec<serde_json::Value>,
     }
 
     /// A WebSocket brain on a free loopback port that answers
@@ -530,6 +577,7 @@ mod tests {
             let mut got = Received {
                 frames: 0,
                 kinds: Vec::new(),
+                creates: Vec::new(),
             };
             while let Ok(msg) = ws.read() {
                 match msg {
@@ -537,6 +585,9 @@ mod tests {
                     Message::Text(text) => {
                         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
                         let kind = v["type"].as_str().unwrap_or_default().to_string();
+                        if kind == ev::SESSION_CREATE {
+                            got.creates.push(v["data"].clone());
+                        }
                         let reply = match kind.as_str() {
                             ev::SESSION_CREATE => Some(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)),
                             ev::INPUT_TEXT_APPEND => {
@@ -751,14 +802,25 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_is_the_default_and_drive_is_refused() {
+    fn dry_run_is_the_default_and_drive_needs_live() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
             (a.mode, a.fake, a.brain.as_str()),
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
-        assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert!(parse_args(&s(&["--mode", "drive"])).unwrap_err().contains("--live"));
+        assert!(parse_args(&s(&["--live", "--mode", "drive"])).is_ok());
+        assert!(
+            parse_args(&s(&["--fake", "--mode", "drive"])).is_ok(),
+            "fake drive touches nothing"
+        );
+        assert!(parse_args(&s(&["--live"])).is_err(), "--live alone means nothing");
+        assert!(drive_confirmed(Some("DRIVE")));
+        assert!(drive_confirmed(Some("  DRIVE\n")));
+        assert!(!drive_confirmed(Some("drive")));
+        assert!(!drive_confirmed(Some("yes")));
+        assert!(!drive_confirmed(None));
         assert!(
             parse_args(&s(&["--mode", "background"]))
                 .unwrap_err()
@@ -777,5 +839,90 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+
+    /// Hooks for a real Drive run whose typed-confirmation prompt answers
+    /// `answer` and records the question. Backends stay fake and the brain
+    /// is a loopback stub, so nothing real is captured or touched.
+    fn drive_hooks(answer: Option<Option<&str>>) -> (RunHooks, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = asked.clone();
+        let drive_ask = answer.map(|answer| {
+            let answer = answer.map(String::from);
+            Box::new(move |q: &str| {
+                log.borrow_mut().push(q.to_string());
+                answer.clone()
+            }) as consent::Ask
+        });
+        let hooks = RunHooks {
+            drive_ask,
+            ..RunHooks::fake()
+        };
+        (hooks, asked)
+    }
+
+    #[test]
+    fn drive_is_refused_without_the_typed_confirmation() {
+        // Refusal happens before connecting, so the brain URL is never
+        // reached: no session, no frame, no input.
+        let args = |extra: &[&str]| {
+            let mut v = s(&[
+                "--brain",
+                "ws://127.0.0.1:9/v1/session",
+                "--live",
+                "--mode",
+                "drive",
+                "--text",
+                "hi",
+                "--seconds",
+                "5",
+            ]);
+            v.extend(s(extra));
+            parse_args(&v).unwrap()
+        };
+        // Wrong word, lowercase, and no answer at the prompt.
+        for answer in [Some("yes\n"), Some("drive\n"), Some("\n"), None] {
+            let (hooks, asked) = drive_hooks(Some(answer));
+            let err = run_with_output("test", &args(&[]), fakes::backends(None).0, hooks, |_| {}).unwrap_err();
+            assert!(err.contains("drive mode not confirmed"), "{answer:?}: {err}");
+            assert_eq!(asked.borrow().len(), 1, "{answer:?}");
+            assert!(asked.borrow()[0].contains("Type DRIVE"), "{:?}", asked.borrow());
+        }
+        // Headless: nobody can answer, so Drive is refused.
+        let (hooks, asked) = drive_hooks(None);
+        let err = run_with_output("test", &args(&[]), fakes::backends(None).0, hooks, |_| {}).unwrap_err();
+        assert!(err.contains("drive mode not confirmed"), "{err}");
+        assert!(asked.borrow().is_empty());
+        // --yes accepts recipients; it never substitutes for typing DRIVE.
+        let (hooks, asked) = drive_hooks(Some(Some("yes\n")));
+        let err = run_with_output("test", &args(&["--yes"]), fakes::backends(None).0, hooks, |_| {}).unwrap_err();
+        assert!(err.contains("drive mode not confirmed"), "{err}");
+        assert_eq!(asked.borrow().len(), 1, "--yes must not skip the prompt");
+    }
+
+    #[test]
+    fn typing_drive_allows_the_run_and_session_create_carries_consent() {
+        let (url, brain) = stub_brain(anthropic_brain());
+        let a = parse_args(&s(&[
+            "--brain",
+            &url,
+            "--live",
+            "--mode",
+            "drive",
+            "--text",
+            "hi",
+            "--seconds",
+            "5",
+        ]))
+        .unwrap();
+        let (hooks, asked) = drive_hooks(Some(Some("DRIVE\n")));
+        let mut out = Vec::new();
+        run_with_output("test", &a, fakes::backends(None).0, hooks, |l| out.push(l)).unwrap();
+        let got = brain.join().unwrap();
+        assert_eq!(asked.borrow().len(), 1);
+        assert!(out.iter().any(|l| l.contains("drive: confirmed")), "{out:?}");
+        assert_eq!(got.creates.len(), 1, "{out:?}");
+        assert_eq!(got.creates[0]["drive_consent"], serde_json::json!(true));
+        assert!(got.frames >= 1, "{out:?}");
     }
 }

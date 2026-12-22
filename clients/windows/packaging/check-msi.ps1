@@ -3,14 +3,14 @@
   Install the built Freefall MSI, check what a user sees, then remove it.
 
 .DESCRIPTION
-  For a throwaway Windows machine (the msi CI job), run as administrator. It
+  For a throwaway Windows machine (the msi CI job); per-user install, no admin. It
   installs the MSI silently and checks:
   - Apps and features lists Freefall (an uninstall entry named Freefall, with
     its version and the uninstall command);
   - the Start menu entry "Freefall" points at freefall.cmd in the install folder;
   - the installed files are there, and the installed brain imports, with the
     parts of pywin32 that mcp uses;
-  - bin\ is on the machine PATH, and freefall-brain.cmd and freefall-windows.exe
+  - bin\ is on the user PATH, and freefall-brain.cmd and freefall-windows.exe
     found by name there are the installed ones;
   - removing it takes away the entry, the Start menu entry, the folder and the
     PATH entry.
@@ -34,11 +34,10 @@ if (-not $Version) {
   $Version = $Matches[1]
 }
 $Logs = Split-Path -Parent $Msi
-$InstallDir = Join-Path $env:ProgramFiles "Freefall"
-$Shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Freefall.lnk"
+$InstallDir = Join-Path $env:LOCALAPPDATA "Freefall"
+$Shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Freefall.lnk"
 $UninstallKeys = @(
-  "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-  "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+  "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
 )
 
 function Get-AppsEntry {
@@ -72,14 +71,14 @@ foreach ($f in @("freefall.cmd", "freefall-brain.cmd", "bin\freefall-brain.cmd",
 # What a user types in a new CMD window finds both commands on PATH (public
 # #1105: freefall-brain.cmd was only in the install folder, not on PATH). A new
 # terminal reads PATH from the registry; this process still has the old one.
-# The installer adds bin\ to the machine PATH (System="yes"), and the
+# The installer adds bin\ to the user PATH (System="no"), and the
 # uninstall takes it away again (public #1131).
-function Get-MachinePathEntries {
-  @(([Environment]::GetEnvironmentVariable("Path", "Machine") + "") -split ";" |
+function Get-UserPathEntries {
+  @(([Environment]::GetEnvironmentVariable("Path", "User") + "") -split ";" |
     Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") })
 }
 $BinDir = Join-Path $InstallDir "bin"
-if ((Get-MachinePathEntries) -notcontains $BinDir) { throw "machine PATH is missing $BinDir" }
+if ((Get-UserPathEntries) -notcontains $BinDir) { throw "user PATH is missing $BinDir" }
 # cmd.exe and where.exe look in the current folder before PATH: run from one
 # with no launcher in it, so only the installed copy can answer (public #1131).
 Push-Location -LiteralPath $env:TEMP
@@ -120,5 +119,5 @@ Invoke-Msiexec @("/x", "`"$Msi`"", "/qn", "/norestart", "/l*v", "`"$(Join-Path $
 if (Get-AppsEntry) { throw "Apps and features still lists Freefall after uninstall" }
 if (Test-Path -LiteralPath $Shortcut) { throw "the Start menu entry is still there after uninstall" }
 if (Test-Path -LiteralPath $InstallDir) { throw "$InstallDir is still there after uninstall" }
-if ((Get-MachinePathEntries) -contains $BinDir) { throw "machine PATH still has $BinDir after uninstall" }
+if ((Get-UserPathEntries) -contains $BinDir) { throw "user PATH still has $BinDir after uninstall" }
 Write-Host "install check: PASS"
