@@ -219,8 +219,31 @@ def test_whisper_explicit_language_is_passed_without_disabling_auto(spec, monkey
             seen.append((wave.shape, sample_rate, options))
             return "spoken words"
 
+    # Exercise the language-option selection without requiring the optional
+    # local-stt extra in the default development/CI environment.
+    class Wave:
+        def __init__(self, size):
+            self.shape = (size,)
+
+        def __len__(self):
+            return self.shape[0]
+
+        def astype(self, _dtype):
+            return self
+
+        def __truediv__(self, _scale):
+            return self
+
+    class NumpyStub:
+        int16 = object()
+        float32 = object()
+
+        @staticmethod
+        def frombuffer(pcm, _dtype):
+            return Wave(len(pcm) // 2)
+
     model = local_speech.Model.__new__(local_speech.Model)
-    model.np = __import__("numpy")
+    model.np = NumpyStub()
     model.spec = spec
     model.options = {}
     model.asr = Recognizer()
