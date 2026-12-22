@@ -275,10 +275,10 @@ struct SettingsView: View {
             appNotesSection
             Section(header: FormHeader("Permissions")) {
                 let granted = state.currentPermissions()
-                permissionRow("Screen Recording", granted.screenRecordingWorks) {
+                Self.permissionRow("Screen Recording", granted.screenRecordingWorks) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
-                permissionRow(ControlPermission.name(), granted.accessibility) {
+                Self.permissionRow(ControlPermission.name(), granted.accessibility) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
                 if let note = ControlPermission.note() {
@@ -287,8 +287,8 @@ struct SettingsView: View {
                 if let stale = InputReadiness.staleGrantNote(granted) {
                     Text(stale).font(T.callout).foregroundStyle(P.ink2)
                 }
-                permissionRow("Microphone", mic.status == .authorized,
-                              button: mic.status == .notDetermined ? "Allow" : "Open") {
+                Self.permissionRow("Microphone", mic.status == .authorized,
+                                   request: mic.status == .notDetermined) {
                     Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
                 }
                 .disabled(mic.requesting)
@@ -307,11 +307,14 @@ struct SettingsView: View {
         return apps
     }
 
-    func permissionRow(_ name: String, _ ok: Bool, button: String = "Open", action: @escaping () -> Void) -> some View {
+    static func permissionRow(_ name: String, _ ok: Bool, request: Bool = false, action: @escaping () -> Void) -> some View {
         LabeledContent(name) {
             HStack {
                 Image(systemName: ok ? "checkmark.circle.fill" : "circle").foregroundStyle(ok ? P.landed : P.ink3)
-                Button(button, action: action)
+                    .accessibilityHidden(true)
+                Button(request ? "Allow" : "Open", action: action)
+                    .accessibilityLabel(request ? "Allow \(name)" : "Open System Settings for \(name)")
+                    .accessibilityValue(ok ? "Allowed" : "Not enabled")
             }
         }
     }
