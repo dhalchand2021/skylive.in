@@ -1,6 +1,7 @@
 # Weekly, grouped update pull requests for the workflows' actions, the Python
-# pins (pyproject.toml, the CI tools' lock) and the Rust lock. Every bump still
-# passes the full merge gate (make ci) before it lands.
+# pins (pyproject.toml, the CI tools' lock), the Rust lock and the Semgrep
+# image of the CI job (.semgrep/Dockerfile). Every bump still passes the full
+# merge gate (make ci) before it lands.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -34,4 +35,15 @@ updates:
       default-days: 14
     groups:
       rust:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /.semgrep
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 14
+    groups:
+      semgrep:
         patterns: ["*"]

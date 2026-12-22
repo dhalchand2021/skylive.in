@@ -1,7 +1,7 @@
 # The merge gate. Every pull request and every push to main runs the same
 # checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
 # a short, stable required check: lint, schema, python-*, rust-*, linux-e2e,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
+# swift, install, gitleaks, audit, workflows, leak-scan, semgrep, dependency-review.
 # Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
 
@@ -262,6 +262,59 @@ jobs:
           python-version: "3.12"
       - name: No machine paths or personal emails in the tree
         run: make ci-leaks
+
+  # Freefall's own static rules (.semgrep/freefall.yml). In the brain: input
+  # that skips the safety gate, keys in logs, new network clients, unfenced
+  # prompt hints, app text in a prompt without a label, new processes. In the
+  # Rust and Swift clients: input posted outside the input backends, new
+  # sockets, new processes. The pull request's code is read, never run.
+  # Semgrep comes from its own image, so its dependencies stay out of the
+  # tools lock. The image is pinned by digest in .semgrep/Dockerfile, where
+  # dependabot bumps it, and runs without a network on a read-only tree. CI
+  # only, so no make target; CONTRIBUTING.md has the same commands for a laptop.
+  semgrep:
+    name: semgrep
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The image, as pinned in .semgrep/Dockerfile
+        run: |
+          image="$(sed -n 's/^FROM //p' .semgrep/Dockerfile)"
+          case "$image" in
+            semgrep/semgrep:*@sha256:*) ;;
+            *) echo "not semgrep/semgrep pinned by digest: $image"; exit 1 ;;
+          esac
+          docker pull --quiet "$image"
+          echo "SEMGREP_IMAGE=$image" >> "$GITHUB_ENV"
+      - name: The rules pass their own tests
+        run: |
+          for cases in tests/semgrep/freefall.py tests/semgrep/freefall.rs tests/semgrep/freefall.swift; do
+            docker run --rm --network none -v "$PWD:/src:ro" -w /src "$SEMGREP_IMAGE" \
+              semgrep --test --metrics=off --disable-version-check --config .semgrep/freefall.yml "$cases"
+          done
+      - name: No finding in the brain or the clients
+        run: |
+          docker run --rm --network none -v "$PWD:/src:ro" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --metrics=off --disable-version-check --error --timeout 60 --quiet \
+            --config .semgrep/freefall.yml --json . > semgrep.json
+          # A scan that looked at nothing, or gave up on a file, also has no
+          # findings: count the files of each language and the errors. Swift
+          # statements Semgrep cannot read yet (PartialParsing) are printed.
+          python3 - <<'PY'
+          import collections, json, sys
+
+          out = json.load(open("semgrep.json"))
+          files = collections.Counter(path.rsplit(".", 1)[-1] for path in out["paths"]["scanned"])
+          partial = [e["path"] for e in out["errors"] if "PartialParsing" in str(e["type"])]
+          failed = [e for e in out["errors"] if "PartialParsing" not in str(e["type"])]
+          print(dict(files), "files scanned; read in part:", sorted(partial) or "none")
+          for e in failed:
+              print("error:", e.get("type"), e.get("rule_id"), e.get("path"))
+          sys.exit(bool(failed) or min(files[kind] for kind in ("py", "rs", "swift")) < 50)
+          PY
 
   dependency-review:
     name: dependency-review

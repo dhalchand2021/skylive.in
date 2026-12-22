@@ -1,0 +1,631 @@
+# Freefall's own static rules for the brain (src/freefall) and the clients
+# (clients/, app/Sources), run by the `semgrep` job of ci.yml.
+# Each rule guards one promise from CONTRIBUTING.md or SECURITY.md that no
+# general linter knows about. A finding is a question for the review, not a
+# verdict: if the new code is right, add its module to the rule's list here,
+# in the same pull request, where the reviewer sees it.
+#
+# Every `exclude` below is a module that did this on main when the rule was
+# written (9f629e4), listed one by one. On that commit the rules report nothing.
+# Tests: tests/semgrep/freefall.py, .rs and .swift (the job runs `semgrep --test` first).
+rules:
+  # 1a. OS input comes from act/ only.
+  - id: freefall-os-input-outside-act
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This posts a click or a key to the OS from outside src/freefall/act/.
+      Anything that injects input goes through act/executor.py, the safety
+      gate and the kill switch (CONTRIBUTING.md, rule 2), so dry-run stays the
+      default and Esc twice stops it. Build a Command and let the brain run it.
+    paths:
+      include:
+        - src/freefall/
+      exclude:
+        - src/freefall/act/
+    pattern-either:
+      - pattern: $Q.CGEventPost(...)
+      - pattern: $Q.CGEventPostToPid(...)
+      - pattern: $Q.CGWarpMouseCursorPosition(...)
+      - pattern: $U.SendInput(...)
+      - pattern: $U.keybd_event(...)
+      - pattern: $U.SetCursorPos(...)
+      - pattern: $A.AXUIElementPerformAction(...)
+      - pattern: $A.AXUIElementSetAttributeValue(...)
+      - pattern: import pyautogui
+      - pattern: import pynput
+      - pattern: import keyboard
+      - pattern: import mouse
+
+  # 1b. Commands reach an executor or the client only after the gate.
+  - id: freefall-input-skips-gate
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This runs or sends a command without the safety gate in front of it.
+      Only brain/loop.py calls the executor (after SafetyGate.assess, the
+      confirmation and the stop check), and only server/dispatch.py sends
+      `computer.commands` to a client. From anywhere else, hand the lines to
+      the brain (Brain.run or Brain.raw) so the gate sees them first.
+    paths:
+      include:
+        - src/freefall/
+      exclude:
+        - src/freefall/act/              # the executor and its backends
+        - src/freefall/brain/loop.py     # calls the executor after the gate
+        - src/freefall/server/dispatch.py  # WireSink: the executor for remote clients
+        - src/freefall/cli.py            # builds the executor and hands it to the brain
+    pattern-either:
+      - patterns:
+          - pattern: $X.execute($CMD, $FRAME)
+          - pattern-not: $X.execute("...", ...)  # SQL (tasks/__init__.py)
+      - pattern: $S.request($ID, "computer.commands", ...)
+      - pattern: $S.emit("computer.commands", ...)
+      - pattern: Executor(...)
+      - pattern: QuartzBackend(...)
+      - pattern: WindowsBackend(...)
+      - pattern: live_backend(...)
+      - pattern: make_input_backend(...)
+
+  # 2. Keys never reach a log.
+  - id: freefall-secret-in-log
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A key or a token reaches print or a log here. stderr is kept as
+      brain.log and run logs are shared in bug reports (CONTRIBUTING.md,
+      rule 6; providers never put keys in errors). Log the vendor or the
+      variable's name, or pass the text through redact.redact().
+    paths:
+      include:
+        - src/freefall/
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: os.environ[$NAME]
+              - pattern: os.environ.get($NAME, ...)
+              - pattern: os.getenv($NAME, ...)
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: (?i).*(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL).*
+      - pattern: $CFG.api_key(...)
+      - pattern: $OBJ._key
+      - pattern: $OBJ.api_key
+      - pattern: $OBJ._api_key
+      - pattern: $OBJ._token
+      - pattern: $OBJ._secret
+      - pattern: $OBJ._password
+    pattern-sanitizers:
+      - pattern: redact(...)
+      - pattern: redact_provider_text(...)
+      - pattern: error_text(...)
+      - pattern: $R.redact(...)
+      - pattern: $R.redact_provider_text(...)
+      - pattern: $R.error_text(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+    pattern-sinks:
+      - pattern: print(...)
+      - pattern: log(...)
+      - pattern: $O.print(...)
+      - pattern: $O._log(...)
+      - pattern: logging.$LEVEL(...)
+      - pattern: $LOGGER.debug(...)
+      - pattern: $LOGGER.info(...)
+      - pattern: $LOGGER.warning(...)
+      - pattern: $LOGGER.error(...)
+      - pattern: $LOGGER.exception(...)
+      - pattern: sys.stderr.write(...)
+      - pattern: sys.stdout.write(...)
+
+  - id: freefall-config-in-log
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A whole config object or header set is printed or logged. The config
+      carries the key map and base URLs with credentials, and headers carry
+      Authorization. Log the one field you mean (cfg.provider), or pass the
+      text through redact.redact().
+    paths:
+      include:
+        - src/freefall/
+    # Taint mode, not f-string patterns: in a file with a match statement
+    # (server/session.py) Semgrep parses f-strings another way and patterns
+    # like f"...{cfg}..." stop matching, silently. The objects are named one
+    # by one, without a metavariable, to stay far from Semgrep's limit of
+    # 10,000 matches per file (also silent).
+    mode: taint
+    options:
+      taint_assume_safe_functions: true  # describe(cfg) is not the config
+    pattern-sources:
+      - pattern: cfg
+      - pattern: config
+      - pattern: self.cfg
+      - pattern: headers
+      - pattern: os.environ
+      - patterns:
+          - pattern-either:
+              - pattern: $WRAP(cfg)
+              - pattern: $WRAP(config)
+              - pattern: $WRAP(self.cfg)
+              - pattern: $WRAP(headers)
+              - pattern: $WRAP(os.environ)
+          - metavariable-regex:
+              metavariable: $WRAP
+              regex: ^(vars|asdict|dataclasses\.asdict|repr|str|dict)$
+    pattern-sanitizers:
+      # One field or one entry is not the whole object.
+      - pattern: cfg.$FIELD
+      - pattern: config.$FIELD
+      - pattern: self.cfg.$FIELD
+      - pattern: headers.$FIELD
+      - pattern: headers[...]
+      - pattern: os.environ.$FIELD
+      - pattern: os.environ[...]
+    pattern-sinks:
+      - pattern: print(...)
+      - pattern: log(...)
+      - pattern: $O.print(...)
+      - pattern: $O._log(...)
+      - pattern: logging.$LEVEL(...)
+      - pattern: $LOGGER.debug(...)
+      - pattern: $LOGGER.info(...)
+      - pattern: $LOGGER.warning(...)
+      - pattern: $LOGGER.error(...)
+      - pattern: $LOGGER.exception(...)
+      - pattern: sys.stderr.write(...)
+      - pattern: sys.stdout.write(...)
+
+  # 3. The brain talks to the network from a short list of modules.
+  - id: freefall-network-outside-allowlist
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A network client is imported in a module that had none. Screen frames
+      and the microphone are in this process, so every place that can open a
+      connection is on a list: providers/, decide/ and live/ (the model
+      endpoints the user configured, checked by safety/egress.py) and the
+      modules excluded in .semgrep/freefall.yml. No remote telemetry or
+      analytics, ever (CONTRIBUTING.md, rule 4). If this one is needed, say
+      where it connects in the pull request and add the module to that list.
+    paths:
+      include:
+        - src/freefall/
+      exclude:
+        - src/freefall/providers/        # planner endpoints (providers/_http.py)
+        - src/freefall/decide/           # safety checker endpoints
+        - src/freefall/live/             # Live endpoints
+        - src/freefall/audio/stt.py           # speech-to-text endpoint
+        - src/freefall/audio/voice.py         # text-to-speech endpoint
+        - src/freefall/audio/local_speech.py  # model download for on-device speech
+        - src/freefall/point/dexter.py   # the user's dexter-server
+        - src/freefall/catalog.py        # provider model lists
+        - src/freefall/update.py         # signed update manifest
+        - src/freefall/redact.py         # reads the proxy settings, opens nothing
+        - src/freefall/cli.py            # doctor: pings, loopback port check
+        - src/freefall/mcp/__init__.py   # local socket to the brain
+        - src/freefall/server/__init__.py  # the brain's own loopback server
+        - src/freefall/server/session.py   # provider errors (httpx exception types)
+        - src/freefall/bench_live.py     # loopback benchmark server
+    pattern-either:
+      - pattern: import httpx
+      - pattern: import requests
+      - pattern: import aiohttp
+      - pattern: import urllib3
+      - pattern: import websockets
+      - pattern: import urllib.request
+      - pattern: import http.client
+      - pattern: import socket
+      - pattern: import smtplib
+      - pattern: import ftplib
+
+  # 4. Hints go into the planner prompt as written.
+  - id: freefall-unfenced-hint
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A new hint for the planner prompt. Hints are appended to the prompt as
+      they are, so text that comes from the screen, an app, a tool, a file or
+      another model must not be able to pass for instructions. Fence it the
+      way memory_hint and history_hint do (server/session.py: markers
+      stripped from the text, then wrapped and labelled untrusted data), or,
+      for one short value, label it `untrusted` in the hint. A fixed string
+      belongs in a CONSTANT.
+    paths:
+      include:
+        - src/freefall/
+    patterns:
+      - pattern-either:
+          - pattern: $B.hints.append($HINT)
+          - pattern: $B.hints.extend($HINT)
+          - pattern: $B.hints.insert($I, $HINT)
+          - pattern: $B.hints += $HINT
+          - pattern: $B.private_hints.append($HINT)
+          - pattern: $B.private_hints.extend($HINT)
+      # Fenced by a helper, labelled, or a constant.
+      - pattern-not-inside: |
+          $HINT = memory_hint(...)
+          ...
+      - pattern-not-inside: |
+          $HINT = history_hint(...)
+          ...
+      - pattern-not-inside: |
+          $HINT = routines.handoff(...)
+          ...
+      - metavariable-pattern:
+          metavariable: $HINT
+          patterns:
+            - pattern-not-regex: untrusted
+            - pattern-not-regex: ^[A-Z][A-Z0-9_]*$
+            # On main when this rule was written (the Guide's own history).
+            - pattern-not-regex: ^"Earlier in this conversation \(oldest first\)
+      # Also on main when this rule was written, kept as they are (not
+      # reviewed here; the first one puts an accessibility label in a hint
+      # without a label).
+      - pattern-not: 'self.hints.append(f"Element under the cursor: {...}")'
+      - pattern-not: 'self.hints.append(f"User most likely means: {...}{...}")'
+      - pattern-not: $B.hints.extend(self.draw_notes)
+
+  # 4b. App text reaches a prompt only with a label. Rule 4 looks at planner
+  # hints by shape; this one follows the text itself, from the calls that
+  # return what an app wrote (accessibility names, values, element state) to
+  # every list or call that ends up in a model's input: the planner's hints,
+  # feedback and confirmed lines, a message, a decider question, a Live tool
+  # result. Semgrep follows a value inside one function only. Not covered,
+  # because the text crosses a function, a container or the wire first:
+  #   - the element table (ElementTable.lines -> prompt.build_context), which
+  #     gets one "app text is untrusted" heading for the whole table;
+  #   - a client's error text and observed values (res.error in loop.py),
+  #     and the pointer lane's result.detail;
+  #   - labels collected in a list and used later (Brain.ground_target, the
+  #     options of a decider question in live/resolve.py).
+  - id: freefall-app-text-in-prompt
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Text from an app (an accessibility name, a value, an element's state)
+      goes into a model's input here without a label. A window title or a
+      button name can be written by whoever made the page on screen, so it
+      must not pass for instructions: say `untrusted` in the same string
+      (`f"Target element (untrusted app text): {what}"`, safety/gate.py), or
+      fence it the way memory_hint and history_hint do (server/session.py).
+    paths:
+      include:
+        - src/freefall/
+    mode: taint
+    pattern-sources:
+      - pattern: element_describe(...)
+      - pattern: element_name(...)
+      - pattern: element_names(...)
+      - pattern: element_text(...)
+      - pattern: describe_command(...)
+      - pattern: $TABLE.state_text(...)
+      - pattern: $ELEMENT.label()
+      - pattern: $S.ax_chain(...)
+      - pattern: $EL.get("value")
+      - pattern: $EL.get("name")
+      - pattern: $EL.get("title")
+      - pattern: $EL["value"]
+      - pattern: $EL["name"]
+      - pattern: $EL["title"]
+    pattern-sanitizers:
+      # Labelled in the same string, or fenced by a helper.
+      # Any expression that says so, not an f-string pattern: in a file
+      # with a match statement (server/session.py) Semgrep reads strings
+      # another way and a pattern like f"...untrusted..." stops matching.
+      - patterns:
+          - pattern: $TEXT
+          - metavariable-regex:
+              metavariable: $TEXT
+              regex: (?s).*untrusted.*
+      - pattern: memory_hint(...)
+      - pattern: history_hint(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $B.hints.append(...)
+              - pattern: $B.hints.extend(...)
+              - pattern: $B.private_hints.append(...)
+              - pattern: $B.feedback.append(...)
+              - pattern: $B.feedback.extend(...)
+              - pattern: $B.confirmed.append(...)
+              - pattern: $B.notes.append(...)
+              - pattern: Message(...)
+              - pattern: $D.decide(...)
+              - pattern: $B._decide(...)
+              - pattern: $L.send_tool_result(...)
+              - pattern: $L.send_text(...)
+          # On main when this rule was written, kept as it is (not reviewed
+          # here): `inspect` answers with accessibility labels, no label.
+          - pattern-not: '$B.feedback.append(f"AX at inspect {...} center: " + ...)'
+
+  # 5. New processes start from a short list of modules, never through a shell.
+  - id: freefall-subprocess-outside-allowlist
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A new place that starts a process. The brain reads the screen and takes
+      text from apps and models, so every module that can run a program is on
+      a list (the excludes of this rule in .semgrep/freefall.yml). Use a fixed
+      argv with an absolute path or a known tool, never text from a model, and
+      add the module to that list in the same pull request.
+    paths:
+      include:
+        - src/freefall/
+      exclude:
+        - src/freefall/accounts.py          # the user's agent CLIs (codex, claude): login state
+        - src/freefall/act/focus.py         # lsappinfo, open -b (fixed paths)
+        - src/freefall/bench_live.py        # benchmark: say, afconvert, the fixture app
+        - src/freefall/cli.py               # doctor: security, fixed argv
+        - src/freefall/providers/chatgpt.py # the codex app-server the user installed
+    pattern-either:
+      - pattern: subprocess.$F(...)
+      - pattern: asyncio.create_subprocess_exec(...)
+      - pattern: asyncio.create_subprocess_shell(...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: os.posix_spawn(...)
+      - pattern: os.posix_spawnp(...)
+      - pattern: os.startfile(...)
+      - pattern: pty.spawn(...)
+      - patterns:
+          - pattern: os.$F(...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(exec|spawn)[lv]p?e?$
+
+  - id: freefall-shell
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A command line run through a shell. No module of the brain does this:
+      with shell=True (or os.system, os.popen, create_subprocess_shell) one
+      quote in a file name, a window title or a model's answer becomes a
+      command. Pass an argv list.
+    paths:
+      include:
+        - src/freefall/
+    pattern-either:
+      - pattern: $F(..., shell=True, ...)
+      - pattern: asyncio.create_subprocess_shell(...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+
+  # ------------------------------------------------------------------
+  # The clients (clients/ in Rust, app/ in Swift) have their own executors:
+  # the brain decides, the client posts the input. The same three promises,
+  # one rule per language. Semgrep's Swift parser is experimental: it reads
+  # every file under app/Sources (five statements in three files are
+  # skipped, four of them `nonisolated(unsafe)`), but not the Swift Testing
+  # macros, so the Swift rules look at app/Sources only.
+
+  # 6a. Rust clients: input is posted by the input backends only.
+  - id: freefall-client-os-input
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      This posts input to the OS (or acts on a UI element) from outside the
+      client's input backends. On Windows that is win/input.rs (SendInput,
+      PostMessageW) and win/ax.rs (UI Automation); on Linux x11.rs (XTest),
+      portal_dbus.rs (RemoteDesktop portal) and atspi_dbus.rs (AT-SPI). They
+      are reached through core's Input and Ax traits, after the runner's stop
+      check and with the event tag that tells the agent's input from the
+      user's. Add an event to the plan and let the backend post it.
+    paths:
+      include:
+        - clients/
+      exclude:
+        - clients/windows/src/win/input.rs    # SendInput, PostMessageW
+        - clients/windows/src/win/ax.rs       # UI Automation patterns
+        - clients/linux/src/x11.rs            # XTest
+        - clients/linux/src/portal_dbus.rs    # RemoteDesktop portal
+        - clients/linux/src/atspi_dbus.rs     # AT-SPI actions
+        - clients/*/tests/                    # end-to-end tests play the user (Esc twice)
+    pattern-either:
+      - pattern: SendInput(...)
+      - pattern: PostMessageW(...)
+      - pattern: PostMessageA(...)
+      - pattern: SendMessageW(...)
+      - pattern: SendMessageA(...)
+      - pattern: SendMessageTimeoutW(...)
+      - pattern: SendNotifyMessageW(...)
+      - pattern: keybd_event(...)
+      - pattern: mouse_event(...)
+      - pattern: SetCursorPos(...)
+      - pattern: $X.xtest_fake_input(...)
+      - pattern: $X.warp_pointer(...)
+      # UI Automation patterns, as method calls (`UiaAct::SetValue(..)` is a plan, not an act).
+      - pattern-regex: (?m)([\w)?]|^\s*)\.(Invoke|Toggle|Select|Expand|Collapse|SetValue|DoDefaultAction|SetFocus)\(
+      # D-Bus methods that post input, by name: the RemoteDesktop portal and AT-SPI.
+      - pattern-regex: '"(Notify(Pointer|Keyboard|Touch)\w*|DoAction|InsertText|SetTextContents)"'
+      # Crates that post input.
+      - pattern-regex: \b(enigo|uinput|evdev|rdev|autopilot|inputbot|mouse_rs)::\w
+
+  # 6b. Rust clients: one connection, to the brain.
+  - id: freefall-client-network
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      A new socket in a client. The clients hold the screen and the
+      keyboard, and talk to one place: the brain, over the WebSocket in
+      core/src/transport.rs (windows/src/brain.rs only asks whether the
+      loopback port answers). No telemetry, no update check, no second
+      endpoint from a client (CONTRIBUTING.md, rule 4). If this one is
+      needed, say where it connects in the pull request and add the module
+      to this rule's list in .semgrep/freefall.yml.
+    paths:
+      include:
+        - clients/
+      exclude:
+        - clients/core/src/transport.rs   # the WebSocket to the brain
+        - clients/windows/src/brain.rs    # is the brain's loopback port open
+        - clients/*/tests/                # loopback fakes
+    pattern-either:
+      - pattern: TcpStream::$F(...)
+      - pattern: TcpListener::$F(...)
+      - pattern: UdpSocket::$F(...)
+      - pattern: UnixStream::$F(...)
+      - pattern: UnixListener::$F(...)
+      - pattern: UnixDatagram::$F(...)
+      - pattern: std::net::$T::$F(...)
+      - pattern: std::os::unix::net::$T::$F(...)
+      - pattern: tungstenite::connect(...)
+      - pattern: tungstenite::client::$F(...)
+      - pattern: tungstenite::accept(...)
+      # HTTP and socket crates the workspace does not have.
+      - pattern-regex: \b(reqwest|ureq|hyper|isahc|attohttpc|surf|curl|socket2|tokio::net|async_std::net|native_tls|rustls)::\w
+
+  # 6c. Rust clients: no new processes.
+  - id: freefall-client-process
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      A client starts a process here. Only windows/src/brain.rs does (the
+      brain itself, a fixed argv). The clients take lines from the brain,
+      which takes text from the screen and from models, so nothing in a
+      client may turn text into a program to run. If this one is needed,
+      use a fixed argv and add the module to this rule's list in
+      .semgrep/freefall.yml in the same pull request.
+    paths:
+      include:
+        - clients/
+      exclude:
+        - clients/windows/src/brain.rs   # starts the brain (python -m freefall), fixed argv
+        - clients/*/tests/               # start the brain and the fixture app
+    patterns:
+      - pattern-either:
+          - pattern: Command::new($PROGRAM)  # one argument: std's, not the protocol's Command
+          - pattern: std::process::Command::new(...)
+          - pattern: process::Command::new(...)
+          - pattern: CreateProcessW(...)
+          - pattern: CreateProcessA(...)
+          - pattern: CreateProcessAsUserW(...)
+          - pattern: ShellExecuteW(...)
+          - pattern: ShellExecuteA(...)
+          - pattern: ShellExecuteExW(...)
+          - pattern: WinExec(...)
+          - pattern: libc::fork(...)
+          - pattern: libc::system(...)
+          - pattern: libc::popen(...)
+          - pattern: libc::posix_spawn(...)
+          - pattern: libc::posix_spawnp(...)
+          - pattern: libc::execv(...)
+          - pattern: libc::execve(...)
+          - pattern: libc::execvp(...)
+      # A unit test may start a child to have a process id to look at (win/probe.rs).
+      - pattern-not-inside: |
+          mod tests { ... }
+
+  # 7a. Swift app: input is posted by EventPoster and AX only.
+  - id: freefall-app-os-input
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      This posts an event to the OS or acts on an accessibility element from
+      outside FreefallClient/EventPoster.swift and FreefallClient/AX.swift.
+      Executor.swift runs a command through those two, so dry run and guide
+      record instead of posting, the stop check comes first and every posted
+      event carries the tag that tells the agent's input from the user's.
+      Add the event to the plan (FreefallCore/EventPlan.swift) and let the
+      executor post it.
+    paths:
+      include:
+        - app/Sources/
+      exclude:
+        - app/Sources/FreefallClient/EventPoster.swift  # CGEvent post, postToPid
+        - app/Sources/FreefallClient/AX.swift           # AX press and set value
+    patterns:
+      - pattern-either:
+          - pattern: "$E.post(tap: $TAP)"
+          - pattern: $E.postToPid($PID)
+          - pattern: "$E.tapPostEvent(...)"
+          - pattern: CGEventPost(...)
+          - pattern: CGEventPostToPid(...)
+          - pattern: CGWarpMouseCursorPosition(...)
+          - pattern: CGDisplayMoveCursorToPoint(...)
+          - pattern: IOHIDPostEvent(...)
+          - pattern: AXUIElementPerformAction(...)
+          - pattern: AXUIElementSetAttributeValue(...)
+      # Not input: asks a browser to build its accessibility tree (SecureFieldMask.swift).
+      - pattern-not: AXUIElementSetAttributeValue($APP, manualAccessibility, ...)
+
+  # 7b. Swift app: network from a short list of files.
+  - id: freefall-app-network
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      A network client in a file of the app that had none. The app holds
+      the screen, the microphone and the keys, so every file that can open a
+      connection is on a list (the excludes of this rule in
+      .semgrep/freefall.yml): the WebSocket to the brain, speech, the key
+      check and loopback port checks. No telemetry or analytics, ever
+      (CONTRIBUTING.md, rule 4). If this one is needed, say where it
+      connects in the pull request and add the file to that list.
+    paths:
+      include:
+        - app/Sources/
+      exclude:
+        - app/Sources/FreefallClient/BrainConnection.swift  # the WebSocket to the brain
+        - app/Sources/FreefallClient/BrainProcess.swift     # is the brain's loopback port taken
+        - app/Sources/FreefallClient/Speech.swift           # text-to-speech endpoint
+        - app/Sources/FreefallCore/KeyCheck.swift           # builds the key check request
+        - app/Sources/FreefallApp/OnboardingAgentStep.swift # sends the key check
+        - app/Sources/FreefallApp/SelfTest.swift            # a free loopback port for the self test
+    pattern-either:
+      - pattern: URLSession(...)
+      - pattern: URLSession.shared
+      - pattern: URLRequest(...)
+      - pattern: NSURLConnection(...)
+      - pattern: NWConnection(...)
+      - pattern: NWListener(...)
+      - pattern: NWBrowser(...)
+      - pattern: socket(...)
+      - pattern: CFSocketCreate(...)
+      - pattern: CFStreamCreatePairWithSocketToHost(...)
+      - pattern: WKWebView(...)
+
+  # 7c. Swift app: processes start from a short list of files.
+  - id: freefall-app-process
+    languages: [swift]
+    severity: ERROR
+    message: >-
+      A new place in the app that starts a process, opens an app or runs a
+      script. Every file that does is on a list (the excludes of this rule
+      in .semgrep/freefall.yml). Use a fixed executable and argv, never text
+      from the brain, a model or the screen, and add the file to that list
+      in the same pull request.
+    paths:
+      include:
+        - app/Sources/
+      exclude:
+        - app/Sources/FreefallClient/BrainProcess.swift    # starts the brain
+        - app/Sources/FreefallClient/Executor.swift        # `open`: NSWorkspace.openApplication, after the gate
+        - app/Sources/FreefallCore/AgentAccounts.swift     # the user's agent CLIs: login state
+        - app/Sources/FreefallCore/UpdateCheck.swift       # codesign, spctl
+        - app/Sources/FreefallCore/UpdateInstall.swift     # hdiutil, ditto, codesign
+        - app/Sources/FreefallApp/ChatGPTPlanOption.swift  # codex login status
+        - app/Sources/FreefallApp/SpeechModel.swift        # brain CLI: speech model state
+        - app/Sources/FreefallApp/UpdateController.swift   # relaunch after an update; release notes
+        - app/Sources/FreefallApp/AppState.swift           # opens System Settings panes
+    pattern-either:
+      - pattern: Process()
+      - pattern: Process.run(...)
+      - pattern: NSTask()
+      - pattern: posix_spawn(...)
+      - pattern: posix_spawnp(...)
+      - pattern: system(...)
+      - pattern: popen(...)
+      - pattern: execv(...)
+      - pattern: execve(...)
+      - pattern: execvp(...)
+      - pattern: fork()
+      - pattern: NSAppleScript(...)
+      - pattern: NSUserScriptTask(...)
+      - pattern: NSUserAppleScriptTask(...)
+      - pattern: OSAScript(...)
+      - pattern: NSWorkspace.shared.open(...)
+      - pattern: $W.openApplication(...)
+      - pattern: $W.launchApplication(...)

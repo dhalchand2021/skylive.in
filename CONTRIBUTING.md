@@ -56,6 +56,34 @@ timeout on every job, no `continue-on-error`. A test that cannot pass on
 Windows yet is skipped by name in `tests/conftest.py` with its reason and
 issue, never the whole job.
 
+CI also runs Freefall's own Semgrep rules (`.semgrep/freefall.yml`, job
+`semgrep`). In the brain: input that skips the safety gate, keys in a log, a
+network client or a new process in a module that had none, a prompt hint
+without a fence, text from an app in a model's input without an `untrusted`
+label. In the Rust clients and the Swift app: input posted from
+outside the input backends, a new socket, a new process. A finding is a
+question for the review: if the new code is right, add its module to the
+rule's list in the same pull request. To run them before you push (Docker, no
+network needed):
+
+```bash
+docker run --rm --network none -v "$PWD:/src:ro" -w /src "$(sed -n 's/^FROM //p' .semgrep/Dockerfile)" \
+  semgrep scan --metrics=off --disable-version-check --error --config .semgrep/freefall.yml .
+```
+
+### Pull requests that overlap
+
+The `PR triage` workflow runs `scripts/pr_triage.py` once a day and lists open
+pull requests that look like the same work (the same issue closed, the same
+files under similar titles, or two authors joined by a reference who change
+the same function). Rules only, no model, and read-only: the report is in the
+run's summary. It lists facts; a maintainer decides. A pull request with the
+`not-duplicate` label is left out. With the repository variable
+`TRIAGE_WRITE=1` it also adds a `possible-duplicate` label and one comment per
+group (the names are variables, see the workflow). A manual run can read
+another public repository (`gh workflow run pr-triage.yml -f repo=OWNER/NAME`,
+for a fork that looks at its upstream); it never writes there.
+
 
 ## How we review contributions
 

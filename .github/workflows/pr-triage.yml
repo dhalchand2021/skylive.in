@@ -1,0 +1,112 @@
+# Open pull requests that look like the same work, as a report: daily and by
+# hand. Rules only, no model (scripts/pr_triage.py). It reads the pull requests
+# over the API and never checks out, builds or runs their code; the checkout
+# is the default branch, for the script. Never runs on pull request events,
+# so nothing a contributor pushes can start it or change what it runs.
+#
+# Read-only unless the repository variable TRIAGE_WRITE is 1. Then a second
+# job, the only one with a write token, labels the pull requests of each likely
+# duplicate group and keeps one comment per group. Its only input is plan.json:
+# pull request numbers, nothing a contributor wrote. Optional variables:
+# TRIAGE_LABEL (default possible-duplicate), TRIAGE_KINDS (duplicate, or
+# duplicate,overlap), TRIAGE_SKIP_LABEL (default not-duplicate: a pull request
+# with this label is left out of the next reports).
+#
+# The report can read another public repository: the `repo` input of a manual
+# run, or the variable TRIAGE_REPO (a fork that reads its upstream). That is
+# reading only. The write job runs only when the report is about this
+# repository, and always writes here.
+name: PR triage
+
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Repository to read, OWNER/NAME (default: this one). Another repository is read only."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-triage
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: report
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read        # the script, from the default branch
+      pull-requests: read   # the open pull requests
+      issues: read          # who names the issues they close
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Group the open pull requests (reads only)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIAGE_REPO: ${{ inputs.repo || vars.TRIAGE_REPO || github.repository }}
+          TRIAGE_SKIP_LABEL: ${{ vars.TRIAGE_SKIP_LABEL }}
+        run: |
+          mkdir -p .scratch/triage/plan
+          python scripts/pr_triage.py report --repo "$TRIAGE_REPO" \
+            --md .scratch/triage/report.md --json .scratch/triage/triage.json \
+            --plan .scratch/triage/plan/plan.json
+          # A job summary holds 1 MiB; the full report is in the artifact.
+          head -c 900000 .scratch/triage/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pr-triage-report
+          path: |
+            .scratch/triage/report.md
+            .scratch/triage/triage.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pr-triage-plan
+          path: .scratch/triage/plan/plan.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Off by default. The one job with a write token: it has the script from the
+  # default branch and plan.json, and no pull request text. Never for a report
+  # about another repository: its numbers mean other pull requests here.
+  write:
+    name: write
+    needs: report
+    if: vars.TRIAGE_WRITE == '1' && (inputs.repo || vars.TRIAGE_REPO || github.repository) == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read         # the script, from the default branch
+      pull-requests: write   # label a pull request, comment on it
+      issues: write          # labels and comments go through the issues API
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: pr-triage-plan
+          path: .scratch/triage/plan
+      - name: Label each group and keep one comment on its oldest pull request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIAGE_LABEL: ${{ vars.TRIAGE_LABEL }}
+          TRIAGE_KINDS: ${{ vars.TRIAGE_KINDS }}
+        run: python scripts/pr_triage.py apply --repo "$GITHUB_REPOSITORY" --plan .scratch/triage/plan/plan.json
