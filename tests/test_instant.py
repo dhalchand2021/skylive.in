@@ -597,3 +597,14 @@ def test_mandarin_open_strips_modal_particles_and_routes_new_window_to_planner()
         "打开另一个浏览器",
     ):
         assert instant.match(phrase, platform="windows") is None, phrase
+
+
+def test_windows_notepad_new_tab_and_close_tab_shortcuts():
+    assert instant.match("新建标签页。", platform="windows", app="Notepad").keys == ("control", "n")
+    assert instant.match("new tab", platform="windows", app=r"C:\Windows\System32\notepad.exe").keys == ("control", "n")
+    assert instant.match("关闭标签页。", platform="windows", app="记事本").keys == ("control", "w")
+    assert instant.match("close tab", platform="windows", app="notepad.exe").keys == ("control", "w")
+    # Browsers keep Ctrl+T / Ctrl+W; non-Windows Notepad and browser-only reload stay unaffected.
+    assert instant.match("新建标签页。", platform="windows", app="Google Chrome").keys == ("control", "t")
+    assert instant.match("新建标签页。", platform="macos", app="Notepad") is None
+    assert instant.match("刷新页面。", platform="windows", app="Notepad") is None

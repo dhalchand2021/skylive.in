@@ -930,6 +930,8 @@ async def _run_async(args, cfg: Config) -> int:
             adaptive_reasoning=getattr(cfg, "adaptive_reasoning", False),
             reasoning_effort=getattr(cfg, "reasoning_effort", ""),
             reasoning_effort_high=getattr(cfg, "reasoning_effort_high", "medium"),
+            turn_history=getattr(cfg, "turn_history", 4),
+            compare_prev_frame=getattr(cfg, "compare_prev_frame", True),
         ),
     )
 

@@ -409,6 +409,22 @@ _BROWSER_FAMILY = (
 _BROWSER_DISPLAY_NAME = re.compile(_BROWSER_FAMILY + r"(?:\s.*)?")
 
 
+def is_notepad(app: str | None, *, platform: str | None = None) -> bool:
+    """True when `app` is Windows Notepad (where Ctrl+N opens a new tab and Ctrl+W closes it)."""
+    if not isinstance(app, str) or resolve_platform(platform) != "windows":
+        return False
+    name = app.strip().lower()
+    if "\\" in name or "/" in name:
+        if name.endswith(("\\", "/")):
+            return False
+        path = PureWindowsPath(name)
+        if not path.is_absolute() or path.suffix != ".exe":
+            return False
+        name = path.name
+    name = name.removesuffix(".exe").strip()
+    return name in {"notepad", "记事本"}
+
+
 def is_browser(app: str | None, *, platform: str | None = None) -> bool:
     """True when `app` (a reported or target app name) is a known web browser."""
     if not isinstance(app, str):
@@ -629,6 +645,9 @@ def match(
     if not any(q in s for q in "\"'“”‘«»"):
         m = _SHORTCUT.match(low.lstrip("¡¿").strip())
         if m and m.lastgroup:
+            if m.lastgroup in ("new_tab", "close_tab") and is_notepad(app, platform=platform):
+                keys = ("control", "n") if m.lastgroup == "new_tab" else ("control", "w")
+                return Intent("press", keys=keys)
             if m.lastgroup in BROWSER_ONLY and not is_browser(app, platform=platform):
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.

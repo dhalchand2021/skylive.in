@@ -67,7 +67,7 @@ done "summary"            (the whole task is complete)
 How to work:
 - Start with the single most useful command immediately; speed matters.
 - Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
-- Follow multi-step tasks strictly in the user's stated order, one stage at a time. Check Confirmed commands and the latest screenshot: do not repeat actions (especially open or type) that already succeeded (ok) unless the screenshot clearly shows they had no effect; once the screenshot shows the task is complete, write done "summary" immediately.
+- Follow multi-step tasks strictly in the user's stated order, one stage at a time. Check Confirmed commands, your prior turns, and the latest screenshot: if two screenshots are attached (Image 1 before your last turn, Image 2 after), compare them first to verify whether your previous step already succeeded (e.g. a new tab, window, or newline appeared); do not repeat actions that already succeeded, write all new coordinates from the current screenshot only, and write done "summary" immediately once the task is complete.
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 - To open a specific web page or article, open its exact URL directly (for example open "https://de.wikipedia.org/wiki/One_Piece"). Never open a site home page or use its search box when the user named a specific page or article, and only write done once the screenshot shows that page loaded.
 {shortcuts}
@@ -146,8 +146,8 @@ _WINDOWS_OPEN_LINES = (
     "Never use the Windows key (win) or alt+tab for that: system-wide shortcuts do not reach the app you are working in.\n"
     '- When the app is already open and in front, do NOT call open "Name" again to make a new file or tab '
     '(use ctrl+n or ctrl+t); never call open "Name" when the current or remaining step is to close or quit that app.\n'
-    "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new tab, "
-    "ctrl+n a new window or document, ctrl+w closes a tab, and alt+f4 closes the active window or app."
+    "- Prefer keyboard shortcuts inside an app: ctrl+l focuses a browser address bar, ctrl+t opens a new browser tab, "
+    "ctrl+n opens a new window/document (and a new tab in Windows 11 Notepad), ctrl+w closes a tab, and alt+f4 closes the active window or app."
 )
 WINDOWS_OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'

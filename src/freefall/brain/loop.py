@@ -239,6 +239,12 @@ class BrainConfig:
     reasoning_effort_high: str = "medium"
     # Windows built-in WinRT OCR grounding supplementing absent/sparse UIA tables.
     ocr_assist: bool = True
+    # Prior turns within one task included as lightweight text-only user/assistant
+    # chat messages before the current user turn (0 keeps legacy 2-message prompts).
+    turn_history: int = 0
+    # Attach the pre-action screenshot (Image 1) beside the current screen (Image 2)
+    # when frames_per_turn == 1 and a previous mutating turn visibly changed the screen.
+    compare_prev_frame: bool = True
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -691,6 +697,12 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        # Lightweight within-task multi-turn text history and pre-action visual baseline.
+        self._turn_history: list[tuple[str, str]] = []
+        self._prev_turn_frame: Frame | None = None
+        self._prev_turn_cmds: list[str] = []
+        self._prev_turn_mutated = False
+        self._turn_emitted: list[str] = []
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -2037,6 +2049,22 @@ class Brain:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
         frame = frames[-1]
+        prev_frame = self._prev_turn_frame
+        prev_cmds = list(self._prev_turn_cmds)
+        compare_prev = (
+            self.cfg.compare_prev_frame
+            and not self.cfg.guide
+            and not self.cfg.dry_run
+            and self.cfg.frames_per_turn == 1
+            and not self.extra_images
+            and self._prev_turn_mutated
+            and prev_frame is not None
+            and prev_frame.seq != frame.seq
+            and prev_frame.jpeg != frame.jpeg
+            and (prev_frame.width, prev_frame.height) == (frame.width, frame.height)
+        )
+        if compare_prev:
+            frames = [prev_frame, frame]
         self.draw_budget.new_turn()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
@@ -2090,7 +2118,36 @@ class Brain:
                     )
                 except Exception:
                     ocr_hint = ""
-        turn_hints = [*self.hints, ocr_hint] if ocr_hint else self.hints
+        diff_hint = ""
+        if compare_prev:
+            ran = "; ".join(prev_cmds[-6:]) if prev_cmds else "previous turn"
+            diff_hint = (
+                f"Visual diff (2 screenshots attached): Image 1 is the screen BEFORE your previous turn ({ran}); "
+                "Image 2 is the CURRENT screen AFTER those actions. Compare Image 1 vs Image 2 first: if the "
+                "screen change shows your previous action already completed the user's request (for example, a "
+                'new tab/window/line appeared or text changed), write done "summary" immediately instead of '
+                "clicking or pressing again. Write ALL new X Y coordinates from Image 2 ONLY."
+            )
+        turn_hints = list(self.hints)
+        if diff_hint:
+            turn_hints.append(diff_hint)
+        if ocr_hint:
+            turn_hints.append(ocr_hint)
+        logged_hints = [h for h in self.hints if h not in self.private_hints]
+        if diff_hint:
+            logged_hints.append(diff_hint)
+        notes_target = self.notes_app() if self.app_notes else None
+        app_notes_for_turn = (
+            self.app_notes.for_app(notes_target, windows=resolve_platform(self.cfg.platform) == "windows")
+            if self.app_notes
+            else None
+        )
+        if self.cfg.background:
+            front_app = None
+        elif self.app_notes is not None and type(self).notes_app is Brain.notes_app:
+            front_app = notes_target
+        else:
+            front_app = self.frontmost_app()
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
@@ -2110,17 +2167,13 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app(), windows=resolve_platform(self.cfg.platform) == "windows")
-            if self.app_notes
-            else None,
-            frontmost_app=self.frontmost_app() if not self.cfg.background else None,
+            app_notes=app_notes_for_turn,
+            frontmost_app=front_app,
         )
         context = build_context(**parts)
         # Private hints (the user's memory), per-app notes, and raw OCR screen snippets
         # reach the model for this turn only and stay out of run logs.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
+        logged = build_context(**{**parts, "hints": logged_hints, "app_notes": None})
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
@@ -2137,7 +2190,13 @@ class Brain:
         )
         if note := getattr(self.provider, "planner_note", ""):
             prompt += "\n" + note
-        messages = [Message("system", prompt), Message("user", context)]
+        history_cap = min(max(0, self.cfg.turn_history), 12)
+        history_msgs: list[Message] = []
+        if history_cap > 0 and self._turn_history:
+            for hist_user, hist_assistant in self._turn_history[-history_cap:]:
+                history_msgs.append(Message("user", hist_user))
+                history_msgs.append(Message("assistant", hist_assistant))
+        messages = [Message("system", prompt), *history_msgs, Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
             f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
@@ -2151,6 +2210,8 @@ class Brain:
             context=logged,
             elements=len(table) if table else 0,
             ocr_lines=ocr_hint.count("\n") if ocr_hint else 0,
+            history_turns=len(history_msgs) // 2,
+            compare_prev=compare_prev,
         )
 
         parser = LineParser(
@@ -2234,6 +2295,7 @@ class Brain:
                     p = windows_button_press(p, self.table)
                 n_cmds += 1
                 self._turn_commands = n_cmds  # a line went to the dispatcher: this turn is never planned again
+                self._turn_emitted.append(p.as_written)
                 t = ActionTiming(
                     turn=turn,
                     index=n_cmds,
@@ -2357,6 +2419,19 @@ class Brain:
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
         )
+        if n_cmds > 0 and self._turn_emitted:
+            self._prev_turn_frame = frame
+            self._prev_turn_cmds = list(self._turn_emitted)
+            self._prev_turn_mutated = self._turn_mutated
+            if history_cap > 0:
+                front_part = f", frontmost={plain_note(front_app)}" if front_app else ""
+                hist_user = (
+                    f"Turn {turn} of {self.cfg.max_turns} (screen {frame.width}x{frame.height}{front_part}, "
+                    f"frame #{frame.seq}). Task: {self.task}"
+                )
+                hist_assistant = "\n".join(self._turn_emitted[:12])
+                self._turn_history.append((hist_user, hist_assistant))
+                del self._turn_history[:-history_cap]
         if n_cmds == 0 and not cut and not skipped:
             # Name the first ignored line: a model that writes a shell line or a
             # menu name every turn otherwise never learns why nothing ran.
@@ -2745,6 +2820,10 @@ class Brain:
         await self.ground_target(utterance, self.ring.newest() or first)
         self._action_acknowledged = False
         self._task_opened = set()
+        self._turn_history = []
+        self._prev_turn_frame = None
+        self._prev_turn_cmds = []
+        self._prev_turn_mutated = False
         result = RunResult("max_turns")
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
@@ -2796,6 +2875,7 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs = set()
             self._turn_actions, self._turn_keys, self._repeat_blocked = [], [], []
+            self._turn_emitted = []
             self._turn_opened = set()
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False

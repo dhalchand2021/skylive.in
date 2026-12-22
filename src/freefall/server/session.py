@@ -1047,6 +1047,8 @@ class Session:
                 reasoning_effort=getattr(cfg, "reasoning_effort", ""),
                 reasoning_effort_high=getattr(cfg, "reasoning_effort_high", "medium"),
                 ocr_assist=getattr(cfg, "ocr_assist", True),
+                turn_history=getattr(cfg, "turn_history", 4),
+                compare_prev_frame=getattr(cfg, "compare_prev_frame", True),
             ),
         )
         b.task_mode = task_mode

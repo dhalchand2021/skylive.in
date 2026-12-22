@@ -963,3 +963,96 @@ def test_stubborn_frontmost_reopen_still_stops_as_stuck():
     assert result.status == "stuck"
     assert opens == 1
     assert result.turns == 3
+
+
+def test_multiturn_text_history_and_before_after_frame_comparison():
+    from freefall.providers import anthropic, gemini, openai_compatible
+
+    scripts = [
+        "click 900 32 left\n",
+        "click 1100 32 left\n",
+        "wait 10\n",
+        'done "opened new tab"\n',
+    ]
+    brain, provider, _, _ = _live(
+        scripts,
+        decider=FakeDecider({"risk": 0, "step_done": 0.9}),
+        max_turns=5,
+        early_done_threshold=None,
+        turn_history=2,
+        compare_prev_frame=True,
+    )
+    brain.frontmost_app = lambda: "Notepad"
+    captured_frames: list[list[Frame]] = []
+    orig_stream = provider.stream
+
+    async def spy_stream(messages, *, images=(), **kwargs):
+        captured_frames.append(list(images))
+        async for chunk in orig_stream(messages, images=images, **kwargs):
+            yield chunk
+
+    provider.stream = spy_stream
+    orig_execute = brain.executor.execute
+    step = {"n": 0}
+
+    async def fake_execute(cmd, frame):
+        res = await orig_execute(cmd, frame)
+        step["n"] += 1
+        f = brain.ring.newest()
+        brain.ring.push(
+            Frame(
+                f"frame-bytes-{step['n']}".encode(),
+                f.width,
+                f.height,
+                f.t + 0.2,
+                changed=True,
+            )
+        )
+        return res
+
+    brain.executor.execute = fake_execute
+    result = asyncio.run(brain.run("新建标签页"))
+    assert result.status == "done" and len(provider.calls) == 4
+
+    # Turn 1: stateless 2-message prompt and 1 image (no prior turn).
+    t1_msgs = provider.calls[0]["messages"]
+    assert [m.role for m in t1_msgs] == ["system", "user"]
+    assert provider.calls[0]["images"] == 1
+    assert "Visual diff" not in t1_msgs[-1].content
+
+    # Turn 2: true multi-turn chat [system, user1, assistant1, user2] + 2 images (before vs after).
+    t2_msgs = provider.calls[1]["messages"]
+    assert [m.role for m in t2_msgs] == ["system", "user", "assistant", "user"]
+    assert t2_msgs[2].content == "click 900 32 left"
+    assert "(ok)" not in t2_msgs[2].content  # assistant history keeps clean command DSL only
+    assert provider.calls[1]["images"] == 2
+    assert captured_frames[1][0].jpeg != captured_frames[1][1].jpeg
+    assert "Visual diff (2 screenshots attached)" in t2_msgs[-1].content
+    assert "click 900 32 left" in t2_msgs[-1].content
+
+    # Turn 3: 2 prior turns retained + 2 images after mutating click.
+    t3_msgs = provider.calls[2]["messages"]
+    assert [m.role for m in t3_msgs] == ["system", "user", "assistant", "user", "assistant", "user"]
+    assert provider.calls[2]["images"] == 2
+
+    # Turn 4: turn_history capped at 2 (drops Turn 1), and non-mutating Turn 3 (`wait 10`) sends 1 image only.
+    t4_msgs = provider.calls[3]["messages"]
+    assert [m.role for m in t4_msgs] == ["system", "user", "assistant", "user", "assistant", "user"]
+    assert t4_msgs[2].content == "click 1100 32 left"
+    assert t4_msgs[4].content == "wait 10"
+    assert provider.calls[3]["images"] == 1
+    assert "Visual diff" not in t4_msgs[-1].content
+
+    # All major provider adapters accept the multi-turn messages + 2 images and attach images ONLY to the last user turn.
+    oai = openai_compatible.build_payload("qwen3-vl-plus", t2_msgs, captured_frames[1], 600)
+    assert [m["role"] for m in oai["messages"]] == ["system", "user", "assistant", "user"]
+    assert isinstance(oai["messages"][1]["content"], str)
+    assert sum(1 for p in oai["messages"][-1]["content"] if p["type"] == "image_url") == 2
+
+    ant = anthropic.build_payload("claude", t2_msgs, captured_frames[1], 600)
+    assert [m["role"] for m in ant["messages"]] == ["user", "assistant", "user"]
+    assert sum(1 for p in ant["messages"][-1]["content"] if p["type"] == "image") == 2
+
+    gem = gemini.build_payload(t2_msgs, captured_frames[1], 600, None)
+    assert [m["role"] for m in gem["contents"]] == ["user", "model", "user"]
+    assert sum(1 for p in gem["contents"][-1]["parts"] if "inline_data" in p) == 2

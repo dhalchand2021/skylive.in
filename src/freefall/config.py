@@ -260,6 +260,12 @@ class Config:
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1
+    # Prior turns kept as lightweight text-only user/assistant chat messages within
+    # one task (0 = stateless 2-message prompt; old screenshots are never re-sent).
+    turn_history: int = 4
+    # Attach the previous turn's pre-action screenshot (Image 1) alongside the current
+    # screen (Image 2) when frames_per_turn == 1 and a mutating turn changed the screen.
+    compare_prev_frame: bool = True
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
     # Windows built-in WinRT OCR grounding: supplements sparse UIA element tables
@@ -642,6 +648,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    if cfg.turn_history < 0:
+        raise ConfigError("turn_history must be 0 or more (check FREEFALL_TURN_HISTORY or the config file)")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(

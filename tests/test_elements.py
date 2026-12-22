@@ -437,7 +437,7 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
             await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
             await until(ws, "task.updated", state="done")
             # The replanned turn saw the stale_target feedback.
-            assert "stale_target" in planner.calls[1]["messages"][1].content
+            assert "stale_target" in planner.calls[1]["messages"][-1].content
 
     asyncio.run(run())
 
@@ -467,7 +467,7 @@ def test_windows_background_replans_only_a_refused_insert(monkeypatch, error):
                 return
             second = (await until(ws, "computer.commands"))["cmds"][0]
             assert second["line"] == 'type #2 "hello"' and second["element"]["table"] == "t2"
-            feedback = planner.calls[1]["messages"][1].content
+            feedback = planner.calls[1]["messages"][-1].content
             assert "New field" in feedback and "editable field" in feedback
             await ack(ws, second)
             last = (await until(ws, "computer.commands"))["cmds"][0]
