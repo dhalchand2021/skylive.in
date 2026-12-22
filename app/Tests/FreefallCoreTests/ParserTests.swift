@@ -100,4 +100,20 @@ import Testing
         #expect(Keys.flags(for: ["cmd", "shift"]) == 0x0012_0000)
         #expect(Keys.codes["return"] == 36)
     }
+
+    @Test func rightModifierAliases() {
+        // The Python grammar accepts these spellings and the server passes them
+        // through unchanged, so the Mac parser must accept them too (#2161).
+        #expect(Keys.normalize("rightctrl") == "rightcontrol")
+        #expect(Keys.normalize("rightalt") == "rightoption")
+        #expect(Keys.normalize("rightwin") == "rightcmd")
+        #expect(cmd("press rightctrl+j") == .press(keys: ["rightcontrol", "j"]))
+        #expect(cmd("hold rightalt") == .hold(key: "rightoption"))
+        #expect(cmd("release rightwin") == .release(key: "rightcmd"))
+        // Right-side keys stay distinct from the left-side aliases.
+        #expect(cmd("press ctrl+j") == .press(keys: ["control", "j"]))
+        #expect(cmd("hold alt") == .hold(key: "option"))
+        #expect(cmd("release win") == .release(key: "cmd"))
+        #expect(cmd("press rightcontrol+j") == .press(keys: ["rightcontrol", "j"]))
+    }
 }
