@@ -248,6 +248,9 @@ _WIN_START_WORD = (
     r"""|[-/][\w:]++|"[^"\r\n]*+"))*+\s++['"]?"""
 )
 _WIN_START = rf"(?:{_WIN_START_WORD})?"
+# PowerShell runs a command on the right side of an assignment:
+# `$x = Remove-Item x` deletes x. Accept the assignment as a command start.
+_PS_ASSIGN = r"\$(?:\{[^\r\n{}]+\}|[\w:]+)\s*+=\s*+"
 # Start-Process or start also counts after cmd's @ (echo off for the line),
 # an assignment ($p = Start-Process ...) and the cmd keywords do, call, else
 # and if ... (for /l %i in (1,1,1) do start shutdown /s, if exist x start
@@ -284,7 +287,7 @@ _INVISIBLE_MARKS = (
 )
 _MARKS = re.compile(f"[{_INVISIBLE_MARKS}]")
 WINDOWS_DENY_TEXT = re.compile(
-    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
+    rf"""(?:(?:^|[;&|({{'\r\n"]|{_WIN_SHELL}|{_PS_ASSIGN})(?:\s|[{_INVISIBLE_MARKS}])*+{_WIN_START}"""
     rf"""|{_START_AFTER}{_WIN_START_WORD})"""
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
