@@ -7,7 +7,6 @@ import struct
 import sys
 import time
 import unicodedata
-import logging
 import uuid
 from collections import deque
 from contextlib import AsyncExitStack, contextmanager, suppress
@@ -55,7 +54,6 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
-log = logging.getLogger(__name__)
 
 MAX_MEMORY_CHARS = 2000
 
@@ -1710,7 +1708,7 @@ class Session:
             try:
                 self._mcp_pool = McpClientPool(load_servers(self.cfg.mcp_servers))
             except ValueError as exc:
-                log.warning("mcp_servers ignored: %s", exc)
+                log(f"mcp_servers ignored: {exc}")
                 self.cfg.mcp_servers = []
                 return None
         return self._mcp_pool

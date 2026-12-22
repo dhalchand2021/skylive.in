@@ -40,6 +40,8 @@ class ExternalToolPolicy:
             # Only the argument keys are read, never the values (attacker-controlled text).
             keys = _words(" ".join(args)) if isinstance(args, dict) else []
             if _hit(_words(description), SIDE_EFFECT) or _hit(keys, ("command", "script", "code")):
-                return Verdict("confirm", f"{tool_name} reads, but its description or arguments hint at side effects", risk=0.6)
+                return Verdict(
+                    "confirm", f"{tool_name} reads, but its description or arguments hint at side effects", risk=0.6
+                )
             return Verdict("allow", "read-only tool", risk=0.0)
         return Verdict("confirm", f"unknown effect of {tool_name}", risk=0.8)

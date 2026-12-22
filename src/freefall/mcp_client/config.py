@@ -43,7 +43,9 @@ def _one(raw) -> ServerConfig:
             raise ValueError(f"mcp server {name!r}: empty command")
         if not isinstance(args, (list, tuple)) or not all(isinstance(a, str) for a in args):
             raise ValueError(f"mcp server {name!r}: args must be a list of strings")
-        return ServerConfig(name, "stdio", command=command, args=tuple(args), env=_strs(raw.get("env", {}), "env", name))
+        return ServerConfig(
+            name, "stdio", command=command, args=tuple(args), env=_strs(raw.get("env", {}), "env", name)
+        )
     if transport == "streamable-http":
         url = raw.get("url")
         if not isinstance(url, str) or not url.strip():

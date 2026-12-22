@@ -78,9 +78,9 @@ class PolicyTests(TestCase):
         self.assertEqual(p.assess("").action, "deny")
 
     def test_sanitize(self):
-        out = sanitize("a\x1b[0m\x00b‮" + "y" * 50, 10)
+        out = sanitize("a\x1b[0m\x00b\u202e" + "y" * 50, 10)
         self.assertNotIn("\x1b", out)
-        self.assertNotIn("‮", out)
+        self.assertNotIn("\u202e", out)
         self.assertIn("[truncated", out)
 
 
@@ -96,7 +96,13 @@ class PoolTests(IsolatedAsyncioTestCase):
         os.environ["FREEFALL_TEST_SECRET"] = "s3cret"
         self.addCleanup(os.environ.pop, "FREEFALL_TEST_SECRET", None)
         cfg = [
-            {"name": "fake", "transport": "stdio", "command": sys.executable, "args": [str(script)], "env": {"DECLARED": "yes"}}
+            {
+                "name": "fake",
+                "transport": "stdio",
+                "command": sys.executable,
+                "args": [str(script)],
+                "env": {"DECLARED": "yes"},
+            }
         ]
         self.pool = McpClientPool(load_servers(cfg), call_timeout=30, connect_timeout=30)
 
