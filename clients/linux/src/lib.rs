@@ -37,6 +37,8 @@ pub mod pixels;
 pub mod portal;
 pub mod proc;
 pub mod target;
+#[cfg(any(target_os = "linux", test))]
+mod window;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
@@ -147,18 +149,61 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 }
 
 /// Run against the brain with the real Linux backends.
-pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
-    let real = real_backends(a.mode, a.private.as_deref())?;
+fn run_real(a: &Args, window_title: Option<&str>, output: impl FnMut(String)) -> Result<(), String> {
+    let real = match window_title {
+        Some(title) => window_backends(a.private.as_deref().ok_or("--window-title needs --private APP")?, title)?,
+        None => real_backends(a.mode, a.private.as_deref())?,
+    };
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
+    let gate = Gate::terminal(a.yes).sharing(disclosure(a));
+    let gate = match window_title {
+        Some(title) => gate.window_accessibility().sharing(format!(
+            "Freefall is sharing accessibility data from {title:?} with the brain at {}. \
+             Press Esc twice to stop (on Wayland: the stop shortcut you confirm).",
+            a.brain,
+        )),
+        None => gate,
+    };
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(gate),
         owner_token: None,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+}
+
+const WINDOW_USAGE: &str =
+    "       [--window-title TITLE]  use only the named window's accessibility tree (requires --private APP)";
+
+fn take_window_title(args: Vec<String>) -> Result<(Vec<String>, Option<String>), String> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut title = None;
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        if arg == "--window-title" {
+            if title.is_some() {
+                return Err("--window-title may only be given once".into());
+            }
+            title = Some(
+                it.next()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or("--window-title needs a title")?,
+            );
+            continue;
+        }
+        let has_value = matches!(
+            arg.as_str(),
+            "--brain" | "--text" | "--mode" | "--private" | "--seconds"
+        );
+        rest.push(arg);
+        if has_value {
+            rest.extend(it.next());
+        }
+    }
+    Ok((rest, title))
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -178,6 +223,10 @@ pub fn main() -> i32 {
             return 2;
         }
     };
+    let (args, window_title) = match take_window_title(args) {
+        Ok(split) => split,
+        Err(e) => return runner::exit_code(Err(e)),
+    };
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
     }
@@ -187,10 +236,19 @@ pub fn main() -> i32 {
             eprintln!("{e}");
             if e.starts_with("usage:") || e.contains("\nusage:") {
                 eprintln!("{MAX_WIDTH_USAGE}");
+                eprintln!("{WINDOW_USAGE}");
             }
             return 2;
         }
     };
+    if window_title.is_some() && a.private.is_none() {
+        return runner::exit_code(Err("--window-title needs --private APP".into()));
+    }
+    if window_title.is_some() && a.mode == Mode::Guide {
+        return runner::exit_code(Err(
+            "guide mode needs a screen frame; use dry-run or background with --window-title".into(),
+        ));
+    }
     let print = |line: String| println!("{line}");
     // A run without --text only checks the connection: it builds no screen
     // backend at all (on Wayland that would open the screen-share dialog and
@@ -199,7 +257,7 @@ pub fn main() -> i32 {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
-        run_real(&a, print)
+        run_real(&a, window_title.as_deref(), print)
     };
     runner::exit_code(result)
 }
@@ -214,6 +272,18 @@ pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> 
     {
         let _ = (mode, private);
         Err("the real Linux backends run on Linux only; use --fake here".into())
+    }
+}
+
+fn window_backends(app: &str, title: &str) -> Result<Real, String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::build_window(app, title)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, title);
+        Err("window accessibility runs on Linux only".into())
     }
 }
 
@@ -247,6 +317,37 @@ mod linux {
                 })
             })
             .collect()
+    }
+
+    pub fn build_window(app: &str, title: &str) -> Result<Real, String> {
+        let server = display::detect(&|k| std::env::var(k).ok());
+        let mut source = atspi_dbus::DbusSource::connect()?;
+        let owner = target::resolve_waiting(app, REGISTER_WAIT, REGISTER_POLL, || {
+            atspi_candidates(&mut source, &ProcProbe)
+        })?;
+        let window = crate::atspi::WindowTarget::select(&mut source, owner, &ProcProbe, title)?;
+        let capture = crate::window::WindowCapture::new(source.clone(), Box::new(ProcProbe), window.clone())?;
+        let (monitor, tx) = ChannelMonitor::new();
+        let monitor_result = match server {
+            DisplayServer::X11 => x11::start_monitor(tx),
+            DisplayServer::Wayland => portal_dbus::start_shortcut_monitor(tx),
+            DisplayServer::None => Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
+        };
+        let (monitor, monitor_error) = match monitor_result {
+            Ok(()) => (Some(monitor), None),
+            Err(e) => (None, Some(e)),
+        };
+        Ok(Real {
+            backends: Backends {
+                capture: Box::new(capture),
+                ax: Box::new(ax::AtspiAx::for_window(source, Box::new(ProcProbe), window)),
+                input: Box::new(input::ElementsOnly),
+                probe: Box::new(ProcProbe),
+            },
+            target: Some(owner),
+            monitor,
+            monitor_error,
+        })
     }
 
     pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
@@ -375,6 +476,25 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn window_title_is_a_linux_option_and_does_not_consume_request_text() {
+        let (args, title) = take_window_title(s(&[
+            "--private",
+            "fixture",
+            "--window-title",
+            "My window",
+            "--text",
+            "--window-title",
+        ]))
+        .unwrap();
+        assert_eq!(title.as_deref(), Some("My window"));
+        let a = runner::parse_args(&args).unwrap();
+        assert_eq!(a.private.as_deref(), Some("fixture"));
+        assert_eq!(a.text.as_deref(), Some("--window-title"));
+        assert!(take_window_title(s(&["--window-title"])).is_err());
+        assert!(take_window_title(s(&["--window-title", "one", "--window-title", "two"])).is_err());
     }
 
     #[test]
