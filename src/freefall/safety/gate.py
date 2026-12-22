@@ -1780,9 +1780,43 @@ _SENSITIVE_OTHER = (
     "소유자|명의|복구|시드|문구|비밀"
 )
 SENSITIVE_FIELD = re.compile(rf"{_SENSITIVE_LATIN}|{_SENSITIVE_OTHER}|\b(pin|key|keys|id|ids|dob|otp)\b")
+# The confirmation floor's own narrower list. SENSITIVE_FIELD is broad on
+# purpose because on the fast path a false match only costs one decider
+# call; on the floor a false match costs the user a confirmation, so only
+# the stems that name nothing but credentials, payment, identity or
+# recovery details ask whatever the score ("Order id", "Key", "Full name"
+# stay on the normal path).
+_SENSITIVE_FLOOR = re.compile(
+    # password (the languages the word lists cover)
+    r"passwort|password|passcode|passphrase|pass phrase|"
+    r"mot de passe|contrase|senha|kennw|wachtw|hasł|hasl|salasan|şifre|"
+    r"密[码碼]|パスワード|비밀번호|парол|"
+    # payment card, its security code, bank identifiers
+    r"\bcard\b|karten|kreditkart|creditcard|tarjeta|cartão|cartao|\bcarte\b|"
+    r"\b(cvv|cvc|csc|cvn|cv2|otp|iban|pin)\b|"
+    r"cryptogramme|prüfziffer|pruefziffer|sort code|routing number|swift code|"
+    r"\bbank\b|account number|bank account|"
+    # one-time and verification codes
+    r"security code|verification code|one[- ]time|bestätigungs|bestatigungs|验证码|驗證碼|"
+    # wallet and account recovery, secrets
+    r"seed phrase|seed words|mnemonic|recovery phrase|recovery key|recovery code|"
+    r"private key|client secret|secret key|app secret|"
+    r"助记|助記|私钥|私鑰|信用卡|银行卡|銀行卡|卡号|卡號|카드|계좌|カード|シード"
+)
 # Scripts of the languages the word lists cover. A name in any other script
 # (Greek, Thai, Hebrew ...) is not understood, so it takes the normal path.
 _KNOWN_SCRIPTS = ("LATIN", "CYRILLIC", "ARABIC", "DEVANAGARI", "CJK", "HIRAGANA", "KATAKANA", "HANGUL")
+
+
+def sensitive_floor_field(text: str, el: dict | None = None) -> bool:
+    """A credential, payment, identity or recovery detail in `text`, read the
+    four ways `risky` reads it (the floor's narrow `_SENSITIVE_FLOOR` list:
+    unambiguous stems only, so a false match never costs a confirmation), or
+    a field the app itself marks secure (`secure` in the role or subrole,
+    the same mark `fast_field` reads) whatever its name says."""
+    if el is not None and "secure" in f"{el.get('role') or ''} {el.get('subrole') or ''}".lower():
+        return True
+    return any(_SENSITIVE_FLOOR.search(r) for r in readings(text))
 
 
 def fast_name_ok(text: str) -> bool:
@@ -2057,14 +2091,31 @@ class SafetyGate:
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
-        help "Move to Trash", a Submit button); or a button in a dialog whose
+        help "Move to Trash", a Submit button); a field that takes
+        credentials, payment, identity or recovery details ("Card number",
+        "CVV", "Recovery phrase"), by name or by the app's own secure mark
+        ("Input 1" on an AXSecureTextField); or a button in a dialog whose
         title or text is risky (OK under "Delete Report 12?"), unless the
-        button backs out (Cancel, No)."""
-        if under and risky(under):
+        button backs out (Cancel, No). The focused read of a one-word `type`
+        asks on credentials and the secure mark alone: a field merely named
+        "Reply" follows the score."""
+        if under and (risky(under) or (cmd.verb in TEXT_VERBS and sensitive_floor_field(under))):
             return f"target is {under}"
+        # A one-word `type` reads the focused element only to catch credentials
+        # and the app's secure mark (review on #2309): a risky word alone
+        # ("Reply", "Post") follows the score, as before that read existed.
+        # Text with a space or line break presses whatever takes focus, and
+        # `type #N` names its target, so both keep the risky list.
+        narrow = cmd.verb in TEXT_VERBS and not command_element(cmd) and not presses_focus(cmd)
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
-            if any(risky(n) for n in names):
+            secure = cmd.verb in TEXT_VERBS and sensitive_floor_field("", el)
+            if narrow:
+                # The focused read of a one-word `type`: credentials only.
+                if secure or any(sensitive_floor_field(n, el) for n in names):
+                    return f"target is {element_describe(el)}"
+                continue
+            if secure or any(risky(n) or (cmd.verb in TEXT_VERBS and sensitive_floor_field(n, el)) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
             if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):

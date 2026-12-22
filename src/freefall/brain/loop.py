@@ -928,7 +928,11 @@ class Brain:
             and self._pointer_at is not None
         ):
             out.append(self._hit(*self._pointer_at))
-        elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
+        elif focus_key or v == "type":
+            # A space or line break presses whatever takes focus, and any
+            # typing lands in the focused field all the same: both read the
+            # focused element (the gate asks on credential names or the
+            # app's secure mark; it does not deny on focus targets).
             out += self._focused()
         targets = [e for e in out if e]
         # Planned state after this line.

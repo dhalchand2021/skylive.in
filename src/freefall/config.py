@@ -223,7 +223,10 @@ class Config:
     # credentials). False: ask only before quit and close shortcuts; deny
     # rules still apply. Only the app
     # that started this brain can turn it off per session (session.create
-    # `confirmations: false`); other clients can only turn it on.
+    # `confirmations: false`); other clients can only turn it on. The
+    # credentials floor (a credential, payment, identity or recovery field,
+    # by name or the app's secure mark) asks through this switch too: off,
+    # it allows like any other confirm.
     confirmations: bool = True
     # Providers and deciders an MCP caller (freefall_run_task) or the client's
     # live.start may choose besides `provider`, `decider` and `live_provider`
