@@ -8,7 +8,8 @@ Order of checks:
    a window or tab, send shortcuts, typed text with a line break: it presses Return mid-text, which can send
    a message).
 3. Decider `risk` score for mutating commands, with a timeout; the offline
-   heuristic answers if the decider is slow or fails. The question asks only
+   heuristic answers if the decider is slow or fails, unless the user opts in
+   to confirmation on those failures. The question asks only
    about irreversible, high-risk actions: sending a message or email,
    deleting, purchases and payments, entering credentials. Everything else
    (holds, drags, pastes, ordinary clicks and typing) runs
@@ -39,8 +40,8 @@ the lists, digits, or a script it does not cover). The name floor must be
 empty too. Everything else takes the normal path.
 
 `confirmations=False` (the user turned confirmations off) turns every
-`confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS),
-which still ask; deny rules still apply.
+`confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS)
+and required prompts for risk decider failures. Deny rules still apply.
 
 `platform` is the client's OS (session.create; None: the brain's own OS).
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
@@ -1823,6 +1824,7 @@ class Verdict:
     decision_ms: float | None = None
     backend: str = ""
     fast: bool = False  # allowed by the fast path, without a decider call
+    required: bool = False  # confirmation cannot be disabled for this verdict
 
 
 def normalized_score(a: Answer, levels: int) -> float | None:
@@ -1868,8 +1870,10 @@ class SafetyGate:
         confirmations: bool = True,
         platform: str | None = None,
         fast_path: bool = True,
+        risk_confirm_on_failure: bool = False,
     ):
         self.fast_path = fast_path
+        self.risk_confirm_on_failure = risk_confirm_on_failure
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -2120,12 +2124,18 @@ class SafetyGate:
                 async with asyncio.timeout(self.timeout_s):
                     answers = await self.decider.decide([question], text=text, images=images)
                 backend = getattr(self.decider, "name", "decider")
+                if answers is None and self.risk_confirm_on_failure:
+                    answers = []
             except MalformedDecision:
                 # It answered, with nothing usable (decide/nemotron.py): like
                 # an answer without a risk score below, the gate asks.
                 answers = []
                 backend = f"{getattr(self.decider, 'name', 'decider')} (malformed reply)"
             except Exception as exc:
+                if self.risk_confirm_on_failure:
+                    ms = (time.perf_counter() - t0) * 1000
+                    backend = f"{getattr(self.decider, 'name', 'decider')} (decider failed: {type(exc).__name__})"
+                    return None, ms, backend
                 backend = f"local (decider failed: {type(exc).__name__})"
         if answers is not None:
             # The decider answered. A missing risk answer or an unusable score
@@ -2218,7 +2228,14 @@ class SafetyGate:
             if score is None:
                 # No usable score (a broken decider, see risk()): ask rather
                 # than read nothing as "no risk".
-                v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
+                v = Verdict(
+                    "confirm",
+                    f"no usable risk score: {backend}",
+                    None,
+                    ms,
+                    backend,
+                    required=self.risk_confirm_on_failure and self.decider is not None,
+                )
             elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
             elif floor:
@@ -2241,7 +2258,7 @@ class SafetyGate:
         # held now, so `hold cmd` then `press delete` asks like `press
         # cmd+delete` even when both were assessed at once (public #332).
         # Holding a key does not ask by itself. With confirmations off,
-        # only quit and close shortcuts ask; deny rules still hold.
+        # quit, close and required failure prompts remain. Deny rules still hold.
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
@@ -2256,7 +2273,7 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
-        if v.action == "confirm" and not self.confirmations:
+        if v.action == "confirm" and not self.confirmations and not v.required:
             closes = self.closes(cmd)
             if closes:
                 # Quit and close shortcuts ask even with confirmations off.

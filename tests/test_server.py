@@ -644,3 +644,28 @@ def test_session_create_rejects_malformed_displays(display):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_wire_gate_requires_confirmation_when_configured_decider_fails():
+    s = Session(Config(decider="fake", risk_confirm_on_failure=True))
+    try:
+        s.cmd_id = "c_test"
+        s.mode = "background"
+        s.confirmations = False
+        gate = WireGate(s, FakeDecider({}))
+        asked = []
+
+        async def fail(*args, **kwargs):
+            raise TimeoutError
+
+        async def reject(cmd, verdict):
+            asked.append(verdict.required)
+            return False
+
+        gate.decider.decide = fail
+        gate.confirm = reject
+        verdict = asyncio.run(gate.check(parse_line("click 10 10")))
+        assert asked == [True]
+        assert verdict.action == "deny"
+    finally:
+        s.tasks.close()

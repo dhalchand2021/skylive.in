@@ -130,6 +130,7 @@ class WireGate(SafetyGate):
             confirm=self.ask,
             threshold=cfg.risk_threshold,
             timeout_s=cfg.risk_timeout_s,
+            risk_confirm_on_failure=cfg.risk_confirm_on_failure,
             # risk_check = "off" only applies to dry runs. In background and
             # drive mode, sends, deletes, purchases, payments and credentials
             # are always risk-checked, whatever the config file says; they ask

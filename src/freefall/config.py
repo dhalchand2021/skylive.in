@@ -93,6 +93,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_check",
         "risk_threshold",
         "risk_timeout_s",
+        "risk_confirm_on_failure",
         "risk_fast_path",
         "confirmations",
         "drive_allowed",
@@ -213,6 +214,9 @@ class Config:
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
     risk_timeout_s: float = 2.5
+    # Opt in to asking when the risk decider times out or raises. This also
+    # asks if ordinary confirmations are off; cancellation still stops the run.
+    risk_confirm_on_failure: bool = False
     risk_check: str = "mutating"  # "mutating" | "off"
     # First tier of the risk check: `press #N` on, or `type #N` of one plain
     # line into, an ordinary named text field of the accessibility table

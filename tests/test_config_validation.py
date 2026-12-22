@@ -9,7 +9,7 @@ from codecs import BOM_UTF8
 
 import pytest
 
-from freefall.config import ConfigError, load_config
+from freefall.config import ConfigError, _untrusted, load_config
 
 
 def write(tmp_path, text: str):
@@ -50,6 +50,17 @@ def test_string_for_a_boolean_field_is_rejected(tmp_path):
     # Before: "false" is a truthy string, so the setting silently did nothing.
     with pytest.raises(ValueError, match="dry_run"):
         load_config(write(tmp_path, 'dry_run = "false"\n'))
+
+
+def test_risk_confirm_on_failure_is_opt_in_and_boolean(tmp_path, monkeypatch):
+    monkeypatch.delenv("FREEFALL_RISK_CONFIRM_ON_FAILURE", raising=False)
+    assert load_config(write(tmp_path, "")).risk_confirm_on_failure is False
+    assert load_config(write(tmp_path, "risk_confirm_on_failure = true\n")).risk_confirm_on_failure is True
+    with pytest.raises(ValueError, match="risk_confirm_on_failure"):
+        load_config(write(tmp_path, 'risk_confirm_on_failure = "true"\n'))
+    assert _untrusted({"risk_confirm_on_failure": False}) == {}
+    monkeypatch.setenv("FREEFALL_RISK_CONFIRM_ON_FAILURE", "true")
+    assert load_config(write(tmp_path, "risk_confirm_on_failure = false\n")).risk_confirm_on_failure is True
 
 
 def test_boolean_for_an_integer_field_is_rejected(tmp_path):

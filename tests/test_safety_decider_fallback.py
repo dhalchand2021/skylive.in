@@ -139,6 +139,110 @@ def test_a_failing_decider_still_falls_back_to_the_offline_check():
     assert v.action == "allow" and v.backend == "local (decider failed: RuntimeError)"
 
 
+@pytest.mark.parametrize("failure", [RuntimeError("down"), TimeoutError("slow")])
+def test_opt_in_asks_on_decider_failure_even_with_confirmations_off(failure):
+    class Broken:
+        name = "broken"
+
+        async def decide(self, questions, **kw):
+            raise failure
+
+    gate = SafetyGate(Broken(), platform="macos", confirmations=False, risk_confirm_on_failure=True)
+    v = asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
+    assert v.action == "confirm" and v.required
+    assert v.risk is None and v.backend == f"broken (decider failed: {type(failure).__name__})"
+
+
+def test_opt_in_timeout_asks_and_cancelled_decider_stays_cancelled():
+    class Slow:
+        name = "slow"
+
+        async def decide(self, questions, **kw):
+            await asyncio.sleep(10)
+
+    cmd = parse_line("click 500 300")
+    gate = SafetyGate(Slow(), platform="macos", timeout_s=0.001, risk_confirm_on_failure=True)
+    v = asyncio.run(gate.check(cmd, None, "Task: open the weather app"))
+    assert v.action == "confirm" and v.required and "TimeoutError" in v.backend
+
+    async def cancelled():
+        entered = asyncio.Event()
+
+        class Waiting(Slow):
+            async def decide(self, questions, **kw):
+                entered.set()
+                await super().decide(questions, **kw)
+
+        task = asyncio.create_task(SafetyGate(Waiting(), risk_confirm_on_failure=True).check(cmd))
+        async with asyncio.timeout(2):
+            await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancelled())
+
+
+def test_default_timeout_still_uses_offline_check():
+    class Slow:
+        async def decide(self, questions, **kw):
+            await asyncio.sleep(10)
+
+    gate = SafetyGate(Slow(), platform="macos", timeout_s=0.001)
+    v = asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
+    assert v.action == "allow" and v.backend == "local (decider failed: TimeoutError)"
+
+
+def test_opt_in_requires_confirmation_on_missing_score_but_keeps_local_mode():
+    gate = SafetyGate(_StubDecider([]), platform="macos", risk_confirm_on_failure=True)
+    v = asyncio.run(gate.check(parse_line("click 500 300")))
+    assert v.action == "confirm" and v.required and "no risk answer" in v.backend
+    no_decider = SafetyGate(None, platform="macos", risk_confirm_on_failure=True)
+    v = asyncio.run(no_decider.check(parse_line("click 500 300"), None, "Task: open the weather app"))
+    assert v.action == "allow" and v.backend == "local"
+
+
+def test_risk_api_remains_three_values_with_opt_in():
+    gate = SafetyGate(_StubDecider([risk(0)]), platform="macos", risk_confirm_on_failure=True)
+    score, ms, backend = asyncio.run(gate.risk(parse_line("click 500 300"), None, ""))
+    assert score == 0 and ms >= 0 and backend == "stub"
+
+
+@pytest.mark.parametrize("score, expected", [(0, "allow"), (4, "confirm")])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_successful_decider_answer_uses_normal_path_with_opt_in(score, expected, enabled):
+    decider = FakeDecider({"risk": score})
+    gate = SafetyGate(decider, platform="macos", risk_confirm_on_failure=enabled)
+    v = asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
+    assert v.action == expected
+    assert v.backend == "fake" and v.risk == score / 4 and not v.required
+    assert len(decider.calls) == 1 and decider.calls[0]["questions"] == ["risk"]
+
+
+def test_opt_in_live_failure_requires_an_answer():
+    class Broken:
+        async def decide(self, questions, **kw):
+            raise RuntimeError("down")
+
+    asked = []
+
+    async def confirm(cmd, verdict):
+        asked.append(verdict)
+        return False
+
+    gate = SafetyGate(
+        Broken(),
+        platform="macos",
+        live=True,
+        confirm=confirm,
+        confirmations=False,
+        risk_confirm_on_failure=True,
+    )
+    v = asyncio.run(gate.check(parse_line("click 500 300")))
+    assert len(asked) == 1 and asked[0].required
+    assert v.action == "deny" and "not confirmed" in v.reason
+
+
 def test_a_normal_low_score_still_runs():
     assert (
         asyncio.run(SafetyGate(FakeDecider({"risk": 1}), platform="macos").check(parse_line("click 5 5"))).action
@@ -163,3 +267,21 @@ def test_text_only_decider_can_raise_risk_over_the_offline_check():
     gate = SafetyGate(_TextOnlyDecider([risk(4)]), platform="macos")
     v = asyncio.run(gate.check(parse_line("click 500 300"), None, "Task: open the weather app"))
     assert v.action == "confirm" and v.backend == "stub"
+
+
+@pytest.mark.parametrize("reply", [None, [], [risk(float("nan"))], [risk(0, "other")]])
+def test_invalid_answer_cannot_skip_required_prompt(reply):
+    gate = SafetyGate(_StubDecider(reply), confirmations=False, risk_confirm_on_failure=True)
+    assert asyncio.run(gate.check(parse_line("click 500 300"))).action == "confirm"
+
+
+def test_malformed_decision_requires_prompt_only_when_opted_in():
+    from freefall.decide.base import MalformedDecision
+
+    class Broken:
+        async def decide(self, questions, **kw):
+            raise MalformedDecision("unusable")
+
+    for enabled, expected in [(False, "allow"), (True, "confirm")]:
+        gate = SafetyGate(Broken(), confirmations=False, risk_confirm_on_failure=enabled)
+        assert asyncio.run(gate.check(parse_line("click 500 300"))).action == expected

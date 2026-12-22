@@ -977,6 +977,7 @@ async def _run_async(args, cfg: Config) -> int:
         decider,
         threshold=cfg.risk_threshold,
         timeout_s=cfg.risk_timeout_s,
+        risk_confirm_on_failure=cfg.risk_confirm_on_failure,
         mode=cfg.risk_check,
         confirm=terminal_confirm,
         live=live,
