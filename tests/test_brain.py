@@ -545,3 +545,47 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def test_a_stream_failure_still_counts_the_commands_it_ran():
+    """#1637: a turn that fails mid-stream dropped its dispatched lines from
+    run.commands (and from the run_done log that reads it)."""
+    from freefall.providers.base import ProviderError
+
+    brain, provider, backend, _ = make("", dry_run=True)
+
+    async def stream(*args, **kwargs):
+        yield "click 100 200\n"
+        async with asyncio.timeout(2):
+            while not _clicks(backend):
+                await asyncio.sleep(0)
+        raise ProviderError("offline interruption")
+
+    provider.stream = stream
+    run = asyncio.run(brain.run("test"))
+    assert run.status == "error"
+    assert _clicks(backend) == 1 and run.commands == 1
+
+
+def test_a_stream_failure_in_a_later_turn_keeps_the_earlier_count():
+    """#1637, table's second row: two turns with one click each counted 1."""
+    from freefall.providers.base import ProviderError
+
+    brain, provider, backend, _ = make("click 100 200\n", dry_run=True)
+    calls = [0]
+
+    async def stream(*args, **kwargs):
+        calls[0] += 1
+        if calls[0] == 1:
+            yield "click 100 200\n"
+            return
+        yield "click 100 200\n"
+        async with asyncio.timeout(2):
+            while _clicks(backend) < 2:
+                await asyncio.sleep(0)
+        raise ProviderError("offline interruption")
+
+    provider.stream = stream
+    run = asyncio.run(brain.run("test"))
+    assert run.status == "error"
+    assert _clicks(backend) == 2 and run.commands == 2

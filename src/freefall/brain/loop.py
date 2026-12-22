@@ -2438,6 +2438,9 @@ class Brain:
             try:
                 n, stopped = await turn_task
             except Exception as exc:
+                # Lines that reached the dispatcher before the failure count
+                # like a finished turn's (queued lines count, run or not).
+                result.commands += self._turn_commands
                 unreadable = self._model_failed and unreadable_reply(exc)
                 if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
                     # Public #1060: the model server could not read the
