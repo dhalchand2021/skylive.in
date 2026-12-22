@@ -1,0 +1,185 @@
+# Windows: the Tauri app (clients/app), its own pipeline, independent of the
+# other operating systems and of ci.yml. lint, unit, integration, build
+# (bundles with the brain), and a release upload on an `app-v*` tag.
+# Read-only token by default; the one job that writes (release) gets contents: write
+# on its own, runs in the `release` environment, and only creates or fills a DRAFT.
+# No secrets are used, none are echoed, and nothing is signed (the bundles are unsigned).
+# Actions are pinned by commit, as the other workflows.
+name: App Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["app-v*"]
+  pull_request:
+    paths:
+      - "clients/app/**"
+      - "clients/core/**"
+      - "clients/protocol/**"
+      - "clients/windows/**"
+      - "clients/Cargo.toml"
+      - "clients/Cargo.lock"
+      - "protocol/**"
+      - ".github/workflows/app-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_TOOLCHAIN: "1.98.1"
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    name: lint
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: cargo fmt and clippy (warnings are errors), whole workspace
+        run: |
+          cargo fmt --manifest-path clients/Cargo.toml --all -- --check
+          cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
+          # The shell is its own workspace (system webview libraries, own Cargo.lock).
+          cargo fmt --manifest-path clients/app/shell/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path clients/app/shell/Cargo.toml --all-targets -- -D warnings
+      - name: UI type check and production build
+        working-directory: clients/app/ui
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+  unit:
+    name: unit
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Install the brain for the tests
+        run: |
+          python -m pip install --disable-pip-version-check -e ".[dev]"
+          echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      - name: Rust tests (client core, Windows client, app core)
+        run: cargo test --locked --manifest-path clients/Cargo.toml
+      - name: Vitest
+        working-directory: clients/app/ui
+        run: |
+          npm ci --ignore-scripts
+          npm test
+
+  integration:
+    name: integration
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Rust toolchain (pinned)
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Install the brain for the tests
+        run: |
+          python -m pip install --disable-pip-version-check -e ".[dev]"
+          echo "FREEFALL_PYTHON=$(python -c 'import sys; print(sys.executable)')" >> "$GITHUB_ENV"
+      # Windows has no desktop test of the Tauri shell yet (the headless Windows
+      # client has its own in ci.yml); this runs what can run: the bridge, the
+      # launcher, voice and the owner proof against the real brain.
+      - name: The app's bridge, launcher, voice and owner proof against the real brain
+        run: cargo test --locked --manifest-path clients/Cargo.toml -p freefall-app-core --test brain_e2e
+
+  build:
+    name: build
+    needs: [lint, unit, integration]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      # The embeddable Python is 3.13: the host Python that runs pip must match it.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Rust toolchain (pinned)
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: MSI and NSIS with the brain (built, never published)
+        run: clients/app/packaging/build-windows.ps1 -HostPython python
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: freefall-app-windows
+          path: clients/app/packaging/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: release (draft)
+    if: startsWith(github.ref, 'refs/tags/app-v')
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: freefall-app-windows
+          path: dist
+      - name: Verify the checksums, then add the files to a draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || gh release create "$TAG" --repo "$REPO" --draft --title "Freefall app $TAG" --notes "Unsigned bundles with SHA256SUMS. Draft: a maintainer reads and publishes it."
+          gh release upload "$TAG" --repo "$REPO" --clobber dist/*

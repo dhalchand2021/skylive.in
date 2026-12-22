@@ -21,6 +21,7 @@ use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
+use crate::ui::{AnswerSource, AudioSource, UiObserver};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -203,7 +204,37 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_ui(client_name, a, backends, hooks, UiHooks::default(), output)
+}
+
+/// What an app UI adds to a run: a view of the session (labels, speech,
+/// drawings, confirmations) and the user's answers. Without it a run is the
+/// headless one: confirmations are denied.
+#[derive(Default)]
+pub struct UiHooks {
+    pub observer: Option<UiObserver>,
+    /// Set with `answers` to ask the user instead of denying.
+    pub answers: Option<AnswerSource>,
+    /// A voice session: no typed request; push-to-talk audio comes from here.
+    pub audio: Option<AudioSource>,
+    /// Explicit follow-up only. The brain treats this as untrusted context.
+    pub follow_up: Option<String>,
+    /// The user's explicit, revocable consent to Drive mode (the app's
+    /// Settings). The bare CLIs never set it and still refuse Drive.
+    pub drive_consent: bool,
+}
+
+/// [`run_with_output`] with a UI attached. The owner proof and the consent
+/// step are `hooks.owner_token` and `hooks.consent`, as for the binaries.
+pub fn run_with_ui(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
+    ui: UiHooks,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
@@ -234,9 +265,29 @@ pub fn run_with_output(
             name: name.clone(),
         };
     }
+    let display = if cfg.platform.as_deref() == Some("windows") {
+        backends.capture.display_bounds(cfg.scope.display())
+    } else {
+        None
+    };
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
+    c.cfg.drive_consent = ui.drive_consent;
+    let voice = ui.audio.is_some() && a.text.is_none();
     c.set_user_monitor(hooks.user_events);
+    if let Some(mut o) = ui.observer {
+        if let Some(bounds) = display {
+            o(crate::ui::UiEvent::Display { bounds });
+        }
+        c.set_observer(o);
+    }
+    if let Some(audio) = ui.audio {
+        c.set_audio_source(audio);
+    }
+    if let Some(answers) = ui.answers {
+        c.cfg.confirm = crate::safety::ConfirmPolicy::Ask;
+        c.set_answer_source(answers);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -249,10 +300,15 @@ pub fn run_with_output(
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    let Some(text) = &a.text else {
+    if a.text.is_none() && !voice {
         output(NO_SCREEN_SENT.into());
         return Ok(());
-    };
+    }
+    c.poll_user()?;
+    if c.stopped() {
+        output("stopped: Esc pressed twice".into());
+        return Ok(());
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         // A brain on another machine receives the screen itself.
@@ -260,7 +316,17 @@ pub fn run_with_output(
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
     }
-    let sent = c.capture_once()?;
+    c.poll_user()?;
+    if c.stopped() {
+        output("stopped: Esc pressed twice".into());
+        return Ok(());
+    }
+    let sent = c.capture_changed(Duration::from_secs(1))?;
+    c.poll_user()?;
+    if c.stopped() {
+        output("stopped: Esc pressed twice".into());
+        return Ok(());
+    }
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
     }
@@ -269,9 +335,21 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
     }
-    c.send_text(text)?;
-    let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    if let Some(context) = ui.follow_up {
+        c.send_memory(&context)?;
+    }
+    let outcome = match &a.text {
+        // Wait for the utterance, its transcription and the task it starts.
+        None => {
+            let start = Instant::now();
+            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+        }
+        Some(text) => {
+            c.send_text(text)?;
+            let start = Instant::now();
+            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+        }
+    };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -333,6 +411,7 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -342,7 +421,13 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(());
         }
-        let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        if let Some(why) = c.audio_error.take() {
+            // Nothing was heard, or the brain was busy: the voice session ends here.
+            return Err(why);
+        }
+        // Wake once per microphone chunk so we don't batch speech or delay
+        // the end marker. This also bounds input takeover latency while idle.
+        let event = c.pump(remaining.min(Duration::from_millis(40)))?;
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
@@ -352,6 +437,8 @@ fn wait_for_task<T: Transport>(
                 "stopped" => return Err("task stopped".into()),
                 _ => {}
             },
+            // A spoken stop before task creation has no terminal task.updated.
+            Some(BrainEvent::Label(l)) if l.label == "Paused" => return Err("task stopped".into()),
             // The brain refused the request before any task existed: no task
             // will ever end, so stop now with its words instead of waiting
             // out --seconds and saying "timed out".
@@ -363,8 +450,10 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
-            c.capture_once()?;
+        // Look four times a second and send what changed (a heartbeat each
+        // second): the brain always holds the newest picture, as from the Mac app.
+        if now.saturating_sub(last_frame) >= Duration::from_millis(250) {
+            c.capture_changed(Duration::from_secs(1))?;
             last_frame = elapsed();
         }
     }
@@ -712,6 +801,37 @@ mod tests {
             let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
+    }
+
+    #[test]
+    fn spoken_stop_without_a_task_ends_capture() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        brain
+            .send_text(encode(
+                "computer.label.updated",
+                Some("s_1"),
+                1.0,
+                2,
+                &json!({"label":"Paused"}),
+            ))
+            .unwrap();
+        let mut clock = [0, 1, 2].into_iter().map(Duration::from_secs);
+        let budget = Duration::from_secs(3);
+        assert_eq!(
+            wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget)),
+            Err("task stopped".into())
+        );
+        assert_eq!(*h.grabs.borrow(), 0);
     }
 
     #[test]

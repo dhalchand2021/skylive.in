@@ -31,6 +31,12 @@ allow = [
   "Unlicense",
   # Independent JPEG Group License, permissive (FSF free); jpeg-encoder, Linux client.
   "IJG",
+  # Permissive, OSI approved and FSF free. The app (clients/app/core): `subtle` (constant-time
+  # compares; under hmac and sha2 for the owner proof, and under keyring's Secret Service stack);
+  # `bindgen` (BSD-3-Clause) and `libloading` (ISC) come in through tts -> speech-dispatcher-sys,
+  # a crate tts lists for Linux that we do not build (our tts dependency is Windows-only).
+  "BSD-3-Clause",
+  "ISC",
 ]
 # r-efi is offered as MIT OR Apache-2.0 OR LGPL-2.1-or-later; we take MIT or Apache-2.0.
 

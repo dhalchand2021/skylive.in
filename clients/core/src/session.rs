@@ -20,6 +20,7 @@ use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
+use crate::ui::{AnswerSource, AudioMsg, AudioSource, ConfirmAnswer, DrawOp, UiEvent, UiObserver};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -85,7 +86,11 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
+/// Frame mappings kept for commands. Frames go out as the screen changes, up
+/// to about four a second, and a local model can plan for well over a minute:
+/// a command for an evicted frame fails as `no_frame_mapping`. A mapping is a
+/// few numbers, so five minutes of them at that rate cost nothing.
+const KEEP_FRAMES: usize = 1200;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =
@@ -128,6 +133,8 @@ pub struct Client<T: Transport> {
     pub session: Option<String>,
     seq: u32,
     frames: VecDeque<(u32, Mapping)>,
+    /// The last frame sent (image, size and region digest) and when, for `capture_changed`.
+    last_sent: Option<(u64, f64)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -140,6 +147,8 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    // A Drive request is in flight even between command batches.
+    driving: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -151,6 +160,18 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// A UI's view of the session (labels, speech, drawings, confirmations).
+    observer: Option<UiObserver>,
+    answers: Option<AnswerSource>,
+    /// Confirmations waiting for the user (policy Ask), with their deadline.
+    pending: Vec<(String, Instant)>,
+    /// Where the bound app's password fields were at the last element table (frame pixels).
+    secure: Vec<[i64; 4]>,
+    /// Push-to-talk audio from the app (voice sessions).
+    audio: Option<AudioSource>,
+    audio_seq: u32,
+    /// The last `audio*` error the brain reported (no speech heard, busy, ...).
+    pub audio_error: Option<String>,
 }
 
 impl<T: Transport> Client<T> {
@@ -165,6 +186,7 @@ impl<T: Transport> Client<T> {
             session: None,
             seq: 0,
             frames: VecDeque::new(),
+            last_sent: None,
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -174,12 +196,20 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            driving: false,
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            observer: None,
+            answers: None,
+            pending: Vec::new(),
+            secure: Vec::new(),
+            audio: None,
+            audio_seq: 0,
+            audio_error: None,
         }
     }
 
@@ -285,13 +315,30 @@ impl<T: Transport> Client<T> {
         Err(format!("{NOT_OURS} (no session.created from the brain)"))
     }
 
+    pub(crate) fn send_memory(&mut self, context: &str) -> Result<(), String> {
+        self.send("memory.set", &json!({ "text": context }))
+    }
+
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        self.driving = self.cfg.mode == Mode::Drive;
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        self.capture(None)
+    }
+
+    /// Like `capture_once`, but send the frame only when it changed (image,
+    /// size or capture region) or `heartbeat` has passed since the last one:
+    /// the stream the macOS app sends, so the brain always holds the newest
+    /// picture without a frame for every unchanged look.
+    pub fn capture_changed(&mut self, heartbeat: Duration) -> Result<bool, String> {
+        self.capture(Some(heartbeat))
+    }
+
+    fn capture(&mut self, gate: Option<Duration>) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
@@ -315,6 +362,27 @@ impl<T: Transport> Client<T> {
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
+            return Ok(false);
+        }
+        if let Some(heartbeat) = gate {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            frame.jpeg.hash(&mut h);
+            (frame.width, frame.height).hash(&mut h);
+            plan.region.map(f64::to_bits).hash(&mut h);
+            let digest = h.finish();
+            let now = self.now();
+            if let Some((last, at)) = self.last_sent
+                && last == digest
+                && now - at < heartbeat.as_secs_f64()
+            {
+                return Ok(false);
+            }
+            self.last_sent = Some((digest, now));
+        }
+        // Capture can block. A stop during the grab must still prevent disclosure.
+        self.poll_user()?;
+        if self.stopped {
             return Ok(false);
         }
         self.seq += 1;
@@ -353,6 +421,13 @@ impl<T: Transport> Client<T> {
 
     fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
+        // A Windows UI Automation provider may have blocked during the read.
+        // Honor takeover before disclosing any newly read controls.
+        self.poll_user()?;
+        if self.stopped {
+            return Ok(());
+        }
+        self.secure = privacy::secure_rects(&tree, target);
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
             && let Some((table, _)) = self.tables.back()
@@ -393,6 +468,8 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.poll_confirms()?;
+        self.poll_audio()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
@@ -414,17 +491,45 @@ impl<T: Transport> Client<T> {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
                     // The task ended. As on macOS, what is left never runs and
                     // nothing stays held; the brain forgets its holds here too.
+                    self.driving = false;
                     self.queue.clear();
                     self.wake = None;
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
+                self.notify(UiEvent::Label {
+                    label: l.label.clone(),
+                    detail: l.detail.clone(),
+                });
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.notify(UiEvent::Say { text: s.text.clone() });
+            }
+            BrainEvent::Error(e) => {
+                if e.code.starts_with("audio") {
+                    self.audio_error = Some(e.message.clone());
+                }
+                self.log.push(format!("brain error {}: {}", e.code, e.message));
+                self.notify(UiEvent::Error {
+                    code: e.code.clone(),
+                    message: e.message.clone(),
+                });
+            }
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
+            }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Ask && !self.stopped => {
+                // The user decides: no reply until answered; no answer is a denial.
+                let wait = Duration::try_from_secs_f64(r.countdown_s.clamp(0.0, 600.0)).unwrap_or(Duration::ZERO);
+                self.pending.push((r.confirm_id.clone(), Instant::now() + wait));
+                self.log.push(format!("confirm asked: {}", r.summary));
+                self.notify(UiEvent::Confirm {
+                    confirm_id: r.confirm_id.clone(),
+                    summary: r.summary.clone(),
+                    countdown_s: r.countdown_s,
+                });
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
@@ -460,9 +565,234 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(t) => self.notify(UiEvent::Task {
+                state: t.state.clone(),
+                title: t.title.clone(),
+            }),
+            BrainEvent::Other(_) => {}
         }
         Ok(())
+    }
+
+    /// A UI's view of the session. Events are delivered on the session's thread.
+    pub fn set_observer(&mut self, observer: UiObserver) {
+        self.observer = Some(observer);
+    }
+
+    /// Where the user's answers to confirmations (policy Ask) come from.
+    pub fn set_answer_source(&mut self, source: AnswerSource) {
+        self.answers = Some(source);
+    }
+
+    /// Where push-to-talk audio comes from (a voice session).
+    pub fn set_audio_source(&mut self, source: AudioSource) {
+        self.audio = Some(source);
+    }
+
+    /// Send one chunk of 24 kHz mono PCM16 (little endian) as `audio_in`.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped || pcm.is_empty() {
+            return Ok(());
+        }
+        self.audio_seq += 1;
+        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
+        self.t.send_binary(frame)
+    }
+
+    /// The key came up: the brain transcribes what it was sent.
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.driving = self.cfg.mode == Mode::Drive;
+        self.audio_error = None;
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    fn poll_audio(&mut self) -> Result<(), String> {
+        let msgs = match self.audio.as_mut() {
+            Some(a) => a(),
+            None => return Ok(()),
+        };
+        for m in msgs {
+            match m {
+                AudioMsg::Chunk(c) => self.send_audio(&c)?,
+                AudioMsg::End => self.end_audio()?,
+            }
+        }
+        Ok(())
+    }
+
+    fn notify(&mut self, e: UiEvent) {
+        if let Some(o) = self.observer.as_mut() {
+            o(e);
+        }
+    }
+
+    /// Reply for a confirmation and tell the UI it is over.
+    fn close_confirm(&mut self, id: &str, approved: bool, reason: &'static str) -> Result<(), String> {
+        self.pending.retain(|(p, _)| p != id);
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: id.to_string(),
+                approved,
+            },
+        )?;
+        self.notify(UiEvent::ConfirmClosed {
+            confirm_id: id.to_string(),
+            approved,
+            reason,
+        });
+        Ok(())
+    }
+
+    /// Apply the user's answers; a deadline that passed, or a stop, denies.
+    fn poll_confirms(&mut self) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let answers: Vec<ConfirmAnswer> = self.answers.as_mut().map(|a| a()).unwrap_or_default();
+        for a in answers {
+            // Only a confirmation that is open; an unknown id is ignored.
+            if self.pending.iter().any(|(id, _)| *id == a.confirm_id) {
+                let approved = a.approved && !self.stopped;
+                self.close_confirm(
+                    &a.confirm_id,
+                    approved,
+                    if self.stopped { "stopped" } else { "answered" },
+                )?;
+            }
+        }
+        let now = Instant::now();
+        let late: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(_, d)| *d <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in late {
+            self.close_confirm(&id, false, "timeout")?;
+        }
+        Ok(())
+    }
+
+    fn deny_pending(&mut self) -> Result<(), String> {
+        let ids: Vec<String> = self.pending.iter().map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            self.close_confirm(&id, false, "stopped")?;
+        }
+        Ok(())
+    }
+
+    /// The display points a pointer line acts on (the drag's start, then its
+    /// end), mapped like drawings. None for other lines or without a frame.
+    fn pointer_targets(&self, c: &WireCommand, line: &Line) -> Vec<(f64, f64, &'static str)> {
+        let points: Vec<(i64, i64, &'static str)> = match line {
+            Line::Move { x, y } => vec![(*x, *y, "move")],
+            Line::Click { x, y, .. } => vec![(*x, *y, "click")],
+            Line::Double { x, y, .. } => vec![(*x, *y, "double")],
+            Line::Scroll { x, y, .. } => vec![(*x, *y, "scroll")],
+            Line::Drag { x1, y1, x2, y2 } => vec![(*x1, *y1, "move"), (*x2, *y2, "drag")],
+            _ => return Vec::new(),
+        };
+        let Some(seq) = c.frame_seq.or(c.seq) else {
+            return Vec::new();
+        };
+        let Some(m) = self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m) else {
+            return Vec::new();
+        };
+        let origin = self
+            .b
+            .capture
+            .display_bounds(self.cfg.scope.display())
+            .map_or([0.0, 0.0], |b| [b[0], b[1]]);
+        points
+            .into_iter()
+            .filter_map(|(x, y, action)| {
+                m.to_global(x, y)
+                    .ok()
+                    .map(|(gx, gy)| (gx - origin[0], gy - origin[1], action))
+            })
+            .collect()
+    }
+
+    /// A drawing line in display-local points. The frame the line refers to
+    /// gives the scale; `clear` needs none.
+    fn draw_op(&self, c: &WireCommand, d: &lines::Draw) -> Result<DrawOp, String> {
+        use lines::Draw;
+        if matches!(d, Draw::Clear) {
+            return Ok(DrawOp::Clear);
+        }
+        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+        let m = self
+            .frames
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping")?;
+        // Never draw over a password field (the model must not mark it, and a
+        // mark must not cover what the user types there).
+        let [bx, by, bw, bh] = draw_bounds(d);
+        if self
+            .secure
+            .iter()
+            .any(|r| bx < r[0] + r[2] && r[0] < bx + bw && by < r[1] + r[3] && r[1] < by + bh)
+        {
+            return Err("bad_command: not drawn: it would cover a password field".into());
+        }
+        let origin = self
+            .b
+            .capture
+            .display_bounds(self.cfg.scope.display())
+            .map_or([0.0, 0.0], |b| [b[0], b[1]]);
+        let pt = |x: i64, y: i64| -> Result<(f64, f64), String> {
+            let (gx, gy) = m.to_global(x, y)?;
+            Ok((gx - origin[0], gy - origin[1]))
+        };
+        let (sx, sy) = (m.region[2] / m.frame[0] as f64, m.region[3] / m.frame[1] as f64);
+        Ok(match d {
+            Draw::Circle { x, y, r, label } => {
+                let (x, y) = pt(*x, *y)?;
+                DrawOp::Circle {
+                    x,
+                    y,
+                    r: *r as f64 * sx,
+                    label: label.clone(),
+                }
+            }
+            Draw::Arrow { x1, y1, x2, y2, label } => {
+                let (x1, y1) = pt(*x1, *y1)?;
+                let (x2, y2) = pt(*x2, *y2)?;
+                DrawOp::Arrow {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    label: label.clone(),
+                }
+            }
+            Draw::Highlight { x, y, w, h, label } => {
+                // Top-left of the pixel box, not the centre of its first pixel.
+                let (cx, cy) = pt(*x, *y)?;
+                DrawOp::Highlight {
+                    x: cx - 0.5 * sx,
+                    y: cy - 0.5 * sy,
+                    w: *w as f64 * sx,
+                    h: *h as f64 * sy,
+                    label: label.clone(),
+                }
+            }
+            Draw::Point { x, y, label } => {
+                let (x, y) = pt(*x, *y)?;
+                DrawOp::Point {
+                    x,
+                    y,
+                    label: label.clone(),
+                }
+            }
+            Draw::Clear => DrawOp::Clear,
+        })
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -525,11 +855,30 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Draw(d) = &line {
+            // Drawings are allowed in every mode and never post input.
+            let op = self.draw_op(c, d).map_err(|e| {
+                if e.starts_with("bad_command") {
+                    e
+                } else {
+                    format!("bad_command: {e}")
+                }
+            })?;
+            self.notify(UiEvent::Draw { op });
+            return Ok(json!({ "via": "overlay" }));
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        for (x, y, action) in self.pointer_targets(c, &line) {
+            self.notify(UiEvent::Pointer {
+                x,
+                y,
+                action: action.into(),
+            });
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -719,19 +1068,31 @@ impl<T: Transport> Client<T> {
     /// Feed one user input event from the OS monitor. Esc twice stops the
     /// session for good; other user input NACKs what is in flight.
     ///
-    /// Takeover follows the macOS client: it applies while commands are in
+    /// Takeover applies during Drive planning, while commands are in
     /// flight or the agent holds a key or button, and not in background or
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
+        // The confirmation pill needs the user's own clicks and key presses.
+        let busy = (self.driving && self.pending.is_empty())
+            || (interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty()));
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
+            Decision::Interrupt => {
+                // Don't execute a late batch while waiting for the brain to see the NACK.
+                if self.driving {
+                    self.stopped = true;
+                    self.deny_pending()?;
+                    self.notify(UiEvent::Stopped);
+                }
+                NackScope::UserInput
+            }
             Decision::KillAll => {
                 self.stopped = true;
+                self.deny_pending()?;
+                self.notify(UiEvent::Stopped);
                 NackScope::Escape
             }
         };
@@ -783,6 +1144,21 @@ impl<T: Transport> Client<T> {
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.release_input();
+    }
+}
+
+/// The pixel box a drawing covers (a point's ring included).
+fn draw_bounds(d: &lines::Draw) -> [i64; 4] {
+    use lines::Draw;
+    match d {
+        Draw::Circle { x, y, r, .. } => [x - r, y - r, 2 * r, 2 * r],
+        Draw::Arrow { x1, y1, x2, y2, .. } => {
+            let (x, y) = ((*x1).min(*x2), (*y1).min(*y2));
+            [x, y, (x1 - x2).abs().max(1), (y1 - y2).abs().max(1)]
+        }
+        Draw::Highlight { x, y, w, h, .. } => [*x, *y, *w, *h],
+        Draw::Point { x, y, .. } => [x - 22, y - 22, 44, 44],
+        Draw::Clear => [0, 0, 0, 0],
     }
 }
 

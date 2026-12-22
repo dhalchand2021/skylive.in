@@ -268,6 +268,28 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// then disabled ones, then text and images, each in reading order; at most
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
+/// Where the target's password (secure) fields are, in frame pixels. The table
+/// leaves them out; drawings are kept off them (`Client::draw_op`).
+pub fn secure_rects(roots: &[AxNode], binding: TargetBinding) -> Vec<[i64; 4]> {
+    fn walk(n: &AxNode, binding: TargetBinding, out: &mut Vec<[i64; 4]>) {
+        if n.owner.is_some() && n.owner != Some(binding) {
+            return;
+        }
+        if n.secure {
+            out.push(n.rect);
+            return; // its children are inside it
+        }
+        for c in &n.children {
+            walk(c, binding, out);
+        }
+    }
+    let mut out = Vec::new();
+    for r in roots {
+        walk(r, binding, &mut out);
+    }
+    out
+}
+
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
     type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
     let mut found: Found = Vec::new();

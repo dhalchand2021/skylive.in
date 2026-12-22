@@ -763,6 +763,19 @@ fn the_runner_loop_sees_takeover_while_the_agent_holds_a_key() {
 }
 
 #[test]
+fn a_stop_during_the_accessibility_read_withholds_the_element_table() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.set_user_monitor(monitor(vec![vec![], vec![esc(1.0), esc(1.1)]]));
+    c.capture_once().unwrap();
+    assert!(c.stopped());
+    assert_eq!(h.ax_reads.borrow().len(), 1);
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("computer.input.nack");
+    assert!(brain.idle(), "no controls may be sent after Stop");
+}
+
+#[test]
 fn background_mode_never_takes_over_but_esc_twice_still_stops() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     c.capture_once().unwrap();
@@ -870,6 +883,19 @@ fn a_wait_holds_back_later_commands_and_the_session_stays_responsive() {
         "{took:?}"
     );
     assert_eq!(ids(brain.expect("computer.command.results")), ["c2", "c3", "c4"]);
+}
+
+#[test]
+fn takeover_while_drive_is_planning_stops_late_input() {
+    let (mut c, mut brain, h) = drive_session();
+    c.send_text("open the editor").unwrap();
+    brain.expect("input.text.append");
+    assert_eq!(c.on_user_event(CLICK).unwrap(), Decision::Interrupt);
+    assert!(c.stopped());
+    brain.expect("computer.input.nack");
+    brain.say("computer.commands", json!({"cmds": [cmd("late", "press a")]}));
+    c.pump(T).unwrap();
+    assert!(h.posted.borrow().is_empty());
 }
 
 #[test]
@@ -1041,4 +1067,107 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+#[test]
+fn drawings_never_cover_a_password_field() {
+    use freefall_client_core::ui::UiEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    h.tree.borrow_mut().extend([
+        button("Search", [100, 100, 80, 30], true),
+        AxNode {
+            role: "field".into(),
+            title: Some("Password".into()),
+            secure: true,
+            enabled: true,
+            owner: Some(APP),
+            rect: [600, 300, 80, 30],
+            ..Default::default()
+        },
+    ]);
+    let seen: Rc<RefCell<Vec<UiEvent>>> = Rc::default();
+    let sink = seen.clone();
+    c.set_observer(Box::new(move |e| sink.borrow_mut().push(e)));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "d1", "line": "circle 640 315 40", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d2", "line": "highlight 590 290 20 20", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d3", "line": "point 300 300", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d4", "line": "arrow 10 10 200 50", "frame_seq": 1, "mode": "guide"}
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(false), "{r:?}");
+    assert!(r[0]["error"].as_str().unwrap().contains("password field"), "{r:?}");
+    assert_eq!(r[1]["ok"], json!(false), "touching the field's corner is over it");
+    assert_eq!(r[2]["ok"], json!(true));
+    assert_eq!(r[3]["ok"], json!(true));
+    let drawn = seen
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, UiEvent::Draw { .. }))
+        .count();
+    assert_eq!(drawn, 2, "only the two clear of the password field were drawn");
+}
+
+#[test]
+fn a_slow_plan_still_maps_a_frame_from_minutes_ago() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let capture = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+    };
+    for _ in 0..200 {
+        capture(&mut c, &mut brain);
+    }
+    // A local model that planned on frame 1 for over three minutes.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("dry-run"), "{r:?}");
+    for _ in 0..1001 {
+        capture(&mut c, &mut brain);
+    }
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c2", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    assert_eq!(
+        r[0]["error"],
+        json!("no_frame_mapping"),
+        "a frame past the history is still refused"
+    );
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn the_stream_sends_a_frame_only_when_it_changed_or_the_heartbeat_is_due() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    assert!(
+        c.capture_changed(Duration::from_secs(3600)).unwrap(),
+        "the first look always sends"
+    );
+    assert_eq!(brain.expect("media")["seq"], json!(1));
+    brain.expect("media.frame.meta");
+    // The fake screen does not change: nothing goes out before the heartbeat.
+    assert!(!c.capture_changed(Duration::from_secs(3600)).unwrap());
+    assert!(brain.idle(), "an unchanged look sends nothing");
+    // The heartbeat is due: the same picture goes out again.
+    assert!(c.capture_changed(Duration::ZERO).unwrap());
+    assert_eq!(brain.expect("media")["seq"], json!(2));
+    brain.expect("media.frame.meta");
+    // capture_once is unchanged: every call sends.
+    assert!(c.capture_once().unwrap());
+    assert_eq!(brain.expect("media")["seq"], json!(3));
 }
