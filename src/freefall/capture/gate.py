@@ -44,24 +44,42 @@ def diff_score(a: Image.Image | None, b: Image.Image) -> float:
     return float(ImageStat.Stat(ImageChops.difference(a, b)).mean[0])
 
 
+def max_tile_diff_score(a: Image.Image | None, b: Image.Image) -> float:
+    """Highest mean absolute difference of two gray thumbnails over any 8x6
+    window, 0..255. None -> 255. The windows overlap by half on both axes, so a
+    small change on a corner or an edge is not split between them."""
+    if a is None:
+        return 255.0
+    # Means of 4x3 cells; four neighbours make one window.
+    cells = ImageChops.difference(a, b).convert("F").reduce((4, 3))
+    w, h = cells.size
+    v = memoryview(cells.tobytes()).cast("f")
+    corners = (y * w + x for y in range(h - 1) for x in range(w - 1))
+    # A cell mean is a sum of 12 whole numbers over 12, so 12 times the four
+    # means is the window's exact total; the score is that total over 48.
+    return round(12 * max(v[i] + v[i + 1] + v[i + w] + v[i + w + 1] for i in corners)) / 48
+
+
 class ChangeGate:
-    """Keep a frame when it differs enough from the last kept frame, or when
-    `heartbeat_s` has passed so the model never works from a stale view."""
+    """Keep a frame when a localized change exceeds `threshold` since the last
+    changed frame, or when `heartbeat_s` has passed so the model never works
+    from a stale view."""
 
     def __init__(self, threshold: float = 1.5, heartbeat_s: float = 2.0):
         self.threshold = threshold
         self.heartbeat_s = heartbeat_s
-        self.last_thumb: Image.Image | None = None
+        self.last_changed_thumb: Image.Image | None = None
         self.last_kept_t: float | None = None
 
     def check(self, img: Image.Image, t: float) -> tuple[bool, bool, float]:
         """Return (keep, changed, score)."""
         th = thumbnail(img)
-        score = diff_score(self.last_thumb, th)
+        score = max_tile_diff_score(self.last_changed_thumb, th)
         changed = score >= self.threshold
         heartbeat = self.last_kept_t is None or (t - self.last_kept_t) >= self.heartbeat_s
         keep = changed or heartbeat
+        if changed:
+            self.last_changed_thumb = th
         if keep:
-            self.last_thumb = th
             self.last_kept_t = t
         return keep, changed, score

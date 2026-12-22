@@ -1157,6 +1157,46 @@ def test_change_gate():
     assert g.check(white, 1.5)[:2] == (True, False)  # heartbeat
 
 
+def test_change_gate_detects_controls_and_slow_drift_across_heartbeats():
+    from PIL import ImageDraw
+
+    def screen(*boxes):
+        img = Image.new("RGB", (1920, 1080), (245, 245, 245))
+        d = ImageDraw.Draw(img)
+        for x, y, w, h, col in boxes:
+            # Pillow's rectangle includes both endpoints.
+            d.rectangle([x, y, x + w - 1, y + h - 1], fill=col)
+        return img
+
+    # 1. Small control-sized changes (button, 16x16 black checkbox, and 16x16
+    # gray squares at a tile corner, final row/column intersection, and edge
+    # midpoint) register as changed on a 1920x1080 screen, while a 2x14 cursor
+    # blink stays below threshold.
+    for box, expected in (
+        ((400, 500, 120, 32, (20, 90, 220)), True),
+        ((400, 500, 16, 16, (0, 0, 0)), True),
+        ((472, 532, 16, 16, (0, 0, 0)), True),
+        ((475, 535, 16, 16, (0, 0, 0)), True),
+        ((152, 154, 16, 16, (120, 120, 120)), True),
+        ((1752, 964, 16, 16, (120, 120, 120)), True),
+        ((400, 500, 2, 14, (0, 0, 0)), False),
+    ):
+        g = ChangeGate()
+        assert g.check(downscale(screen(), 1280), 0.0)[:2] == (True, True)
+        _, changed, _ = g.check(downscale(screen(box), 1280), 0.25)
+        assert changed is expected, box
+
+    # 2. Heartbeat keeps must not reset last_changed_thumb, so sub-threshold
+    # drift across a heartbeat still accumulates and fires changed=True.
+    def gray(v):
+        return Image.new("RGB", (1920, 1080), (v, v, v))
+
+    g = ChangeGate(heartbeat_s=2.0)
+    assert g.check(gray(245), 0.0)[:2] == (True, True)
+    assert g.check(gray(244), 2.0) == (True, False, 1.0)
+    assert g.check(gray(243), 2.1) == (True, True, 2.0)
+
+
 def test_ring_wait_for_change():
     async def go():
         ring = FrameRing(4)
@@ -1397,3 +1437,16 @@ def test_the_legacy_reading_keeps_340s_case_esac_and_arithmetic(text, read):
     from freefall.safety.gate import ansi_c_strings
 
     assert ansi_c_strings(text, legacy=True) == read
+
+
+@pytest.mark.parametrize("value, threshold, changed", [(74, 1.542, False), (71, 1.4791, True), (72, 1.5, True)])
+def test_change_gate_score_is_the_exact_window_mean(value, threshold, changed):
+    """One pixel in a 96x60 thumbnail: the score is its value over the 48 pixels
+    of an 8x6 window, exactly, so a threshold set between two possible scores
+    decides the same as before (found by jiangjiangshishi123)."""
+    black = Image.new("L", (96, 60))
+    img = black.copy()
+    img.putpixel((20, 12), value)
+    g = ChangeGate(threshold=threshold)
+    g.check(black, 0.0)
+    assert g.check(img, 0.25)[1:] == (changed, value / 48)
