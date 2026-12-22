@@ -841,6 +841,9 @@ public final class Executor {
     /// When `beforeRange` selects text already matching `text`, an unconfirmed
     /// unchanged readback returns `.unverified` rather than `.unchanged` so
     /// `axType` fails closed instead of appending a duplicate via `kAXValueAttribute`.
+    /// The same applies to a selection insert (`requireCountIncrease == false`)
+    /// whose initial range is unreadable when the field already contains `text`:
+    /// a silent no-op cannot be told apart from a same-text replacement.
     func waitForAXInsertVerification(_ text: String, before: String, field: AXTextField,
                                      requireCountIncrease: Bool,
                                      beforeRange: NSRange? = nil) -> AXInsertVerification {
@@ -867,8 +870,14 @@ public final class Executor {
         }
         guard let lastRead else { return .unverified }
         let normLast = Self.normalizeAXText(lastRead)
-        if normLast != Self.normalizeAXText(before) { return .changed(lastRead) }
-        return replacingSameText ? .unverified : .unchanged
+        let normBefore = Self.normalizeAXText(before)
+        if normLast != normBefore { return .changed(lastRead) }
+        if replacingSameText { return .unverified }
+        if !requireCountIncrease, beforeRange == nil {
+            let normText = Self.normalizeAXText(text)
+            if !normText.isEmpty, normBefore.contains(normText) { return .unverified }
+        }
+        return .unchanged
     }
 
     func waitForAXValue(_ field: AXTextField, timeout: TimeInterval? = nil, matching accept: (String) -> Bool) -> String? {

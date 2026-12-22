@@ -1879,6 +1879,85 @@ import Testing
         check(reset)
     }
 
+    @Test func axTypeFailsClosedWhenUnreadableSelectionRangeMayHideSameTextReplacement() {
+        func run(settle: TimeInterval) -> (ExecOutcome?, AXSelectionFixture) {
+            let ex = Executor(mode: .background, poster: RecordingPoster())
+            ex.axTypeSettleTimeout = settle
+            ex.axTypeSleep = { _ in }
+            let fixture = AXSelectionFixture("10", range: nil)
+            fixture.onSet = { fixture, _ in
+                fixture.value = "10"
+                fixture.range = NSRange(location: 2, length: 0)
+            }
+            return (ex.axType("0", field: fixture.field, planned: []), fixture)
+        }
+
+        // Initial range is nil, so a silent no-op cannot be told apart from
+        // replacing a selected "0" in place. Fail closed instead of falling
+        // through to kAXValueAttribute and corrupting "10" into "100".
+        for settle in [0.02, 0.2] {
+            let (out, fixture) = run(settle: settle)
+            #expect(out?.ok == false && out?.error == "type_unverified" && out?.via == "ax-insert")
+            #expect(fixture.value == "10")
+            #expect(fixture.sets.count == 1 && fixture.sets[0].0 == kAXSelectedTextAttribute)
+        }
+
+        // Typography normalization: "don\u{2019}t" already contains "don't",
+        // even when the raw readback switches from curly to straight apostrophe.
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+        let smart = AXSelectionFixture("don\u{2019}t", range: nil)
+        smart.onSet = { fixture, _ in
+            fixture.value = "don't"
+            fixture.range = NSRange(location: 5, length: 0)
+        }
+        let smartOut = ex.axType("don't", field: smart.field, planned: [])
+        #expect(smartOut?.ok == false && smartOut?.error == "type_unverified" && smartOut?.via == "ax-insert")
+        #expect(smart.value == "don't")
+        #expect(smart.sets.count == 1 && smart.sets[0].0 == kAXSelectedTextAttribute)
+
+        // Happy path: when initial range is nil and kAXSelectedTextAttribute
+        // visibly appends "0" to "10", verification still succeeds via ax-insert.
+        let inserted = AXSelectionFixture("10", range: nil)
+        inserted.onSet = { fixture, text in
+            fixture.value += text
+        }
+        let insertedOut = ex.axType("0", field: inserted.field, planned: [])
+        #expect(insertedOut?.ok == true && insertedOut?.via == "ax-insert")
+        #expect(insertedOut?.observed["value"] == "100")
+        #expect(inserted.sets.count == 1 && inserted.sets[0].0 == kAXSelectedTextAttribute)
+    }
+
+    @Test func axTypeStillFallsThroughToAXValueWhenUnreadableRangeCannotHideSameText() {
+        let ex = Executor(mode: .background, poster: RecordingPoster())
+        ex.axTypeSettleTimeout = 0.02
+        ex.axTypeSleep = { _ in }
+
+        // "2" is not contained in "10": an unchanged readback proves the
+        // selection insert was a no-op, so whole-value append may proceed.
+        let append = AXSelectionFixture("10", range: nil)
+        let appendOut = ex.axType("2", field: append.field, planned: [])
+        #expect(appendOut?.ok == true && appendOut?.via == "ax-value")
+        #expect(appendOut?.observed["value"] == "102")
+        #expect(append.value == "102")
+        #expect(append.sets.count == 2)
+        #expect(append.sets[0].0 == kAXSelectedTextAttribute)
+        #expect(append.sets[1].0 == kAXValueAttribute && append.sets[1].1 == "102")
+
+        // A known empty caret (not nil) still allows the whole-value fallback
+        // even when the field already contains the typed text.
+        let caret = AXSelectionFixture("10", range: NSRange(location: 2, length: 0))
+        caret.onSet = { _, _ in }  // selection insert is a silent no-op
+        let caretOut = ex.axType("0", field: caret.field, planned: [])
+        #expect(caretOut?.ok == true && caretOut?.via == "ax-value")
+        #expect(caretOut?.observed["value"] == "100")
+        #expect(caret.value == "100")
+        #expect(caret.sets.count == 2)
+        #expect(caret.sets[0].0 == kAXSelectedTextAttribute)
+        #expect(caret.sets[1].0 == kAXValueAttribute && caret.sets[1].1 == "100")
+    }
+
     @Test func didReplaceSameTextSelectionChecksExactCaretAndNormalization() {
         // Interior selection ("101", middle "0"): caret must land at 2, not 1 or 3.
         let mid = NSRange(location: 1, length: 1)
@@ -1971,6 +2050,10 @@ private final class AXSelectionFixture {
             isSettable: { self.settable.contains($0) },
             set: { attr, text in
                 self.sets.append((attr, text))
+                if attr == kAXValueAttribute {
+                    self.value = text
+                    return true
+                }
                 guard attr == kAXSelectedTextAttribute else { return true }
                 self.wrote = true
                 if let onSet = self.onSet {
