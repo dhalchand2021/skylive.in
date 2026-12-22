@@ -43,6 +43,64 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## The app (`freefall-app`)
+
+`freefall-app` is the same client with a window, like the macOS app's
+menu-bar popover:
+
+- **Icon in the notification area.** Click it to show or hide the window;
+  right-click for Quit. Closing the window only hides it.
+- **Ask field and history.** Type a request and press Enter; replies,
+  results and errors are listed below it. Stop ends the task.
+- **Mode.** Background (the default), Dry-run and Guide; Drive appears only
+  after "Allow Drive mode" is checked, saved and confirmed once.
+- **Confirmations.** When the brain asks before a send, delete, payment or
+  password, a small window counts down (3 s, as the macOS default). Now does
+  it; Cancel, closing the window or the end of the countdown does not.
+  Esc twice or a takeover while it waits turns a Now into a no.
+- **Companion.** A dot and the command's text show where each pointer
+  command acts, before it runs; hidden when the task ends.
+- **Push to talk.** Hold Ctrl+Space (Ctrl+Shift+Space when another program
+  has Ctrl+Space) to talk; the default microphone is recorded as PCM16 at
+  24 kHz while the keys are held, then the brain transcribes it.
+- **Model and key.** The model (`vendor:model`, `fake:demo` by default) is
+  saved in `%APPDATA%\Freefall\app.txt`; the key goes to Windows Credential
+  Manager as `Freefall:<ENV NAME>` and is handed only to the brain this app
+  starts, as its environment (never written to a file or sent anywhere).
+- **The brain.** When nothing answers on `127.0.0.1:8765`, the app starts the
+  installed brain (`brain\python\python.exe -I -B -m freefall.cli serve`, next
+  to `bin\`), or, from a source checkout, the Python in `FREEFALL_PYTHON`,
+  and stops it on Quit. A listener already on port 8765 is refused. Each
+  connection uses a fresh nonce and mutual HMAC owner proofs before any
+  screen, audio or commands; the owner token stays in the child environment
+  and private helper pipes, never arguments or WebSocket messages.
+- **Disclosure.** Before the first request, the app lists who receives
+  screen, text and audio data and asks you to accept those recipients. For
+  a first voice request, accept the prompt and hold the talk shortcut again
+  if you released it to respond.
+
+- **Which app.** "Private mode" names one app (as `--private`): only its
+  windows are captured and read. Without one, Background works in the app
+  that was in front when you asked (clicked the icon or held the talk keys),
+  sharing and reading only that app; Dry-run and Guide share the full screen.
+- **Spoken replies.** Off by default; when on, replies are spoken with the
+  Windows voice on this computer (no network). The talk keys or Stop
+  silence it.
+- **Offline dictation.** The desktop prefers a downloaded Freefall speech
+  model when the brain has the `local-stt` extra. The MSI uses the installed
+  Windows English System.Speech recognizer when no Freefall model is available.
+  Both transcribe without an API key. Recognition completes after you release
+  the shortcut. [Set up a local model for a source build](../../docs/windows-desktop-integration.md#local-speech-model).
+- **Guide ink.** `circle`, `arrow`, `highlight` and `clear` are drawn on a
+  click-through layer over all monitors, until `clear`, the next ask or Stop.
+- **Install.** The MSI puts `freefall-app.exe` next to `freefall-windows.exe`
+  in `bin\` and adds it to the Start menu as "Freefall App", next to
+  "Freefall" (the launcher).
+
+Freefall's own windows (the window, the confirmation, the companion and the
+ink) are excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so the
+model never sees them. Frames are sent only while a task runs.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |

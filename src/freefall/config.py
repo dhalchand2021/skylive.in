@@ -612,6 +612,11 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    if sys.platform == "win32" and split_spec(cfg.stt) == ("windows-speech", "auto"):
+        from .audio.local_speech import downloaded
+
+        # Resolve the backend before announcing it to the client.
+        cfg.stt = downloaded() or "windows-speech:en-US"
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local

@@ -93,6 +93,7 @@ local-stt = [
   "mpmath==1.3.0; python_version >= '3.12' and python_version < '3.14'",
   "coloredlogs==15.0.1; python_version >= '3.12' and python_version < '3.14'",
   "humanfriendly==10.1; python_version >= '3.12' and python_version < '3.14'",
+  "pyreadline3==3.5.4; sys_platform == 'win32' and python_version >= '3.12' and python_version < '3.14'",
   "packaging==26.4; python_version >= '3.12' and python_version < '3.14'",
 ]
 # coverage: the CI gate's coverage floor (make ci-python); no dependencies of its own.
@@ -108,7 +109,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 # tested_models.json: the providers catalog. update_keys.json: public keys that
 # sign the update manifest (design: src/freefall/update.py).
-freefall = ["tested_models.json", "update_keys.json", "model_picks.json"]
+freefall = ["tested_models.json", "update_keys.json", "model_picks.json", "audio/*.cs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

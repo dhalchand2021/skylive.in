@@ -60,9 +60,8 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
     return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
 
 
-# Speech-to-text that sends no audio anywhere: the scripted fake, and "off"
-# (push to talk refused, audio/stt.py SpeechOff).
-OFFLINE_STT = frozenset({"fake", "off"})
+# The scripted fake, disabled speech, and Windows System.Speech run offline.
+OFFLINE_STT = frozenset({"fake", "off", "windows-speech"})
 
 
 def stt_is_local(spec: str, cfg: Config) -> bool:

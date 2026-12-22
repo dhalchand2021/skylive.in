@@ -413,7 +413,7 @@ def voice_stays_local(config: Config) -> bool:
     """True when speech-to-text is the loopback Whisper server or a speech
     model the brain runs itself ("Voice stays on this Mac"). Live mode, which
     streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+    return split_spec(config.stt)[0] in {LOCAL_VENDOR, "windows-speech"} or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -423,6 +423,10 @@ def make_stt(spec: str, config: Config) -> STT:
         return FakeSTT(model)
     if vendor == "off":
         return OffSTT()
+    if vendor == "windows-speech":
+        from .windows_speech import WindowsSpeech
+
+        return WindowsSpeech(model or "en-US")
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
     if vendor in {"openai", "groq", "openai-compatible"}:
