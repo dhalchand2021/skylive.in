@@ -1255,6 +1255,8 @@ def cmd_run(args) -> int:
     if not (args.voice or args.voice_file or (args.text or "").strip()):
         print("nothing to do: pass --text or --voice/--voice-file")
         return 2
+    if cfg.max_turns < 1:
+        raise ConfigError("max_turns must be at least 1 (check --max-turns, FREEFALL_MAX_TURNS or the config file)")
     if args.live:
         cfg.dry_run = False
         if not args.yes_live:
