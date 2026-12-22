@@ -140,11 +140,23 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
-                active.close()
+            // An Ask can wait without a session during startup or while the disclosure is open.
+            let waitingAsk = !pendingText.isEmpty && forcedMode == nil
+            if mode != oldValue, session != nil || waitingAsk {
+                if session == nil {
+                    connectionAttempt = UUID()  // ignore the old launch completion
+                    brainNote = nil
+                }
+                session?.close()
                 session = nil
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
+                if demo != .running, let waiting = pendingText.first {
+                    // A request for the old mode should wait for a new, explicit submission.
+                    pendingText.removeAll()
+                    if draft.isEmpty && !waiting.replay { draft = waiting.text }
+                    showProblem("The mode changed before the waiting request was sent.")
+                }
                 // Live sends no request that would reconnect: without a new
                 // session its open mic would stream to nothing.
                 if live { connect() }
@@ -1040,6 +1052,11 @@ final class AppState: ObservableObject {
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t, replay: replay)  // also resumes input after a stop
         } else {
+            // The brain handles one request at a time. Keep a second submission in the Ask field.
+            guard pendingText.isEmpty else {
+                showProblem("A request is still waiting for the brain. Try again after it finishes.")
+                return
+            }
             // Sent once the session is up (the brain may take a few seconds to start).
             pendingText.append(PendingText(text: t, replay: replay))
             if status != .connecting { connect() }

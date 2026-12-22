@@ -1,8 +1,8 @@
 import Foundation
-import FreefallClient
-import FreefallCore
 import Testing
 @testable import FreefallApp
+@testable import FreefallClient
+@testable import FreefallCore
 
 /// A request made while Freefall.app lacks a grant is not queued or sent: the
 /// answer card names the missing grant, and the status for `freefall-client doctor` is
@@ -106,4 +106,145 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.quietSessions = true
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
+}
+
+@MainActor private func disconnectedAskState() -> AppState {
+    let (state, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    state.session = nil
+    state.status = .off
+    state.mode = .dryRun
+    state.autoStartBrain = true
+    state.brainURL = "ws://127.0.0.1:8765/v1/session"
+    return state
+}
+
+@MainActor private func connectAndRecordAsks(_ state: AppState) -> () -> [String] {
+    let session = ClientSession(config: SessionConfig())
+    var requests: [String] = []
+    session.connection.sentTap = {
+        if $0.type == EventType.inputTextAppend, let text = $0.data["text"]?.string { requests.append(text) }
+    }
+    state.session = session
+    state.wire(session)
+    session.events.connected(SessionCreated(session: "fixture"))
+    return { requests }
+}
+
+@MainActor @Test func aSecondAskWhileConnectingStaysInTheDraft() {
+    let state = disconnectedAskState()
+    var launches = 0
+    state.ensureBrain = { _, _ in launches += 1 }  // leave the first request waiting; no real brain
+
+    state.draft = "Read the report total"
+    state.ask(state.draft)
+    #expect(state.status == .connecting)
+    #expect(state.pendingText.map(\.text) == ["Read the report total"])
+    #expect(state.draft.isEmpty)
+
+    state.draft = "Find the invoice date"
+    state.ask(state.draft)
+    #expect(launches == 1)
+    #expect(state.pendingText.map(\.text) == ["Read the report total"])
+    #expect(state.draft == "Find the invoice date")
+    #expect(state.answerIsProblem)
+    #expect(state.answer?.contains("still waiting for the brain") == true)
+
+    let requests = connectAndRecordAsks(state)
+    #expect(requests() == ["Read the report total"])
+    #expect(state.pendingText.isEmpty)
+    #expect(state.draft == "Find the invoice date")
+
+    // On the idle connection, the retained draft is available to submit again.
+    state.ask(state.draft)
+    #expect(requests() == ["Read the report total", "Find the invoice date"])
+    #expect(state.draft.isEmpty)
+}
+
+@MainActor @Test(arguments: ["", "Find the invoice date"])
+func changingModeWhileConnectingReleasesTheWaitingAsk(existingDraft: String) {
+    let (state, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .allowed))
+    state.mode = .background
+    let old = ClientSession(config: SessionConfig())
+    state.session = old
+    state.status = .connecting
+    state.wire(old)
+    var launches = 0
+    state.ensureBrain = { _, _ in launches += 1 }
+
+    let first = "Read the report total"
+    state.draft = first
+    state.ask(state.draft)
+    #expect(state.pendingText.map(\.text) == [first])
+    state.draft = existingDraft
+
+    state.mode = .dryRun
+    #expect(state.session == nil)
+    #expect(state.status == .off)
+    #expect(state.pendingText.isEmpty)
+    #expect(state.draft == (existingDraft.isEmpty ? first : existingDraft))
+    #expect(state.answerIsProblem)
+    #expect(state.answer?.contains("mode changed") == true)
+
+    old.events.connected(SessionCreated(session: "stale fixture"))
+    #expect(state.session == nil)
+    let retry = state.draft
+    state.ask(retry)
+    #expect(launches == 1)
+    #expect(state.status == .connecting)
+    #expect(state.pendingText.map(\.text) == [retry])
+    #expect(state.draft.isEmpty)
+}
+
+@MainActor @Test func changingModeDuringBrainLaunchReleasesTheWaitingAsk() {
+    let state = disconnectedAskState()
+    var failLaunch: (() -> Void)?
+    var launches = 0
+    state.ensureBrain = { _, finish in
+        launches += 1
+        failLaunch = { finish(.failed("Late startup failure")) }
+    }
+
+    state.draft = "Read the total"
+    state.ask(state.draft)
+    #expect(state.status == .connecting && state.session == nil)
+    let newer = "  Find the invoice date  "
+    state.draft = newer
+    state.ask(state.draft)
+    #expect(launches == 1)
+
+    state.mode = .background
+    #expect(state.pendingText.isEmpty && state.draft == newer)
+    #expect(state.status == .off)
+    #expect(state.brainNote == nil)
+    failLaunch?()
+    #expect(state.status == .off && state.draft == newer)
+
+    state.ask(state.draft)
+    #expect(launches == 2)
+    #expect(state.pendingText.map(\.text) == ["Find the invoice date"])
+}
+
+@MainActor @Test(arguments: [false, true])
+func anAskWaitingForDisclosureOnlyRunsInItsOriginalMode(changeMode: Bool) {
+    let state = disconnectedAskState()
+    state.consent = Disclosure.Consent()
+    state.ensureBrain = { _, _ in }  // complete the connection in memory below
+    state.draft = "Read the total"
+    state.ask(state.draft)
+    #expect(state.needsDisclosure && state.status == .off && state.session == nil)
+    #expect(state.pendingText.map(\.text) == ["Read the total"])
+
+    state.draft = "Find the invoice date"
+    state.ask(state.draft)
+    if changeMode {
+        state.mode = .background
+        #expect(state.pendingText.isEmpty)
+    }
+    state.acceptDisclosure()
+    #expect(state.disclosureAccepted && state.status == .connecting)
+
+    let requests = connectAndRecordAsks(state)
+    #expect(requests() == (changeMode ? [] : ["Read the total"]))
+    #expect(state.pendingText.isEmpty)
+    #expect(state.draft == "Find the invoice date")
 }
