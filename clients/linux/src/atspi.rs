@@ -28,13 +28,20 @@ pub fn role(name: &str) -> (&'static str, bool) {
         "menu item" | "check menu item" | "radio menu item" => ("menuitem", false),
         "table cell" => ("cell", false),
         "list item" | "table row" | "tree item" => ("row", false),
-        "check box" => ("checkbox", false),
+        "check box" | "switch" => ("checkbox", false),
         "radio button" => ("radio", false),
         "combo box" => ("combobox", false),
         "slider" | "spin button" => ("slider", false),
         "label" | "static" | "paragraph" | "heading" | "caption" => ("text", false),
         "image" | "icon" => ("image", false),
         "frame" | "window" | "dialog" => ("window", false),
+        "document"
+        | "document frame"
+        | "document web"
+        | "document text"
+        | "document spreadsheet"
+        | "document presentation"
+        | "document email" => ("document", false),
         _ => ("group", false),
     }
 }
@@ -453,6 +460,41 @@ pub mod tests {
         assert_eq!(names, ["User", "Log in"]);
         assert_eq!(role("spin button"), ("slider", false));
         assert_eq!(role("unknown thing"), ("group", false));
+    }
+
+    #[test]
+    fn switches_and_documents_are_listed_controls() {
+        // GTK 4 reports a GtkSwitch as "switch" with a "toggle" action.
+        assert_eq!(role("switch"), ("checkbox", false));
+        // AT-SPI document roles are the same whole-page/document role that
+        // Windows UIA reports as "document" (not a single-line text field).
+        for name in [
+            "document",
+            "document frame",
+            "document web",
+            "document text",
+            "document spreadsheet",
+            "document presentation",
+            "document email",
+        ] {
+            assert_eq!(role(name), ("document", false), "{name}");
+        }
+        let app = TargetBinding { pid: 3, start_time: 4 };
+        let acc = |role: &str, name: &str, rect| Accessible {
+            role_name: role.into(),
+            name: name.into(),
+            enabled: true,
+            rect,
+            ..Default::default()
+        };
+        let mut win = acc("frame", "Role fixture", [0, 0, 300, 200]);
+        win.children = vec![
+            acc("document web", "Page", [0, 0, 300, 150]),
+            acc("switch", "Notifications", [10, 10, 80, 30]),
+        ];
+        let (table, _) = element_table(&[to_ax(&win, app)], app, [300, 200]);
+        let rows: Vec<_> = table.iter().map(|e| (e.role.as_str(), e.title.as_deref())).collect();
+        assert_eq!(rows, [("document", Some("Page")), ("checkbox", Some("Notifications"))]);
     }
 
     #[test]
