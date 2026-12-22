@@ -2,7 +2,7 @@
 # a DRAFT release with them, SHA256SUMS, an SBOM and build provenance
 # attestations. Never publishes: a maintainer reads the draft and publishes it.
 #   Freefall-macOS.dmg              scripts/build_dmg.sh, checked by scripts/check_dmg.sh
-#   Freefall-linux-x86_64.AppImage  clients/linux/packaging/build-appimage.sh
+#   Freefall-linux-x86_64.AppImage  clients/linux/packaging/ci-appimage.sh
 #   Freefall-windows-x64.msi        clients/windows/packaging/build-msi.ps1 (bundles the
 #                                   pinned python.org embeddable Python, signed by the PSF)
 # The DMG is ad-hoc signed and not notarized until five secrets exist in the
@@ -175,16 +175,8 @@ jobs:
       - name: Is the AppImage build in this tree?
         id: has
         run: |
-          if [ -x clients/linux/packaging/build-appimage.sh ]; then echo "appimage=true" >> "$GITHUB_OUTPUT"
+          if [ -x clients/linux/packaging/ci-appimage.sh ]; then echo "appimage=true" >> "$GITHUB_OUTPUT"
           else echo "appimage=false" >> "$GITHUB_OUTPUT"; echo "::notice::no AppImage build script: no AppImage in this release"; fi
-      - name: System packages (PipeWire headers, clang)
-        if: steps.has.outputs.appimage == 'true'
-        run: |
-          # Nothing comes from the runner's preinstalled packages.microsoft.com
-          # source; drop it so an outage there cannot fail apt-get update.
-          { grep -rls 'packages\.microsoft\.com' /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev clang file
       - name: Rust toolchain (pinned)
         if: steps.has.outputs.appimage == 'true'
         run: |
@@ -193,7 +185,7 @@ jobs:
       - name: Build the AppImage
         if: steps.has.outputs.appimage == 'true'
         run: |
-          clients/linux/packaging/build-appimage.sh
+          clients/linux/packaging/ci-appimage.sh
           mkdir -p out
           cp .scratch/appimage/Freefall-x86_64.AppImage out/Freefall-linux-x86_64.AppImage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

@@ -171,7 +171,7 @@ jobs:
       - name: Wayland capture build (PipeWire)
         run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
       - name: AppImage with the bundled brain (built, never uploaded)
-        run: clients/linux/packaging/build-appimage.sh
+        run: clients/linux/packaging/ci-appimage.sh
 
   swift:
     name: swift
