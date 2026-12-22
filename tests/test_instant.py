@@ -87,6 +87,18 @@ def test_grammar_matches(text, kind, extra):
         assert getattr(m, k) == v
 
 
+def test_a_quoted_app_or_folder_name_still_opens():
+    """Quotes are how the command grammar writes a name (open "<name>"), and
+    dictation adds them; a quoted name must match like an unquoted one."""
+    for text, name in (
+        ('open "Safari"', "Safari"),
+        ("open 'System Settings'", "System Settings"),
+        ('open "the Downloads folder"', "Downloads"),
+        ("open \u201cActivity Monitor\u201d", "Activity Monitor"),
+    ):
+        assert instant.match(text) == instant.Intent("open", text=name), text
+
+
 @pytest.mark.parametrize(
     "text",
     [
