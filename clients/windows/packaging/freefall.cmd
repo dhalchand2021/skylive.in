@@ -24,6 +24,7 @@ rem The owner token of the brain this launcher starts (below). One left in
 rem the environment from elsewhere would make the client refuse every brain.
 set "FREEFALL_OWNER_TOKEN="
 set "FREEFALL_OWNER_BRAIN="
+set "BRAIN_URL=ws://127.0.0.1:8765/v1/session"
 if not exist "%CLIENT%" goto no_client
 "%CLIENT%" --fake >nul 2>&1
 set "CODE=%errorlevel%"
@@ -45,19 +46,32 @@ rem a program that only holds the port gets nothing (same handshake as the
 rem Mac app). The check below waits for that proof, not for any reply.
 for /f "delims=" %%t in ('call "%MISSING%" -I -B -c "import secrets; print(secrets.token_hex(32))"') do set "FREEFALL_OWNER_TOKEN=%%t"
 if not defined FREEFALL_OWNER_TOKEN goto no_token
-set "FREEFALL_OWNER_BRAIN=ws://127.0.0.1:8765/v1/session"
+rem An unrelated program may already use 8765. The probe cannot reserve a
+rem port, so the client must still verify the owner before sending a task.
+set "BRAIN_PORT="
+for /f "delims=" %%p in ('call "%MISSING%" -I -B -m freefall.windows_port') do set "BRAIN_PORT=%%p"
+if not defined BRAIN_PORT goto port_failed
+if "%BRAIN_PORT%"=="busy" goto port_failed
+if not "%BRAIN_PORT%"=="8765" echo Port 8765 is unavailable. Using port %BRAIN_PORT% for this run.
+set "BRAIN_URL=ws://127.0.0.1:%BRAIN_PORT%/v1/session"
+set "FREEFALL_OWNER_BRAIN=%BRAIN_URL%"
 echo Starting the Freefall brain in its own window...
 rem --only-named-hosted: a key in the environment alone never picks a hosted
 rem safety checker or speech-to-text (as the client's own brain start).
-start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted
+start "Freefall brain" /min "%HERE%freefall-brain.cmd" --only-named-hosted --port %BRAIN_PORT%
 for /l %%i in (1,1,60) do (
   timeout /t 1 /nobreak >nul
-  "%CLIENT%" --fake >nul 2>&1 && goto ready
+  "%CLIENT%" --fake --brain "%BRAIN_URL%" >nul 2>&1 && goto ready
 )
 echo The brain did not answer within a minute. Open the "Freefall brain"
 echo window on the taskbar to see why.
 pause
 exit /b 1
+
+:port_failed
+echo Freefall could not find a free local port from 8765 through 8775.
+echo Check which programs are listening with netstat -ano.
+goto stop
 
 :other_freefall
 echo Freefall is already running: its brain serves only the Freefall that
@@ -106,7 +120,7 @@ rem Delayed expansion keeps & | < > ^ in the task as text; quotes are dropped
 rem so the task stays one argument.
 setlocal EnableDelayedExpansion
 set "TASK=!TASK:"=!"
-"!CLIENT!" --text "!TASK!"
+"!CLIENT!" --brain "!BRAIN_URL!" --text "!TASK!"
 endlocal
 echo.
 goto ask
