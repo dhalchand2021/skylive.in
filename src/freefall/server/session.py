@@ -308,6 +308,7 @@ class Session:
         # Unlike held, Paused and Listening keep it: the terminal keeps the line.
         self.typed_line = TypedLine()
         self.status = "Listening"
+        self.status_detail: str | None = None  # e.g. the backup model in use this turn
         self.fresh_after = None
         self.capture = None
         self.transcription = None
@@ -413,12 +414,35 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
-    async def label(self, value):
+    async def label(self, value, detail=None):
         if value in ("Paused", "Listening"):
             self.held.clear()
-        if value != self.status:
+            detail = None  # the switch notice lasts only while the task runs
+        elif detail is None:
+            detail = self.status_detail
+        if value != self.status or detail != self.status_detail:
             self.status = value
-            await self.emit("computer.label.updated", label=value)
+            self.status_detail = detail
+            data = {"label": value}
+            if detail:
+                data["detail"] = detail
+            await self.emit("computer.label.updated", **data)
+
+    def fallback_providers(self, primary_spec):
+        """Configured backup planner providers (#137), skipping a spec without a
+        key or invalid spec with a note in the run log and the brain log."""
+        from ..providers.fallback import resolve_fallbacks
+
+        def note(spec, reason):
+            log(f"fallback {spec} skipped: {reason}")
+            if self.telemetry:
+                self.telemetry.event("provider_fallback_skipped", provider=spec, reason=reason)
+
+        return resolve_fallbacks(self.cfg, primary_spec, mode=self.mode, note=note)
+
+    async def announce_fallback(self, from_name, to_name):
+        """Show the backup-model switch in the popover while the task runs."""
+        await self.label("Thinking", detail=f"Backup: {to_name[:100]}")
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
@@ -996,8 +1020,14 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sync_held(sink.held, self.state.get("held", []))
         guide = self.mode == "guide"
+        primary_spec = provider or cfg.provider
+        fallback_providers = []
+        on_fallback = None
+        if planning and model is None and provider is None and getattr(cfg, "fallback", None):
+            fallback_providers = self.fallback_providers(primary_spec)
+            on_fallback = self.announce_fallback
         b = SessionBrain(
-            provider=model or get_provider(provider or cfg.provider, cfg),
+            provider=model or get_provider(primary_spec, cfg),
             decider=decision,
             ring=self.ring,
             executor=sink,
@@ -1010,6 +1040,8 @@ class Session:
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
             frames_held=lambda: self.frames_held,
+            fallback_providers=fallback_providers,
+            on_fallback=on_fallback,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",

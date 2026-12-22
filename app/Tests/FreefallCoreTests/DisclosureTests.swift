@@ -274,6 +274,45 @@ import Testing
         #expect(priv?["confirmations"] as? Bool == false)
     }
 
+    @Test func configuredFallbacksAreNamedInTheDisclosureAndBackupNote() {
+        let specs = ["anthropic:claude-haiku-5-5", "openrouter:deepseek/deepseek-chat", "ollama:qwen"]
+        let r = Disclosure.recipients(provider: "OpenAI", model: "gpt-6-luna", liveProvider: nil, openAIKey: false,
+                                      fallbackSpecs: specs,
+                                      fallbackBaseURL: { $0 == "ollama" ? "http://gpu-box.lan:11434/v1" : nil })
+        #expect(r == ["OpenAI", "Anthropic", "OpenRouter (DeepSeek model)", "the Ollama server at gpu-box.lan"])
+        // A loopback local fallback stays on this Mac; the same company is named once.
+        let local = Disclosure.recipients(provider: "OpenAI", model: nil, liveProvider: nil, openAIKey: false,
+                                          fallbackSpecs: ["openai:gpt-6-luna", "ollama:qwen"],
+                                          fallbackBaseURL: { _ in "http://127.0.0.1:11434/v1" })
+        #expect(local == ["OpenAI"])
+        var consent = Disclosure.Consent()
+        consent.accept(["OpenAI"])
+        #expect(!consent.covers(r) && consent.unaccepted(r) == ["Anthropic", "OpenRouter (DeepSeek model)", "the Ollama server at gpu-box.lan"])
+        #expect(Disclosure.plannerName(spec: "anthropic:claude-haiku-5-5") == "Anthropic")
+        #expect(Disclosure.plannerName(spec: "google:gemini-3.1-flash-lite") == "Google")
+        let note = Disclosure.backupNote(spec: "anthropic:claude-haiku-5-5", baseURL: nil)
+        #expect(note.contains("same screen frames and request") && note.contains("Anthropic"))
+    }
+
+    @Test func fallbackConfigIsReadLikeTheBrainReadsIt() {
+        let toml = """
+        provider = "openai:x"
+        fallback = [
+          "anthropic:a", # first
+          'openrouter:b/c',
+        ]
+        [base_urls]
+        ollama = "http://127.0.0.1:11434/v1"
+        fallback = ["wrong:section"]
+        """
+        #expect(Disclosure.fallbackSpecs(env: [:], configText: toml) == ["anthropic:a", "openrouter:b/c"])
+        #expect(Disclosure.fallbackSpecs(env: ["FREEFALL_FALLBACK": " a:b , c:d "], configText: toml) == ["a:b", "c:d"])
+        #expect(Disclosure.fallbackSpecs(env: ["FREEFALL_FALLBACK": ""], configText: toml) == [])
+        #expect(Disclosure.fallbackSpecs(env: [:], configText: "fallback = \"nope\"\n") == [])
+        #expect(Disclosure.fallbackSpecs(env: [:], configText: nil) == [])
+        #expect(Disclosure.fallbackSpecs(env: [:], configText: "fallback = [\"only:one\"] # note\n") == ["only:one"])
+    }
+
     /// Public #1250: the planner, safety check and speech-to-text a connected
     /// brain reports are named, so a brain started by hand with an OpenAI key
     /// in its shell never sends to OpenAI under "Stays on this Mac".

@@ -45,12 +45,30 @@ public enum Disclosure {
         }
     }
 
+    /// Split a brain provider spec (`vendor:model`, model may be empty/absent).
+    public static func splitSpec(_ spec: String) -> (vendor: String, model: String?) {
+        let parts = spec.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let vendor = parts.first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? ""
+        let model = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        return (vendor, model)
+    }
+
+    private static func recipientName(vendor: String, model: String?) -> String? {
+        guard let company = company(vendor: vendor) else { return nil }
+        guard let model, let routed = modelCompany(model), routed != company else { return company }
+        return "\(company) (\(routed) model)"
+    }
+
     /// The planner's recipient as people read it: "OpenAI", or for a router
     /// that passes the request on, "OpenRouter (Google model)".
     public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
-        guard let model, let routed = modelCompany(model), routed != company else { return company }
-        return "\(company) (\(routed) model)"
+        recipientName(vendor: BrainLaunch.provider(named: provider).vendor, model: model)
+    }
+
+    /// The recipient named by a full provider spec (a fallback model).
+    public static func plannerName(spec: String) -> String? {
+        let (vendor, model) = splitSpec(spec)
+        return recipientName(vendor: vendor, model: model)
     }
 
     /// Brain specs that send nothing anywhere: the offline safety checks, the
@@ -107,12 +125,28 @@ public enum Disclosure {
     /// settings say (a key in the shell it was started from).
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
                                   localBaseURL: String? = nil, voiceLocal: Bool = false,
+                                  fallbackSpecs: [String] = [],
+                                  fallbackBaseURL: (String) -> String? = { _ in nil },
                                   decider: String? = nil,
                                   brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil }) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        // Every configured fallback receives the same frames if the main model
+        // fails, so it is named up front in the disclosure and consent.
+        for spec in fallbackSpecs {
+            let (vendor, model) = splitSpec(spec)
+            if let name = recipientName(vendor: vendor, model: model) {
+                add(name)
+                continue
+            }
+            let local = ["ollama", "lmstudio", "vllm", "openai-compatible"].contains(vendor)
+            if local {
+                let base = fallbackBaseURL(vendor) ?? (vendor == "ollama" ? localBaseURL : nil)
+                add(localServer(vendor: vendor, baseURL: base))
+            }
+        }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -188,10 +222,170 @@ public enum Disclosure {
         return parts.count == 4 && parts[0] == "127" && parts.allSatisfy { UInt8($0) != nil }
     }
 
-    /// The Local model's server when it is not on this Mac ("the Ollama
+    /// A local model's server when it is not on this Mac ("the Ollama
     /// server at gpu-box.lan"); nil for the default or a loopback address.
+    public static func localServer(vendor: String, baseURL: String?) -> String? {
+        remoteServer(baseURL: baseURL, label: vendor.lowercased() == "ollama" ? "Ollama" : vendor)
+    }
+
+    /// The Local model's server when it is not on this Mac.
     public static func localServer(baseURL: String?) -> String? {
         remoteServer(baseURL: baseURL, label: "Ollama")
+    }
+
+    /// The backup-model sentence shown in Settings > Models and Privacy.
+    public static func backupNote(spec: String, baseURL: String?) -> String {
+        let (vendor, model) = splitSpec(spec)
+        let recipient = recipientName(vendor: vendor, model: model) ?? localServer(vendor: vendor, baseURL: baseURL)
+        let where_ = recipient.map { " (\($0))" } ?? ""
+        return "If the main model fails or is rate-limited before it answers, Freefall retries the same turn on \(spec)\(where_). The same screen frames and request go to the backup model when it switches."
+    }
+
+    /// Fallback specs as the brain reads them: FREEFALL_FALLBACK (comma
+    /// separated) replaces the list; otherwise top-level `fallback = [...]` in
+    /// the config file (single or multi-line TOML array).
+    public static func fallbackSpecs(env: [String: String], configText: String?) -> [String] {
+        if let raw = env["FREEFALL_FALLBACK"] {
+            return raw.split(separator: ",", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        guard let text = configText else { return [] }
+        return parseFallbackConfig(text)
+    }
+
+    private static func stripTOMLComment(_ line: String) -> String {
+        var quote: Character?
+        var escaped = false
+        var out = ""
+        for ch in line {
+            if let q = quote {
+                out.append(ch)
+                if q == "\"" && escaped {
+                    escaped = false
+                } else if q == "\"" && ch == "\\" {
+                    escaped = true
+                } else if ch == q {
+                    quote = nil
+                }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+                out.append(ch)
+            } else if ch == "#" {
+                break
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func firstUnquotedEqual(_ text: String) -> String.Index? {
+        var quote: Character?
+        var escaped = false
+        var idx = text.startIndex
+        for ch in text {
+            if let q = quote {
+                if q == "\"" && escaped {
+                    escaped = false
+                } else if q == "\"" && ch == "\\" {
+                    escaped = true
+                } else if ch == q {
+                    quote = nil
+                }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == "=" {
+                return idx
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
+    }
+
+    private static func arrayClosed(_ value: String) -> Bool {
+        var depth = 0
+        var seen = false
+        var quote: Character?
+        var escaped = false
+        for ch in value {
+            if let q = quote {
+                if q == "\"" && escaped {
+                    escaped = false
+                } else if q == "\"" && ch == "\\" {
+                    escaped = true
+                } else if ch == q {
+                    quote = nil
+                }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == "[" {
+                depth += 1
+                seen = true
+            } else if ch == "]" {
+                depth -= 1
+                if seen && depth <= 0 { return true }
+            }
+        }
+        return false
+    }
+
+    private static func quotedStrings(in value: String) -> [String] {
+        var out: [String] = []
+        var quote: Character?
+        var escaped = false
+        var current = ""
+        for ch in value {
+            if let q = quote {
+                if q == "\"" && escaped {
+                    switch ch {
+                    case "n": current.append("\n")
+                    case "t": current.append("\t")
+                    case "r": current.append("\r")
+                    default: current.append(ch)
+                    }
+                    escaped = false
+                } else if q == "\"" && ch == "\\" {
+                    escaped = true
+                } else if ch == q {
+                    out.append(current)
+                    current = ""
+                    quote = nil
+                } else {
+                    current.append(ch)
+                }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+                current = ""
+            }
+        }
+        return out
+    }
+
+    private static func parseFallbackConfig(_ text: String) -> [String] {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var section = ""
+        var i = 0
+        while i < lines.count {
+            let line = stripTOMLComment(lines[i]).trimmingCharacters(in: .whitespaces)
+            i += 1
+            if line.isEmpty { continue }
+            if line.hasPrefix("[") {
+                section = line.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+                continue
+            }
+            guard section.isEmpty, let eq = firstUnquotedEqual(line) else { continue }
+            let key = line[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
+            guard key == "fallback" else { continue }
+            var value = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            while !arrayClosed(value) && i < lines.count {
+                value += " " + stripTOMLComment(lines[i]).trimmingCharacters(in: .whitespaces)
+                i += 1
+            }
+            guard value.hasPrefix("[") else { return [] }
+            return quotedStrings(in: value).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        return []
     }
 
     /// The Ollama base URL the brain the app starts will use: the
@@ -268,10 +462,11 @@ public enum Disclosure {
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false, decider: String? = nil) -> String {
+                                memoryOn: Bool = false, fallbackSpecs: [String] = [],
+                                fallbackBaseURL: (String) -> String? = { _ in nil }, decider: String? = nil) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
                                         openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal,
-                                        decider: decider),
+                                        fallbackSpecs: fallbackSpecs, fallbackBaseURL: fallbackBaseURL, decider: decider),
                  voiceLocal: voiceLocal, memoryOn: memoryOn)
     }
 

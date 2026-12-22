@@ -223,4 +223,15 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "The brain stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
+
+    @Test func backupProvidersKeyGoesToTheBrainOnlyWhenPicked() {
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "gemini-live:x", fallbackProvider: "Anthropic")
+            == ["OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "gemini-live:x")
+            == ["OPENAI_API_KEY", "GEMINI_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "gemini-live:x", fallbackProvider: "Local")
+            == ["OPENAI_API_KEY", "GEMINI_API_KEY"])
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x", fallbackProvider: "")
+            == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
+    }
 }

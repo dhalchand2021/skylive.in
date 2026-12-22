@@ -86,9 +86,14 @@ def _apply_key_envs(cfg: Config, pairs: list[str] | None) -> None:
         cfg.set_key_env(vendor.strip().lower(), env.strip())
 
 
+def _spec_list(values) -> list[str]:
+    return [part.strip() for raw in (values or []) for part in raw.split(",") if part.strip()]
+
+
 def _config_from_args(args) -> Config:
     overrides = {
         "provider": getattr(args, "provider", None),
+        "fallback": _spec_list(args.fallback) if getattr(args, "fallback", None) is not None else None,
         "decider": getattr(args, "decider", None),
         "max_turns": getattr(args, "max_turns", None),
         "fps": getattr(args, "fps", None),
@@ -921,6 +926,13 @@ async def _run_async(args, cfg: Config) -> int:
     provider = get_provider(cfg.provider, cfg)
     for note in cfg.kept_local:
         out(f"note: {note}")
+    from .providers.fallback import resolve_fallbacks
+
+    def fallback_note(spec, reason):
+        out(f"fallback {spec} skipped: {reason}")
+        tele.event("provider_fallback_skipped", provider=spec, reason=reason)
+
+    fallback_providers = resolve_fallbacks(cfg, cfg.provider, mode="drive" if live else "dry-run", note=fallback_note)
     decider_spec = cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
@@ -998,6 +1010,7 @@ async def _run_async(args, cfg: Config) -> int:
         tasks=tasks,
         killswitch=killswitch,
         printer=out,
+        fallback_providers=fallback_providers,
         cursor=cursor_position,
         ax_chain=None if sys.platform == "win32" else element_chain,
         # Keyboard lines after a terminal confirmation go back to the target
@@ -1470,6 +1483,12 @@ def build_parser() -> argparse.ArgumentParser:
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
     r.add_argument(
+        "--fallback",
+        action="append",
+        metavar="PROVIDER",
+        help="backup provider after a retryable pre-token failure (repeatable or comma-separated)",
+    )
+    r.add_argument(
         "--decider",
         help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
     )
@@ -1550,6 +1569,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
+    serve.add_argument(
+        "--fallback",
+        action="append",
+        metavar="PROVIDER",
+        help="backup provider after a retryable pre-token failure (repeatable or comma-separated)",
+    )
     serve.add_argument(
         "--app-provider",
         metavar="SPEC",
@@ -1753,6 +1778,20 @@ def serve_notes(cfg: Config) -> list[str]:
         supplied = set(filter(None, (from_app or "").split(",")))
         where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
+    primary_scripted = split_spec(cfg.provider)[0] == "fake"
+    for spec in getattr(cfg, "fallback", []):
+        if not spec:
+            continue
+        if primary_scripted:
+            notes.append(f"backup model {spec} ignored: the scripted Demo model stays local")
+            continue
+        if split_spec(spec)[0] == "fake":
+            notes.append(f"backup model {spec} skipped: scripted models only run in Dry-run or Guide")
+            continue
+        fb_vendor = _key_vendor(spec)
+        if fb_vendor is not None and not _vendor_has_key(cfg, spec):
+            env = (cfg.key_envs.get(fb_vendor) or [fb_vendor.upper().replace("-", "_") + "_API_KEY"])[0]
+            notes.append(f"backup model {spec} skipped: {env} is not set")
     from .audio.stt import LOCAL_VENDOR, LocalURLError, language_name, loopback_url
 
     if split_spec(cfg.stt)[0] == LOCAL_VENDOR:

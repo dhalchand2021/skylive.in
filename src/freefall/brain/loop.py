@@ -15,7 +15,8 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from inspect import isawaitable
+from typing import Callable, Protocol, Sequence, TextIO
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -44,6 +45,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
+from ..providers.fallback import is_retryable_error
 from ..redact import error_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
@@ -67,6 +69,17 @@ DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 # How long a run or batch that ends on an error, a cancel or a closed
 # connection waits for the move back and release that let go of the mouse.
 LET_GO_TIMEOUT_S = 3.0
+_EMPTY = object()
+
+
+async def _with_first(iterator, first):
+    """Yield the primed first chunk (when present), then the rest of the stream."""
+    if first is not _EMPTY:
+        yield first
+    async for chunk in iterator:
+        yield chunk
+
+
 # The CLI input monitor's interrupt for a key the user pressed. While a
 # terminal confirmation is open it is the user's answer, not a takeover.
 # The Return (or keypad Enter) that closed the prompt can reach the monitor's
@@ -401,9 +414,18 @@ class Brain:
         app_notes=None,
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
+        fallback_providers: Sequence[Provider] | None = None,
+        on_fallback: Callable[[str, str], object] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
     ):
         self.provider = provider
+        # #137: retry the same turn on the next configured provider only when
+        # the primary fails retryably before its first chunk. Each turn starts
+        # at the primary again; fallbacks are tried once per model per turn.
+        self._primary_provider = provider
+        self._fallback_provider: Provider | None = None
+        self.fallback_providers = list(fallback_providers or [])
+        self.on_fallback = on_fallback
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
@@ -1757,61 +1779,135 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
-        parts = dict(
-            task=self.task,
-            frame=frame,
-            turn=turn,
-            max_turns=self.cfg.max_turns,
-            held=self.executor.held.describe(),
-            confirmed=self.confirmed,
-            feedback=self.feedback,
-            tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
-            transcript=self.transcript,
-            cursor_px=cursor_px,
-            hints=self.hints,
-            dry_run=self.cfg.dry_run,
-            space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
-            guide=self.cfg.guide,
-            app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
-        )
-        context = build_context(**parts)
-        # Private hints (the user's memory) and per-app notes reach the model but never the run log.
-        logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
-        )
-        self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
-        prompt = system_prompt(
-            self.space,
-            pointer=self.pointer is not None and not self.cfg.guide,
-            elements=bool(table),
-            guide=self.cfg.guide,
-            platform=self.cfg.platform,
-            language=self.cfg.language,
-            app_client=self.cfg.app_client,
-            draw=self.cfg.draw,
-            draw_visible=self.cfg.draw_visible,
-        )
-        messages = [Message("system", prompt), Message("user", context)]
-        self.print(
-            f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
-            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
-        )
-        self._log(
-            "turn",
-            turn=turn,
-            frame_seq=frame.seq,
-            frame_t=frame.t,
-            request_t=request_t,
-            context=logged,
-            elements=len(table) if table else 0,
-        )
+        # Start each turn at the primary model again. A provider assigned
+        # between turns (tests, MCP overrides) becomes the new primary; our
+        # own fallback swap from the last turn is undone first.
+        if self._fallback_provider is not None and self.provider is self._fallback_provider:
+            self.provider = self._primary_provider
+        else:
+            self._primary_provider = self.provider
+        self._fallback_provider = None
+        candidates = [self._primary_provider, *self.fallback_providers]
 
-        parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
+        def request_for(candidate: Provider, space: str):
+            parts = dict(
+                task=self.task,
+                frame=frame,
+                turn=turn,
+                max_turns=self.cfg.max_turns,
+                held=self.executor.held.describe(),
+                confirmed=self.confirmed,
+                feedback=self.feedback,
+                tasks_summary=self.tasks.summary(),
+                notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
+                transcript=self.transcript,
+                cursor_px=cursor_px,
+                hints=self.hints,
+                dry_run=self.cfg.dry_run,
+                space=space,
+                elements=table.lines(space) if table else None,
+                elements_truncated=bool(table and table.truncated),
+                guide=self.cfg.guide,
+                app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            )
+            context = build_context(**parts)
+            # Private hints (the user's memory) and per-app notes reach the model but never the run log.
+            logged = build_context(
+                **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            )
+            prompt = system_prompt(
+                space,
+                pointer=self.pointer is not None and not self.cfg.guide,
+                elements=bool(table),
+                guide=self.cfg.guide,
+                platform=self.cfg.platform,
+                language=self.cfg.language,
+                app_client=self.cfg.app_client,
+                draw=self.cfg.draw,
+                draw_visible=self.cfg.draw_visible,
+            )
+            messages = [Message("system", prompt), Message("user", context)]
+            parser = LineParser(width=frame.width, height=frame.height, space=space, elements=table if table else None)
+            return messages, logged, parser
+
+        async def open_stream():
+            """Start the primary provider, or the next fallback after a retryable
+            failure before any chunk arrived. A failure after this returns (mid
+            stream) is never retried: commands may already have run."""
+            logged_turn = False
+
+            def log_started(candidate: Provider, logged: str) -> None:
+                nonlocal logged_turn
+                if logged_turn:
+                    return
+                logged_turn = True
+                self.feedback = []
+                self.print(
+                    f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
+                    f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {candidate.name}"
+                )
+                self._log(
+                    "turn",
+                    turn=turn,
+                    frame_seq=frame.seq,
+                    frame_t=frame.t,
+                    request_t=request_t,
+                    context=logged,
+                    elements=len(table) if table else 0,
+                )
+
+            for i, candidate in enumerate(candidates):
+                space = coordinate_space(candidate, self.cfg.coordinate_space)
+                self.space = space
+                self.provider = candidate
+                messages, logged, parser = request_for(candidate, space)
+                if len(candidates) == 1:
+                    # No fallback configured: keep the turn log and print before
+                    # the request, exactly as before (#137).
+                    log_started(candidate, logged)
+                stream = None
+                try:
+                    stream = candidate.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+                    iterator = stream.__aiter__()
+                    first: object = _EMPTY
+                    try:
+                        first = await anext(iterator)
+                    except StopAsyncIteration:
+                        pass
+                except Exception as exc:
+                    aclose = getattr(stream, "aclose", None)
+                    if aclose:
+                        try:
+                            await aclose()
+                        except Exception:
+                            pass
+                    if i + 1 >= len(candidates) or not is_retryable_error(exc):
+                        raise
+                    nxt = candidates[i + 1]
+                    from_name = str(getattr(candidate, "name", "") or "the model")
+                    to_name = str(getattr(nxt, "name", "") or "the model")
+                    detail = error_text(exc, limit=300)
+                    self._log(
+                        "provider_fallback",
+                        turn=turn,
+                        from_provider=from_name,
+                        to_provider=to_name,
+                        error=detail,
+                    )
+                    self.print(f"provider {from_name} failed ({detail[:160]}); switching to {to_name}")
+                    if self.on_fallback is not None:
+                        outcome = self.on_fallback(from_name, to_name)
+                        if isawaitable(outcome):
+                            await outcome
+                    continue
+                log_started(candidate, logged)
+                if candidate is not self._primary_provider:
+                    self._fallback_provider = candidate
+                return stream, iterator, first, parser
+            raise AssertionError("no provider candidate")
+
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
         watchers: list[asyncio.Task] = []
@@ -1840,7 +1936,8 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = None
+        parser = None
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1898,7 +1995,8 @@ class Brain:
 
         guard = StreamGuard()
         try:
-            async for raw_chunk in stream:
+            stream, iterator, first, parser = await open_stream()
+            async for raw_chunk in _with_first(iterator, first):
                 now = self.clock.now()
                 if self.killswitch.stopped or self.interrupted.is_set():
                     stopped = True
@@ -2453,7 +2551,9 @@ class Brain:
                     )
                     turn -= 1  # the same turn again
                     continue
-                wait = blip_delay(exc) if self._model_failed else None
+                # With configured fallbacks this turn already tried each model once; do not
+                # retry the primary again on top of the fallback pass.
+                wait = blip_delay(exc) if self._model_failed and not self.fallback_providers else None
                 if wait is not None and not blip_retried and self._turn_commands == 0 and not self.killswitch.stopped:
                     # A model blip (busy, a 5xx, a timeout, a dropped stream)
                     # before any line of this turn went to the dispatcher:
