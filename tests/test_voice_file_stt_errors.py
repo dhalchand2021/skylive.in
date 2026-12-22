@@ -9,8 +9,10 @@ answers come from an httpx mock transport, "no server" from a closed port.
 """
 
 import array
+import io
 import math
 import socket
+import wave
 from unittest.mock import patch
 
 import httpx
@@ -181,10 +183,35 @@ def test_speech_meant_for_someone_else_is_no_utterance_not_a_failure(tmp_path, m
     assert "no utterance addressed to the agent; nothing to do" in out and "speech-to-text failed" not in out
 
 
+# The second utterance is louder, so a request can be traced to its utterance
+# whatever the order or number of the partial-transcription requests.
+LOUD = 16000
+FIRST_THEN_LOUDER = silence(0.3) + tone(1.0) + silence(1.2) + tone(1.0, amp=LOUD) + silence(0.8)
+
+
+def _peak(request):
+    """The loudest sample of the WAV in an STT upload."""
+    body = request.content
+    with wave.open(io.BytesIO(body[body.index(b"RIFF") :])) as w:
+        samples = array.array("h", w.readframes(w.getnframes()))
+    return max((abs(x) for x in samples), default=0)
+
+
 def test_a_later_utterance_that_works_still_runs_the_task(tmp_path, monkeypatch, capsys):
-    answers = iter([httpx.Response(503), httpx.Response(200, json={"text": "Open a new tab."})])
-    with mocked(lambda req: next(answers)):
-        code = run(tmp_path, monkeypatch, TWO_UTTERANCES)
+    # Every request of the first utterance (its partials and its final) fails;
+    # every request that reaches the louder second utterance works.
+    peaks = []
+
+    def handler(req):
+        peaks.append(_peak(req))
+        if peaks[-1] > LOUD // 2:
+            return httpx.Response(200, json={"text": "Open a new tab."})
+        return httpx.Response(503)
+
+    with mocked(handler):
+        code = run(tmp_path, monkeypatch, FIRST_THEN_LOUDER)
     out = capsys.readouterr().out
     assert code == 0, out
+    assert any(LOUD // 4 < p <= LOUD // 2 for p in peaks), peaks  # the first utterance's tone reached the mock and failed
+    assert any(p > LOUD // 2 for p in peaks), peaks
     assert "task: Open a new tab." in out and "speech-to-text failed" not in out
