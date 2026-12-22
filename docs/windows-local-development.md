@@ -11,7 +11,7 @@ Windows support is described as a preview in the project README.
 From PowerShell, run
 
 ```powershell
-cd C:\Users\IRFAN\src\freefall
+Set-Location (Join-Path $HOME "src\freefall")
 .\.venv313\Scripts\python.exe --version
 .\.venv313\Scripts\python.exe -m pip check
 ollama list
