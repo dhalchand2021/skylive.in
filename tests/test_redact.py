@@ -215,3 +215,171 @@ def test_ollama_api_key_is_scrubbed_from_provider_errors(mock, monkeypatch):
     mock(lambda r: httpx.Response(401, json={"error": {"message": f"bad key {odd_ollama}"}}))
     err = fail_with(get_provider("ollama:llava", Config()))
     assert odd_ollama not in err and MARK in err
+
+
+def test_bearer_and_basic_with_colons_are_fully_scrubbed():
+    # Gateway tokens formatted as id:secret or Basic user:pass must not leak
+    # the suffix (or the whole token when the prefix before ':' is short).
+    short_prefix = "v1" + ":" + "super" + "secret999"
+    out = redact(f"Authorization: Bearer {short_prefix} (401)")
+    assert short_prefix not in out and "secret999" not in out
+    assert f"Bearer {MARK} (401)" in out
+
+    long_prefix = "key12345" + ":" + "tail" + "secret999"
+    out = redact(f"Authorization: Bearer {long_prefix}")
+    assert "tail" not in out and "secret999" not in out
+    assert out == f"Authorization: Bearer {MARK}"
+
+    basic_pair = "alice" + ":" + "pass" + "word999"
+    out = redact(f"Authorization: Basic {basic_pair}")
+    assert "pass" not in out and "word999" not in out
+    assert out == f"Authorization: Basic {MARK}"
+
+
+def test_single_quoted_python_dict_headers_are_scrubbed():
+    # Python repr() of dicts/httpx headers uses single quotes.
+    sec = "abc" + "def" + "1234567890"
+    api_hdr = redact(f"{{'x-api-key': '{sec}', 'host': 'api.example.com'}}")
+    assert sec not in api_hdr
+    assert f"'x-api-key': '{MARK}'" in api_hdr and "'host': 'api.example.com'" in api_hdr
+
+    tok_hdr = redact(f"{{'Authorization': 'Token {sec}', 'host': 'api.example.com'}}")
+    assert sec not in tok_hdr
+    assert f"'Authorization': 'Token {MARK}'" in tok_hdr and "'host': 'api.example.com'" in tok_hdr
+
+    json_tok = redact(json.dumps({"Authorization": f"Token {sec}", "host": "api.example.com"}))
+    assert sec not in json_tok
+    assert f'"Authorization": "Token {MARK}"' in json_tok
+
+    custom_hdr = redact(f"{{'Authorization': 'CustomScheme {sec}', 'host': 'api.example.com'}}")
+    assert sec not in custom_hdr
+    assert MARK in custom_hdr and "'host': 'api.example.com'" in custom_hdr
+
+
+def test_url_fragment_secrets_are_scrubbed_and_hash_ends_query_secret():
+    sec = "frag" + "token" + "987654"
+    frag_key = redact(f"https://example.com/cb#key={sec}&state=ok")
+    assert sec not in frag_key
+    assert f"#key={MARK}&state=ok" in frag_key
+
+    frag_out = redact(f"https://example.com/cb#access_token={sec}&state=ok")
+    assert sec not in frag_out
+    assert f"#access_token={MARK}&state=ok" in frag_out
+
+    query_out = redact(f"https://example.com/v1?key={sec}#section")
+    assert sec not in query_out
+    assert f"?key={MARK}#section" in query_out
+
+
+def test_parenthesis_inside_tokens_is_not_truncated():
+    tail = "SEC" + "RET" + "987654"
+    assert redact(f"x-api-key: ab){tail}") == f"x-api-key: {MARK}"
+    assert redact(f"Bearer abc){tail}") == f"Bearer {MARK}"
+    assert redact(f"Basic ab){tail}") == f"Basic {MARK}"
+    assert redact(f"Authorization: Bearer abc){tail}") == f"Authorization: Bearer {MARK}"
+    assert redact(f"Authorization: Token ab){tail}") == f"Authorization: Token {MARK}"
+
+
+def test_ordinary_text_after_bearer_and_basic_is_not_over_redacted():
+    for benign in (
+        "Basic usage: run",
+        "Bearer 12:30:45",
+        "Basic 09:15:00",
+        "Bearer 12:30:45Z",
+        "Bearer error: 401",
+        "Bearer token: missing",
+        "Basic https://example.com/docs",
+        "Auth: Basic\nConnection refused",
+    ):
+        assert redact(benign) == benign
+
+    sec = "sec" + "ret" + "999111"
+    assert redact(f"Bearer 12:30:45:{sec}") == f"Bearer {MARK}"
+    assert redact(f"Bearer {sec}: token expired") == f"Bearer {MARK}: token expired"
+
+
+def test_leading_space_inside_quoted_headers_is_scrubbed():
+    sec = "abc" + "def" + "1234567890"
+    json_tok = redact(json.dumps({"Authorization": f" Token {sec}", "host": "api.example.com"}))
+    assert sec not in json_tok
+    assert f'"Authorization": " Token {MARK}"' in json_tok and '"host": "api.example.com"' in json_tok
+
+    py_tok = redact(f"{{'Authorization': ' Token {sec}', 'host': 'api.example.com'}}")
+    assert sec not in py_tok
+    assert f"'Authorization': ' Token {MARK}'" in py_tok
+
+    custom = redact(json.dumps({"Authorization": f" CustomScheme {sec}", "host": "api.example.com"}))
+    assert sec not in custom
+    assert MARK in custom and '"host": "api.example.com"' in custom
+
+    api_key = redact(json.dumps({"x-api-key": f" {sec}", "host": "api.example.com"}))
+    assert sec not in api_key
+    assert f'"x-api-key": " {MARK}"' in api_key
+
+    truncated = redact(f'{{"x-api-key": "{sec}')
+    assert sec not in truncated and MARK in truncated
+
+
+def test_header_tuple_lists_are_scrubbed():
+    sec = "tup" + "sec" + "1234567890"
+    pairs = repr(
+        [
+            ("x-api-key", sec),
+            ("Authorization", f"Token {sec}"),
+            ("host", "api.example.com"),
+        ]
+    )
+    out = redact(pairs)
+    assert sec not in out
+    assert f"('x-api-key', '{MARK}')" in out
+    assert f"('Authorization', 'Token {MARK}')" in out
+    assert "('host', 'api.example.com')" in out
+
+    spaced_and_custom = repr(
+        [
+            ("Authorization", f" Token {sec}"),
+            ("Authorization", f"CustomScheme {sec}"),
+            ("x-api-key", f"ab){sec}"),
+            ("Authorization", f"Bearer ab,{sec}"),
+        ]
+    )
+    out2 = redact(spaced_and_custom)
+    assert sec not in out2
+    assert f"('Authorization', ' Token {MARK}')" in out2
+    assert f"('Authorization', 'Bearer {MARK}')" in out2
+
+    raw_bytes = repr(
+        [
+            (b"x-api-key", sec.encode()),
+            (b"authorization", f"Token {sec}".encode()),
+            (b"host", b"api.example.com"),
+        ]
+    )
+    out3 = redact(raw_bytes)
+    assert sec not in out3
+    assert f"(b'x-api-key', b'{MARK}')" in out3
+    assert f"(b'authorization', b'Token {MARK}')" in out3
+    assert "(b'host', b'api.example.com')" in out3
+
+    double_quoted = f'[("x-api-key", "{sec}"), ("Authorization", "Token {sec}")]'
+    out4 = redact(double_quoted)
+    assert sec not in out4
+    assert f'("x-api-key", "{MARK}")' in out4 and f'("Authorization", "Token {MARK}")' in out4
+
+    assert redact("['x-api-key', 'content-type', 'authorization']") == "['x-api-key', 'content-type', 'authorization']"
+    assert redact("('x-api-key', 'content-type', 'authorization')") == "('x-api-key', 'content-type', 'authorization')"
+
+
+def test_non_url_secret_and_token_assignments_with_hash_are_scrubbed():
+    tail = "SEC" + "RET" + "456789"
+    assert redact(f"secret=ab#{tail}") == f"secret={MARK}"
+    assert redact(f"config: secret=ab#{tail} mode=fast") == f"config: secret={MARK} mode=fast"
+    assert redact(f"token=ab#{tail}") == f"token={MARK}"
+    assert redact(f"api_key=ab#{tail}") == f"api_key={MARK}"
+
+    assert redact(f"https://example.com/v1?secret={tail}#section") == f"https://example.com/v1?secret={MARK}#section"
+    assert redact(f"https://example.com/v1?api_key={tail}#section") == f"https://example.com/v1?api_key={MARK}#section"
+
+    assert redact("error: invalid token: expired") == "error: invalid token: expired"
+    assert redact("not a secret: please retry") == "not a secret: please retry"
+    assert redact('OSEvent("key_down", key="Backspace")') == 'OSEvent("key_down", key="Backspace")'

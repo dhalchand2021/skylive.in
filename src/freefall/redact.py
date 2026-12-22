@@ -26,6 +26,24 @@ _AUTH_SCHEMES = (
     r"(?:Token|ApiKey|API-Key|OAuth|Digest|Negotiate|Hawk|Mutual|HOBA"
     r"|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)"
 )
+_ALL_AUTH_SCHEMES = r"(?:Bearer|Basic|" + _AUTH_SCHEMES + r")"
+_AUTH_KEY = r"(?:proxy[_-])?authorization"
+_SECRET_KEYS = (
+    r"(?:x[_-]goog[_-]api[_-]key|x[_-]api[_-]key|x[_-]auth[_-]token"
+    r"|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token"
+    r"|client[_-]?secret|api[_-]?secret)"
+)
+_URL_PARAM_KEYS = (
+    r"(?:x[_-]goog[_-]api[_-]key|x[_-]api[_-]key|x[_-]auth[_-]token"
+    r"|key|api[_-]?key|apikey|(?:access|refresh|auth|id)[_-]?token|token"
+    r"|(?:client|api)[_-]?secret|secret|sig|signature"
+    r"|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)"
+)
+_CLOCK_TIME = (
+    r"(?:[01]?\d|2[0-3]):[0-5]\d:[0-5]\d"
+    r"(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"(?=$|[\s\"',;&}]|\)(?=$|[\s\"',;&}]))"
+)
 # redact() looks at this much of a text and drops the rest: errors are cut to
 # a few hundred characters by every caller, and a provider's whole error body
 # must not cost the brain seconds.
@@ -49,39 +67,102 @@ def _scrub_url_credentials(match: re.Match[str]) -> str:
 
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # Authorization: Bearer <token>, Basic <token>
-    (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
-    # Authorization: <scheme> <token> — scrub the token, keep the scheme word, so
-    # the value pattern below cannot eat the scheme and leave the token plain.
-    (re.compile(r"(authorization\"?\s*[:=]\s*\"?" + _AUTH_SCHEMES + r"\s+)[^\s\"',;&}]{6,}", re.I), r"\1" + MARK),
-    # Authorization: a scheme not listed above. An unknown scheme cannot be
-    # told apart from the token, so nothing of the value survives (checking
-    # only the first word let a long scheme be eaten and its token stay).
+    # Quoted Authorization in JSON, Python dicts, or quoted headers: keep known scheme
     (
         re.compile(
-            r"(authorization\"?\s*[:=]\s*\"?)"
-            r"(?!\s*(?:(?:Bearer|Basic)|" + _AUTH_SCHEMES + r")\b)[^\r\n\"']+",
+            r"(\b"
+            + _AUTH_KEY
+            + r"[\"']?[ \t]*[:=](?:\s*(?=b?[\"'])|[ \t]*)b?([\"'])[ \t]*"
+            + _ALL_AUTH_SCHEMES
+            + r"[ \t]+)"
+            r"(?=\S)(?:\\[^\r\n]|(?!\2)[^\\\r\n]){6,}(?=\2|$|\r|\n)",
             re.I,
         ),
         r"\1" + MARK,
     ),
-    # ?key=... &api_key=... &access_token=..., and the signature of a signed
-    # URL (?sig=... in Azure SAS, X-Amz-Signature / X-Goog-Signature): anyone
-    # holding a signed URL can use it until it expires.
+    # Header tuples: ('Authorization', 'Token ...'), (b'authorization', b'Bearer ...')
     (
         re.compile(
-            r"([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token|secret|sig|signature"
-            r"|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature|x-goog-credential)=)"
-            r"[^&\s\"'<>]+",
+            r"(\(\s*b?([\"'])" + _AUTH_KEY + r"\2\s*,\s*b?([\"'])[ \t]*" + _ALL_AUTH_SCHEMES + r"[ \t]+)"
+            r"(?=\S)(?:\\[^\r\n]|(?!\3)[^\\\r\n]){6,}(?=\3\s*,?\s*\))",
             re.I,
         ),
         r"\1" + MARK,
     ),
-    # api-key: ..., x-api-key=..., "api_key": "...", Authorization: <raw token>
+    # Quoted Authorization with an unknown scheme or raw token: scrub the whole value
     (
         re.compile(
-            r"((?:x-goog-api-key|x-api-key|api[_-]?key|access[_-]?token|authorization)\"?\s*[:=]\s*\"?)"
-            r"(?!Bearer\b|Basic\b|" + _AUTH_SCHEMES + r"\b)[^\s\"',;&}]{6,}",
+            r"(\b" + _AUTH_KEY + r"[\"']?[ \t]*[:=](?:\s*(?=b?[\"'])|[ \t]*)b?([\"'])[ \t]*)"
+            r"(?!" + _ALL_AUTH_SCHEMES + r"\b)(?=\S)(?:\\[^\r\n]|(?!\2)[^\\\r\n])+(?=\2|$|\r|\n)",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # Header tuples with an unknown Authorization scheme or raw token
+    (
+        re.compile(
+            r"(\(\s*b?([\"'])" + _AUTH_KEY + r"\2\s*,\s*b?([\"'])[ \t]*)"
+            r"(?!" + _ALL_AUTH_SCHEMES + r"\b)(?=\S)(?:\\[^\r\n]|(?!\3)[^\\\r\n])+(?=\3\s*,?\s*\))",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # Standalone or unquoted Bearer <token>, Basic <token>.
+    # Skip clock timestamps, URLs, and trailing label punctuation (e.g. "Basic usage: run").
+    (
+        re.compile(
+            r"\b(Bearer|Basic)[ \t]+"
+            r"(?!https?://)(?!" + _CLOCK_TIME + r")"
+            r"[^\s\"',;&}]{5,}[^\s\"',;&}:?!]",
+            re.I,
+        ),
+        r"\1 " + MARK,
+    ),
+    # Unquoted Authorization: <scheme> <token> — scrub the token, keep the scheme word,
+    # so the unknown-scheme pattern below cannot eat the scheme and leave the token plain.
+    (
+        re.compile(
+            r"(\b" + _AUTH_KEY + r"[\"']?[ \t]*[:=][ \t]*" + _AUTH_SCHEMES + r"[ \t]+)[^\s\"',;&}]{6,}",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # Unquoted Authorization with an unknown scheme or raw token.
+    (
+        re.compile(
+            r"(\b" + _AUTH_KEY + r"[\"']?[ \t]*[:=][ \t]*)(?!b?[\"'])(?!" + _ALL_AUTH_SCHEMES + r"\b)(?=\S)[^\r\n\"']+",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # ?key=... &api_key=... #access_token=..., and signed URL signatures
+    # (?sig=... in Azure SAS, X-Amz-Signature / X-Goog-Signature).
+    (re.compile(r"([?&;#]" + _URL_PARAM_KEYS + r"=)[^&#\s\"'<>]+", re.I), r"\1" + MARK),
+    # Quoted credential fields: {"x-api-key": "..."}, {'secret': '...'}, secret="..."
+    (
+        re.compile(
+            r"((?<![?&;#])\b(?:(?:" + _SECRET_KEYS + r"|secret)[\"']?[ \t]*[:=]|token[ \t]*=)"
+            r"(?:\s*(?=b?[\"'])|[ \t]*)b?([\"'])[ \t]*)"
+            r"(?=\S)(?:\\[^\r\n]|(?!\2)[^\\\r\n]){6,}(?=\2|$|\r|\n)",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # Header tuples: ('x-api-key', '...'), (b'x-api-key', b'...')
+    (
+        re.compile(
+            r"(\(\s*b?([\"'])(?:" + _SECRET_KEYS + r"|secret)\2\s*,\s*b?([\"'])[ \t]*)"
+            r"(?=\S)(?:\\[^\r\n]|(?!\3)[^\\\r\n]){6,}(?=\3\s*,?\s*\))",
+            re.I,
+        ),
+        r"\1" + MARK,
+    ),
+    # Unquoted headers and assignments outside URLs: x-api-key: ..., secret=..., token=...
+    (
+        re.compile(
+            r"((?<![?&;#])\b(?:"
+            + _SECRET_KEYS
+            + r"[\"']?[ \t]*[:=]|(?:secret|token)[\"']?[ \t]*=)[ \t]*)(?!b?[\"'])[^\s\"',;&}]{6,}",
             re.I,
         ),
         r"\1" + MARK,
