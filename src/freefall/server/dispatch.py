@@ -178,6 +178,10 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        if verdict.alarms and not target:
+            # Text on screen read like an order: the pill shows the phrase
+            # the person is answering for, as it does next to a target.
+            what += f" ({verdict.reason})"
         approved = await s.request(
             key,
             "confirm.request",

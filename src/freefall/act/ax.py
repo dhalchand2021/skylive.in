@@ -6,7 +6,31 @@ so the agent keeps working from pixels when AX is unavailable.
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
+
+# What a label shows of a name, and how much of each text is read for
+# orders (safety/command_text.py): as much as an element table keeps.
+MAX_NAME = 60
+MAX_READ = 200
+
+
+def _plain(text: object) -> str:
+    """`text` as one line a person reads. Characters that draw nothing are
+    dropped (zero-width and direction marks, soft hyphen, tags, control
+    characters), a tab or a line break is a space, anything else that
+    cannot be printed is a space too, and runs of spaces are one."""
+    if not isinstance(text, str):
+        return ""
+    if not text.isprintable():
+        text = "".join(_shown(ch) for ch in text)
+    return " ".join(text.split())
+
+
+def _shown(ch: str) -> str:
+    if ch.isprintable():
+        return ch
+    return "" if not ch.isspace() and unicodedata.category(ch) in ("Cf", "Cc") else " "
 
 
 @dataclass
@@ -21,10 +45,19 @@ class AXElement:
     h: float = 0.0
     ref: object = None
 
+    def texts(self) -> list[str]:
+        """Title, description and value as plain lines, the empty ones left
+        out. This is what gets read for text shaped like an order: the text
+        itself, not the quoted form `label` shows."""
+        plain = (_plain(t)[:MAX_READ] for t in (self.title, self.description, self.value))
+        return [t for t in plain if t]
+
+    def name(self) -> str:
+        """The first of title, description and value that shows something."""
+        return next(iter(self.texts()), "")[:MAX_NAME]
+
     def label(self) -> str:
-        name = self.title or self.description or self.value
-        name = (name or "").replace("\n", " ")[:60]
-        return f"{self.role.removeprefix('AX') or 'element'} {name!r}".strip()
+        return f"{self.role.removeprefix('AX') or 'element'} {self.name()!r}".strip()
 
 
 def _attr(AS, elem, name):
