@@ -354,8 +354,10 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
-        if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
-            result.opened_kind = observed["open"]
+        if cmd.verb == "open" and isinstance(observed, dict):
+            kind = observed.get("open")
+            if isinstance(kind, str) and kind in OPEN_KINDS:
+                result.opened_kind = kind
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:

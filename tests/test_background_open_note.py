@@ -123,9 +123,12 @@ def test_background_open_says_the_app_stays_behind_and_keys_go_to_it(monkeypatch
         ("drive", {"via": "workspace", "open": "app", "opened_app": "Safari"}),  # Drive brings it forward
         ("background", {"via": "workspace", "open": "folder"}),  # a folder names no app for keys
         ("background", {"via": "workspace", "open": "url"}),
+        ("background", {"via": "workspace", "open": ["app"]}),
+        ("drive", {"via": "workspace", "open": {}, "opened_app": "Safari"}),
         ("background", {"via": "workspace"}),  # an older client that does not say what it opened
     ],
 )
 def test_no_note_when_the_open_does_not_leave_an_app_behind(monkeypatch, mode, observed):
     told = asyncio.run(run(mode, observed, monkeypatch))
+    assert len(told) >= 2
     assert not any(NOTE in t for t in told)
