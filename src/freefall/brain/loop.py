@@ -115,6 +115,21 @@ BACKGROUND_OPENED = (
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
 
+_RepeatAction = str | tuple[str, tuple[int, int]]
+
+
+def _action_line(action: _RepeatAction) -> str:
+    return action if isinstance(action, str) else action[0]
+
+
+def _pointer_after(cmd: Command, current: tuple[int, int] | None) -> tuple[int, int] | None:
+    a = cmd.args
+    if cmd.verb in ("move", "click", "double", "scroll") and "x" in a:
+        return a["x"], a["y"]
+    if cmd.verb == "drag":
+        return a["x2"], a["y2"]
+    return current
+
 
 def moves_focus(cmd: Command) -> bool:
     """A line after which keyboard focus may be somewhere else: the client's
@@ -515,8 +530,9 @@ class Brain:
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
-        self._turn_actions: list[str] = []
-        self._prev_actions: list[str] = []
+        self._posted_pointer: tuple[int, int] | None = None
+        self._turn_actions: list[_RepeatAction] = []
+        self._prev_actions: list[_RepeatAction] = []
         self._repeat_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
@@ -932,10 +948,7 @@ class Brain:
             out += self._focused()
         targets = [e for e in out if e]
         # Planned state after this line.
-        if v in ("move", "click", "double", "scroll") and "x" in a:
-            self._pointer_at = (a["x"], a["y"])
-        elif v == "drag":
-            self._pointer_at = (a["x2"], a["y2"])
+        self._pointer_at = _pointer_after(cmd, self._pointer_at)
         if v == "hold" and a.get("key") == "mouse":
             self._hold_points[id(cmd)] = self._pointer_at
             self._planned_held.add("mouse")
@@ -1096,7 +1109,7 @@ class Brain:
             # finalize counted a hold (or a release) that never reached the OS.
             self.gate.held.clear()
             self.gate.held.update(held)
-        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+        if cmd.verb in MUTATING and self._turn_actions and _action_line(self._turn_actions[-1]) == cmd.as_written:
             self._turn_actions.pop()  # _repeats recorded a line that never ran
         if cmd.verb in draw.ALL_DRAW_VERBS:
             self.draw_budget.release(cmd)
@@ -1477,6 +1490,7 @@ class Brain:
         if moves_focus(cmd):
             self._note_focus_moved()
         if res.error is None:
+            self._posted_pointer = _pointer_after(cmd, self._posted_pointer)
             await self._retarget(cmd)
         if mouse and res.error is None:
             self._held_at = hold_at if cmd.verb == "hold" else None
@@ -2016,8 +2030,13 @@ class Brain:
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
+        action: _RepeatAction = cmd.as_written
+        # A mouse hold presses where the last posted move left it. A planned move
+        # may be skipped, for example when a stroke reaches its point limit.
+        if cmd.verb == "hold" and cmd.args.get("key") == "mouse" and self._posted_pointer is not None:
+            action = (cmd.as_written, self._posted_pointer)
         i = len(self._turn_actions)
-        self._turn_actions.append(cmd.as_written)
+        self._turn_actions.append(action)
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -2053,8 +2072,9 @@ class Brain:
             result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
             return True
         if self._repeat_streak == 1:
+            lines = "; ".join(map(_action_line, acts))
             self.feedback.append(
-                "You wrote exactly the same actions as last turn: " + "; ".join(acts) + ". They did not finish "
+                f"You wrote exactly the same actions as last turn: {lines}. They did not finish "
                 "the task. Do something different, or say what is blocking you. The same actions again will be "
                 "skipped."
             )
