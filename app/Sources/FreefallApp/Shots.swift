@@ -79,6 +79,7 @@ enum Shots {
     /// Sample tasks shaped like the design mock. Never saved to disk.
     static func sample() -> AppState {
         let s = AppState.shared
+        s.appLanguage = L10n.language
         s.keyIsSaved = { _ in true }  // the sample has a working model: no Keychain read, no offer
         s.chatgptSignIn = .missing  // and the Codex CLI is never run for a shot
         s.status = .connected

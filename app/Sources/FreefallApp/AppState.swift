@@ -172,6 +172,27 @@ final class AppState: ObservableObject {
         set { defaults.set(newValue, forKey: "providerPickedForMe") }
     }
     var pickingFirstModel = false
+    /// UI language preference (Settings > General). Defaults to `.system`.
+    @Published var appLanguage: AppLanguage {
+        didSet {
+            defaults.set(appLanguage.rawValue, forKey: "appLanguage")
+            if syncGlobalLanguage {
+                applyLanguage()
+            } else if appLanguage != oldValue {
+                languageChanged()
+            }
+        }
+    }
+    /// Set by `AppDelegate` in the real app so global `L10n` stays isolated in parallel unit tests.
+    var syncGlobalLanguage = false
+    /// Called on the main queue after `L10n` updates so menus, status bar and window titles refresh live.
+    var languageChanged: () -> Void = {}
+    /// Concrete resolved language for UI formatting.
+    var resolvedLanguage: AppLanguage { appLanguage.resolved() }
+    func applyLanguage() {
+        L10n.setLanguage(appLanguage)
+        languageChanged()
+    }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall asks only before quitting an app or closing a window
@@ -491,6 +512,7 @@ final class AppState: ObservableObject {
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
+        appLanguage = AppLanguage(rawValue: d.string(forKey: "appLanguage") ?? "") ?? .system
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -1438,7 +1460,7 @@ final class AppState: ObservableObject {
 
     func copyAnswer() {
         guard let answer else { return }
-        answerNote = AnswerActions.copy(answer, to: pasteboard) ? "Copied" : "Could not copy"
+        answerNote = AnswerActions.copy(answer, to: pasteboard) ? L10n.t("common.copied") : L10n.t("common.could_not_copy")
     }
 
     /// Type the answer into the focused field of the app the user was in.
@@ -1448,14 +1470,14 @@ final class AppState: ObservableObject {
     func insertAnswer(after delay: TimeInterval = 0.35) {
         guard let answer else { return }
         guard let session, status == .connected else {
-            answerNote = "Not connected to the brain."
+            answerNote = L10n.t("popover.answer.not_connected")
             return
         }
         NSApp.deactivate()
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.session === session else { return }
             self.insertPending = session.insertAnswer(answer)
-            self.answerNote = self.insertPending ? "Inserting" : "Nothing to insert"
+            self.answerNote = self.insertPending ? L10n.t("popover.answer.inserting") : L10n.t("popover.answer.nothing_to_insert")
         }
     }
 
@@ -1465,7 +1487,8 @@ final class AppState: ObservableObject {
     func insertFinished(ok: Bool, dryRun: Bool) {
         guard insertPending else { return }
         insertPending = false
-        answerNote = !ok ? "Insert did not run" : dryRun ? "Dry run: planned, nothing typed" : "Inserted"
+        answerNote = !ok ? L10n.t("popover.answer.insert_failed")
+            : dryRun ? L10n.t("popover.answer.insert_dry_run") : L10n.t("popover.answer.inserted")
     }
 
     /// Task ids of this session already in memory (ids restart per brain session).

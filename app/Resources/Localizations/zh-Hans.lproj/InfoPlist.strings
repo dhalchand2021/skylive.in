@@ -1,0 +1,6 @@
+"NSScreenCaptureUsageDescription" = "Freefall 需要查看屏幕，以理解你提出的问题并核对自身操作结果。";
+"NSMicrophoneUsageDescription" = "按住说话键时，Freefall 会使用麦克风听取你的语音指令。";
+"NSSpeechRecognitionUsageDescription" = "当当前语音设置无法转写按住说话的音频时，Freefall 会使用 Apple 本地语音识别，所有内容均不会离开本机。";
+"NSAppleEventsUsageDescription" = "Freefall 会在你下达指令时通过 Apple Events 控制本机上的其他应用。";
+"NSAccessibilityUsageDescription" = "Freefall 需要辅助功能权限来代你点击按钮和输入文本，并在你触碰鼠标或键盘的瞬间立即停止。";
+"NSHumanReadableCopyright" = "MIT 许可证";

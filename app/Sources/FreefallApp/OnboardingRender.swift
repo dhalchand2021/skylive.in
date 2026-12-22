@@ -115,6 +115,7 @@ enum OnboardingRender {
         HistoryStore.enabled = false
         defer { store.removePersistentDomain(forName: suite) }
         let state = AppState.shared
+        state.appLanguage = L10n.language
         var ok = true
         for shot in shots {
             for scheme in [ColorScheme.light, .dark] {

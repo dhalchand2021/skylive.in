@@ -403,6 +403,7 @@ struct CardButton: View {
 /// A short glass note (`card`), headed "Freefall" like the answer card so it
 /// never passes for a system alert or another app's.
 struct NoteCard: View {
+    @ObservedObject private var l10n = L10nObserver.shared
     let text: String
     let icon: String?
     let accent: Color
@@ -417,7 +418,7 @@ struct NoteCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Freefall note: \(text)")
+        .accessibilityLabel(L10n.f("overlay.note.a11y", language: l10n.language, text))
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .overlay(alignment: .leading) {
@@ -430,6 +431,7 @@ struct NoteCard: View {
 /// The written answer: headings, steps, lists and code; scrolls when long;
 /// Copy and close at the top. A click on the card dismisses it.
 struct AnswerCard: View {
+    @ObservedObject private var l10n = L10nObserver.shared
     let text: String
     let icon: String?
     let accent: Color
@@ -437,18 +439,21 @@ struct AnswerCard: View {
     @ViewState private var copied = false
 
     var body: some View {
+        let lang = l10n.language
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 12, weight: .semibold))
                 Text("Freefall").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
                 Spacer()
                 // Plain SwiftUI taps (no AppKit buttons): the same in the panel and in offscreen renders.
-                CardButton(title: copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc", help: "Copy the answer") {
+                CardButton(title: L10n.t(copied ? "common.copied" : "common.copy", language: lang),
+                           symbol: copied ? "checkmark" : "doc.on.doc",
+                           help: L10n.t("overlay.answer.copy_help", language: lang)) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AnswerBlock.plain(text), forType: .string)
                     copied = true
                 }
-                CardButton(title: nil, symbol: "xmark", help: "Dismiss the answer (Esc)", action: onClose)
+                CardButton(title: nil, symbol: "xmark", help: L10n.t("overlay.answer.dismiss_help", language: lang), action: onClose)
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -466,7 +471,7 @@ struct AnswerCard: View {
         // Belt and braces with attributed(): no URL ever opens from the card.
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall's answer")
+        .accessibilityLabel(L10n.t("overlay.answer.a11y", language: lang))
     }
 
     var blocks: some View {
