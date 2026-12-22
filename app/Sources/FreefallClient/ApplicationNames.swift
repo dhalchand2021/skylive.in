@@ -21,17 +21,28 @@ enum ApplicationNames {
         for key in keys {
             for tag in bundle.localizations {
                 let value: String?
+                // The `localizations:` overload is only in the macOS 15.4 SDK
+                // (Swift 6.1, Xcode 16.3). Older toolchains cannot even see
+                // the symbol, so `#available` alone does not compile there.
+                #if compiler(>=6.1)
                 if #available(macOS 15.4, *), tag != "Base" {
                     value = bundle.localizedString(forKey: key, value: nil, table: "InfoPlist",
                                                    localizations: [Locale.Language(identifier: tag)])
                 } else {
-                    value = bundle.url(forResource: tag, withExtension: "lproj")
-                        .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
+                    value = lprojString(bundle, tag: tag, key: key)
                 }
+                #else
+                value = lprojString(bundle, tag: tag, key: key)
+                #endif
                 if value != key, equal(value) { return .localized }
             }
         }
         return nil
+    }
+
+    private static func lprojString(_ bundle: Bundle, tag: String, key: String) -> String? {
+        bundle.url(forResource: tag, withExtension: "lproj")
+            .flatMap { Bundle(url: $0) }?.localizedString(forKey: key, value: nil, table: "InfoPlist")
     }
 
     static func matches(_ query: String, url: URL) -> Bool { match(query, url: url) != nil }
