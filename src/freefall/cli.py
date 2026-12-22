@@ -985,6 +985,7 @@ async def _run_async(args, cfg: Config) -> int:
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
+    from .act.ax_win import element_chain as win_element_chain
     from .act.focus import make_front_app
 
     brain = Brain(
@@ -999,7 +1000,7 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch=killswitch,
         printer=out,
         cursor=cursor_position,
-        ax_chain=None if sys.platform == "win32" else element_chain,
+        ax_chain=win_element_chain if sys.platform == "win32" else element_chain,
         # Keyboard lines after a terminal confirmation go back to the target
         # app first (issue #236). Live only: dry-run never asks.
         front_app=make_front_app() if live else None,
