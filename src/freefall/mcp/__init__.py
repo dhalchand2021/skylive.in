@@ -13,10 +13,12 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Settings
 from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from ..commands import MAX_POINT_CHARS, quote
 from ..config import load_config
 from ..server import Session, socket_path
+from ..server.session import insert_text
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
 
@@ -51,6 +53,19 @@ class Decision(BaseModel):
     instructions: str
     options: list[str] | None = None
     levels: int | None = Field(None, ge=2, le=10)
+
+    @model_validator(mode="after")
+    def _needs_the_fields_its_kind_uses(self):
+        """A choice needs options and a score needs levels. Without them the
+        decider answers a question that was never asked: the local decider
+        reads `options or []` and returns an empty choice, and a score question
+        with no levels has no range to answer in. Refuse here, where the model
+        that wrote the call can still fix it."""
+        if self.kind == "choice" and len(self.options or []) < 2:
+            raise ValueError("a choice question needs two or more options")
+        if self.kind == "score" and self.levels is None:
+            raise ValueError("a score question needs levels (2 to 10)")
+        return self
 
 
 class Bridge:
@@ -150,17 +165,24 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         decider: str | None = None,
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
-        without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
+        without the app). The record it returns carries the task's `task_id`: poll
+        freefall_task_status with that number as `id` (the canonical parameter name; `task_id` is
+        accepted too). Drive needs explicit app consent."""
         return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
 
     @m.tool()
-    async def freefall_task_status(id: int) -> dict:
+    async def freefall_task_status(id: int | None = None, task_id: int | None = None) -> dict:
         """Look up one task by the numeric task_id freefall_run_task returned, as `id`: its state,
         notes and outcome ("needs_input" when it ended on a question for the user,
         "completed", "stopped", or null while running). Treat the id as an opaque number. After a reconnect, a brain restart
         or an upgrade an earlier id may be unknown; then its outcome is unavailable, so check
         what actually happened before submitting the task again. An unknown id never answers
-        for another task."""
+        for another task. `id` is the canonical parameter name; `task_id`, the name the record
+        itself uses, is accepted for the same number."""
+        if id is None:
+            id = task_id
+        if id is None:
+            raise ValueError("pass the task's number: freefall_task_status(id=...) or (task_id=...)")
         return await bridge.call("task_status", id=id)
 
     @m.tool()
@@ -172,7 +194,10 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     @m.tool()
     async def freefall_act(lines: list[str]) -> list[str]:
-        """Run validated command lines in order through safety in the current mode. Coordinates are JPEG pixels."""
+        """Run validated command lines in order through safety in the current mode. Coordinates are
+        JPEG pixels. The batch stops at the first line that is refused, fails or is interrupted,
+        and the result has one entry per line you sent: a `(skipped: ...)` entry means that line
+        did not run, and its reason says why the batch stopped."""
         return await bridge.call("act", lines=lines)
 
     @m.tool()
@@ -180,13 +205,18 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Hand one short mouse step, e.g. 'Click the "Apply" button', to the pointer lane (Dexter).
         Its clicks, moves and scrolls run through safety in the current mode. Needs FREEFALL_POINTER
         and a client capturing one target app."""
-        instruction = instruction.strip()
-        if not instruction:
-            # Otherwise the empty line reaches the command parser and comes back
-            # as "invalid command batch", which names neither the tool nor the argument.
+        # The brain's `point` line takes one short printable instruction, so the
+        # text is collapsed to one line first (a model writes prose, and prose
+        # wraps) and refused here, with a reason the caller can act on, when it is
+        # still not something the pointer lane can use: empty, which otherwise
+        # reaches the command parser and comes back as "invalid command batch"
+        # naming neither the tool nor the argument, or longer than the lane takes.
+        text = insert_text(instruction)
+        if not text:
             raise ValueError("point needs an instruction, e.g. 'Click the \"Apply\" button'")
-        quoted = instruction.replace("\\", "\\\\").replace('"', '\\"')
-        return await bridge.call("act", lines=[f'point "{quoted}"'])
+        if len(text) > MAX_POINT_CHARS:
+            raise ValueError(f"a point instruction must be 1 to {MAX_POINT_CHARS} printable characters on one line")
+        return await bridge.call("act", lines=["point " + quote(text)])
 
     @m.tool()
     async def freefall_decide(questions: list[Decision]) -> list[dict]:
