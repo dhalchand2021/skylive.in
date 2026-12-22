@@ -363,6 +363,16 @@ class Config:
         """Config for logs. Contains env var names only, never values."""
         out = {f.name: getattr(self, f.name) for f in fields(self)}
         out["named"] = sorted(self.named)  # JSON has no sets
+        # A URL-valued field carries its credential inline, so "env var names
+        # only" was not true of it: `pointer` and `dexter_url` reached the run
+        # log whole, and point/dexter.py refuses that exact shape afterwards
+        # ("must not carry a user or password"). redact keeps the host, which
+        # is the part worth logging, and leaves a port alone.
+        from .redact import redact  # local, as remember_env below
+
+        for key, value in out.items():
+            if isinstance(value, str) and "://" in value:
+                out[key] = redact(value)
         return out
 
 
