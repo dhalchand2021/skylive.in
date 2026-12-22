@@ -70,12 +70,12 @@ fn layout(f: VideoFormat) -> Option<PixelFormat> {
     }
 }
 
-/// Copies `len` bytes at `offset` out of a DMA-BUF, mapped read-only and
+/// Copies `len` bytes at `map_offset + offset` out of a DMA-BUF, mapped read-only and
 /// bracketed by `DMA_BUF_IOCTL_SYNC` so the GPU's writes are visible.
 /// `PW_STREAM_FLAG_MAP_BUFFERS` maps no DMA-BUF, so `Data::data` is `None`
 /// for them. `max` is the buffer's size as PipeWire gives it (0: unknown).
 /// From public #1496 by pdl-clay.
-fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>> {
+fn read_dmabuf(fd: i32, map_offset: usize, offset: usize, len: usize, max: usize) -> Option<Vec<u8>> {
     const PROT_READ: i32 = 1;
     const MAP_SHARED: i32 = 1;
     const MAP_FAILED: *mut std::ffi::c_void = !0usize as *mut std::ffi::c_void;
@@ -101,15 +101,17 @@ fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>
         fn ioctl(fd: i32, request: std::ffi::c_ulong, ...) -> i32;
     }
 
+    let map_offset = i64::try_from(map_offset).ok()?;
     let map_len = offset.checked_add(len)?;
     if fd < 0 || len == 0 || (max > 0 && map_len > max) {
         return None;
     }
     // SAFETY: fd is the buffer's descriptor, valid while process() runs.
-    // The mapping is read-only, at most the buffer's size (the kernel
-    // refuses a longer DMA-BUF mapping), and unmapped before returning.
+    // mapoffset is the mapping base; the image starts chunk.offset into it.
+    // The mapping is read-only, within the descriptor's advertised size,
+    // and unmapped before returning.
     unsafe {
-        let ptr = mmap(std::ptr::null_mut(), map_len, PROT_READ, MAP_SHARED, fd, 0);
+        let ptr = mmap(std::ptr::null_mut(), map_len, PROT_READ, MAP_SHARED, fd, map_offset);
         if ptr == MAP_FAILED {
             return None;
         }
@@ -319,7 +321,8 @@ impl PipeWireFrames {
                             bytes[offset..end].to_vec()
                         } else if n.linear && d.type_() == spa::buffer::DataType::DmaBuf {
                             let max = d.as_raw().maxsize as usize;
-                            let Some(bytes) = read_dmabuf(d.fd(), offset, needed, max) else {
+                            let map_offset = d.as_raw().mapoffset as usize;
+                            let Some(bytes) = read_dmabuf(d.fd(), map_offset, offset, needed, max) else {
                                 return;
                             };
                             bytes
@@ -521,17 +524,33 @@ mod tests {
         use std::os::fd::AsRawFd;
         let path = std::env::temp_dir().join(format!("freefall-dmabuf-{}", std::process::id()));
         let mut file = std::fs::File::create(&path).unwrap();
-        let bytes: Vec<u8> = (0..=255).cycle().take(8192).collect();
+        // 64 KiB aligns on Linux systems with 4, 16 or 64 KiB pages. The
+        // two regions differ, so accidentally mapping at zero cannot pass.
+        let map_offset = 65_536;
+        let mut bytes: Vec<u8> = (0..=255).cycle().take(map_offset * 2).collect();
+        for b in &mut bytes[map_offset..] {
+            *b ^= 0x7d;
+        }
         file.write_all(&bytes).unwrap();
         let file = std::fs::File::open(&path).unwrap();
         let fd = file.as_raw_fd();
-        assert_eq!(read_dmabuf(fd, 10, 20, 8192).unwrap(), bytes[10..30]);
-        assert_eq!(read_dmabuf(fd, 4096, 4096, 0).unwrap(), bytes[4096..]);
+        assert_eq!(read_dmabuf(fd, 0, 10, 20, 8192).unwrap(), bytes[10..30]);
+        assert_eq!(read_dmabuf(fd, 0, 4096, 4096, 0).unwrap(), bytes[4096..8192]);
+        // spa_data.mapoffset is the mmap base, not extra image bytes.
+        assert_eq!(
+            read_dmabuf(fd, map_offset, 0, 20, 8192).unwrap(),
+            bytes[map_offset..map_offset + 20]
+        );
+        assert_eq!(
+            read_dmabuf(fd, map_offset, 10, 20, 8192).unwrap(),
+            bytes[map_offset + 10..map_offset + 30]
+        );
         // Past the buffer's size, empty, or no descriptor: nothing is mapped.
-        assert_eq!(read_dmabuf(fd, 4096, 4097, 8192), None);
-        assert_eq!(read_dmabuf(fd, 0, 0, 8192), None);
-        assert_eq!(read_dmabuf(-1, 0, 4, 8192), None);
-        assert_eq!(read_dmabuf(fd, usize::MAX, 2, 0), None);
+        assert_eq!(read_dmabuf(fd, 0, 4096, 4097, 8192), None);
+        assert_eq!(read_dmabuf(fd, 0, 0, 0, 8192), None);
+        assert_eq!(read_dmabuf(-1, 0, 0, 4, 8192), None);
+        assert_eq!(read_dmabuf(fd, 0, usize::MAX, 2, 0), None);
+        assert_eq!(read_dmabuf(fd, usize::MAX, 0, 2, 0), None);
         let _ = std::fs::remove_file(&path);
     }
 }
