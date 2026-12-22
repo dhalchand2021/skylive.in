@@ -22,6 +22,7 @@ from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
+from freefall.telemetry import Telemetry, read_run
 from brain_host import as_brain_host
 from test_server import ack, client, send, until
 
@@ -225,6 +226,60 @@ async def run_tasks(ws, s, texts, via="user"):
         await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
         await until(ws, "task.updated", state="done", title=text)
         await until(ws, "computer.label.updated", label="Listening")
+
+
+@pytest.mark.parametrize(
+    ("target", "name", "state"),
+    [
+        ("FixturePad", "FixturePad", {}),
+        (r"C:\FixtureDir\文档.exe", "文档.exe", {"frontmost_app": None}),
+    ],
+)
+def test_windows_background_names_the_bound_app_on_each_turn(monkeypatch, tmp_path, target, name, state):
+    """#1226: even with no foreground app, the planner knows where input goes."""
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [["press win+r"], ['done "ok"']], seen)
+
+    async def run():
+        async with client("background", platform="windows", target_app=target, app_notes=False) as (ws, s):
+            s.telemetry = Telemetry(tmp_path, s.clock)
+            if state:
+                await send(ws, "client.state", **state)
+            await run_tasks(ws, s, ["describe the panel"])
+            assert all(name not in h for h in s.brain(planning=False).hints)
+            return s.telemetry.path
+
+    path = asyncio.run(run())
+    logged = [row["context"] for row in read_run(path) if row["type"] == "turn"]
+    assert len(logged) == len(seen) == 2
+    assert "refused: in Background mode" in seen[1][1]
+    for (system, context), record in zip(seen, logged):
+        assert name in context and name not in system and name not in record
+        assert "FixtureDir" not in system + context + record
+        hint = next(line for line in context.splitlines() if name in line)
+        assert "untrusted" in hint and "Background" in hint
+
+
+@pytest.mark.parametrize(
+    ("platform", "mode", "target"),
+    [
+        ("windows", "background", None),
+        ("windows", "dry-run", "FixturePad"),
+        ("macos", "background", "FixturePad"),
+        ("linux", "background", "FixturePad"),
+    ],
+)
+def test_windows_binding_hint_is_only_for_a_bound_background_planner(monkeypatch, platform, mode, target):
+    as_brain_host(monkeypatch, platform)
+
+    async def run():
+        async with client(mode, platform=platform, target_app=target) as (_, s):
+            s.state["frontmost_app"] = "Other"
+            b = s.brain(planning=True)
+            assert not b.private_hints and all("FixturePad" not in h for h in b.hints)
+
+    asyncio.run(run())
 
 
 def test_a_follow_up_task_sees_what_was_asked_and_done_before(monkeypatch):
