@@ -132,6 +132,8 @@ class GeminiProvider:
                         detail = redact_provider_text(str(err.get("message") or ""))[:200]
                         raise ProviderError(f"Gemini error: {status}" + (f": {detail}" if detail else ""))
                     for cand in ev.get("candidates", []):
+                        if cand.get("finishReason") == "MAX_TOKENS":
+                            self.timing.truncated = True
                         for part in cand.get("content", {}).get("parts", []):
                             text = part.get("text")
                             if text and not part.get("thought"):

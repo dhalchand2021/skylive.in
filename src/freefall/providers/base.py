@@ -12,6 +12,8 @@ Adapter conventions (all providers, including the OpenAI ones):
 - Set `self.timing` (a `StreamTiming`) at the start of every `stream()` call so
   the brain can split transport time from inference time. Optional: the brain
   falls back to first-token time if it is missing.
+- Mark `self.timing.truncated` when the reply hits its output token limit;
+  the brain must not run the unfinished last command line.
 - Use httpx directly. No vendor SDKs.
 - Never log or raise with the API key in the message.
 - An adapter that can see the same text twice (a retried turn, a reconnect
