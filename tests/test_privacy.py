@@ -119,3 +119,15 @@ def test_lit_outside_share_uses_only_pixels_outside_the_box():
     Image.new("RGB", (2, 2), "white").save(b, "JPEG", quality=100)
     # One pixel is inside the (inclusive) box; the other three are all lit.
     assert lit_outside(b.getvalue(), (0, 0, 0, 0)) == pytest.approx(1.0, abs=0.05)
+
+
+def test_mask_covers_only_through_the_last_included_pixel(monkeypatch):
+    # A 16x16 frame with the rightmost column lit: the window occupies columns
+    # 0..8, the pad ends at column 14, so column 15 is outside and must fail.
+    im = Image.new("L", (16, 16), 0)
+    im.paste(255, (15, 0, 16, 16))
+    b = BytesIO()
+    im.save(b, "JPEG", quality=100)
+    guard = FrameGuard([[0, 0, 9, 16]], limit=0.02)
+    assert guard(b.getvalue()) is False
+    assert guard.worst > 0.0
