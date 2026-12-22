@@ -88,8 +88,7 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
-const POINTER_REFUSAL_HINT: &str =
-    "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
+const POINTER_REFUSAL_HINT: &str = "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
 const KEYBOARD_REFUSAL_HINT: &str = "Background keyboard/text input refused. Check that the target window is still open and the intended field is selected.";
 
 struct InputRefusal {
@@ -124,6 +123,8 @@ pub struct Client<T: Transport> {
     t: T,
     b: Backends,
     started: Instant,
+    policy_steps: u64,
+    policy_failures: std::collections::HashMap<String, u64>,
     ids: u64,
     pub session: Option<String>,
     seq: u32,
@@ -161,6 +162,8 @@ impl<T: Transport> Client<T> {
             t,
             b,
             started: Instant::now(),
+            policy_steps: 0,
+            policy_failures: Default::default(),
             ids: 0,
             session: None,
             seq: 0,
@@ -251,7 +254,9 @@ impl<T: Transport> Client<T> {
         let deadline = Instant::now() + timeout;
         let Some(expected) = expected else {
             while Instant::now() < deadline {
-                let event = self.pump(deadline - Instant::now()).map_err(another_freefall)?;
+                let event = self
+                    .pump(deadline - Instant::now())
+                    .map_err(another_freefall)?;
                 if let Some(BrainEvent::SessionCreated(c)) = event {
                     return Ok(c);
                 }
@@ -276,7 +281,11 @@ impl<T: Transport> Client<T> {
             let Ok(BrainEvent::SessionCreated(c)) = BrainEvent::parse(&text) else {
                 continue;
             };
-            if !c.owner_proof.as_deref().is_some_and(|p| owner::matches(p, &expected)) {
+            if !c
+                .owner_proof
+                .as_deref()
+                .is_some_and(|p| owner::matches(p, &expected))
+            {
                 return Err(NOT_OURS.into());
             }
             self.handle(&BrainEvent::SessionCreated(c.clone()))?;
@@ -299,7 +308,11 @@ impl<T: Transport> Client<T> {
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
         let display = self.cfg.scope.display();
-        let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
+        let bounds = self
+            .b
+            .capture
+            .display_bounds(display)
+            .ok_or("unknown display")?;
         let windows = self.b.capture.windows();
         let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
@@ -313,15 +326,21 @@ impl<T: Transport> Client<T> {
         let captured = self.now();
         let frame = self.b.capture.grab(display, &plan)?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
-            self.log
-                .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
+            self.log.push(format!(
+                "capture stopped: {}",
+                self.guard.tripped().unwrap_or("guard")
+            ));
             return Ok(false);
         }
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
-        self.t
-            .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
+        self.t.send_binary(media::encode(
+            MediaKind::ScreenFrame,
+            self.now(),
+            seq,
+            &frame.jpeg,
+        ))?;
         let private = plan.keep.is_some();
         let meta = FrameMeta {
             seq,
@@ -351,7 +370,13 @@ impl<T: Transport> Client<T> {
         Ok(true)
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
+    fn send_table(
+        &mut self,
+        target: TargetBinding,
+        seq: u32,
+        region: [f64; 4],
+        size: [u32; 2],
+    ) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
@@ -421,14 +446,17 @@ impl<T: Transport> Client<T> {
                 self.labels.push(l.label.clone());
             }
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Error(e) => self
+                .log
+                .push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                self.log
+                    .push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
                     &ConfirmReply {
@@ -439,10 +467,14 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m))
+                {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                        (
+                            privacy::element_table(&tree, target, m.frame).0,
+                            Some(m.frame),
+                        )
                     }
                     _ => (Vec::new(), None),
                 };
@@ -529,7 +561,40 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
-        safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        safety::check_mode(
+            self.cfg.mode,
+            c.mode,
+            self.cfg.drive_consent,
+            target.is_some(),
+        )?;
+        if self.b.input.name() == "win32" && matches!(self.cfg.mode, Mode::Background | Mode::Drive)
+        {
+            let CaptureScope::Private { name, .. } = &self.cfg.scope else {
+                return Err("Windows input needs a private target".into());
+            };
+            let key = crate::governance::retry_key(&line)?;
+            let failures = self.policy_failures.get(&key).copied().unwrap_or(0);
+            crate::governance::Policy::load()?.check(
+                name,
+                &line,
+                self.started.elapsed(),
+                self.policy_steps,
+                failures,
+            )?;
+            self.policy_steps += 1;
+            let result = self.dispatch(c, line);
+            if result.is_err() {
+                self.policy_failures.insert(key, failures + 1);
+            } else {
+                self.policy_failures.remove(&key);
+            }
+            return result;
+        }
+        self.dispatch(c, line)
+    }
+
+    fn dispatch(&mut self, c: &WireCommand, line: Line) -> Result<Value, String> {
+        let target = self.binding();
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -563,7 +628,8 @@ impl<T: Transport> Client<T> {
                 // the agent still holds before reporting the failure.
                 let released = self.release_input();
                 if !released.is_empty() {
-                    self.log.push(format!("released after a failed post: {released:?}"));
+                    self.log
+                        .push(format!("released after a failed post: {released:?}"));
                 }
                 if self.cfg.platform.as_deref() == Some("windows")
                     && self.cfg.mode == Mode::Background
@@ -622,7 +688,9 @@ impl<T: Transport> Client<T> {
         for e in events {
             match self.on_user_event(e)? {
                 Decision::KillAll => strongest = Decision::KillAll,
-                Decision::Interrupt if strongest == Decision::Ignore => strongest = Decision::Interrupt,
+                Decision::Interrupt if strongest == Decision::Ignore => {
+                    strongest = Decision::Interrupt
+                }
                 _ => {}
             }
         }
@@ -647,7 +715,10 @@ impl<T: Transport> Client<T> {
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let target = self.binding().ok_or("no_target_app")?;
-        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
+        let r = c
+            .element
+            .as_ref()
+            .ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
             _ => unreachable!(),
@@ -655,10 +726,22 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        let (_, table) = self
+            .tables
+            .iter()
+            .find(|(t, _)| *t == r.table)
+            .ok_or("stale_target")?;
+        let el = table
+            .iter()
+            .find(|e| e.n == Some(n))
+            .cloned()
+            .ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let m = self
+            .frames
+            .back()
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
@@ -703,14 +786,17 @@ impl<T: Transport> Client<T> {
                     .into(),
             );
         }
-        let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
+        let read_back =
+            json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
                 AxAction::Press => "press",
                 AxAction::Focus => "focus",
                 AxAction::Insert(_) => "insert",
             };
-            return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
+            return Ok(
+                json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }),
+            );
         }
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
@@ -775,7 +861,9 @@ impl<T: Transport> Client<T> {
 
     /// The CLI prints these once at exit, after releasing input.
     pub fn refusal_hints(&self) -> impl Iterator<Item = String> + '_ {
-        self.refusals.iter().map(|r| format!("{}: {}", r.cmd_id, r.hint))
+        self.refusals
+            .iter()
+            .map(|r| format!("{}: {}", r.cmd_id, r.hint))
     }
 }
 
@@ -799,9 +887,18 @@ mod tests {
             frame: [10, 10],
         };
         let planned = |l: &str| plan(&parse(l).unwrap(), &m).unwrap();
-        assert_eq!(refusal_hint(&planned("click 1 1")), Some(POINTER_REFUSAL_HINT));
-        assert_eq!(refusal_hint(&planned(r#"type "x""#)), Some(KEYBOARD_REFUSAL_HINT));
-        assert_eq!(refusal_hint(&planned("press a")), Some(KEYBOARD_REFUSAL_HINT));
+        assert_eq!(
+            refusal_hint(&planned("click 1 1")),
+            Some(POINTER_REFUSAL_HINT)
+        );
+        assert_eq!(
+            refusal_hint(&planned(r#"type "x""#)),
+            Some(KEYBOARD_REFUSAL_HINT)
+        );
+        assert_eq!(
+            refusal_hint(&planned("press a")),
+            Some(KEYBOARD_REFUSAL_HINT)
+        );
         assert_eq!(refusal_hint(&planned("wait 10")), None, "sleeps only");
         assert_eq!(refusal_hint(&[]), None, "nothing to post");
         let mixed = [planned("click 1 1"), planned("press a")].concat();

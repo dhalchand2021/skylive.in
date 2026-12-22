@@ -309,6 +309,12 @@ class Config:
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
+        if sys.platform == "win32" and self.base_url_unchecked(vendor) == DEFAULT_BASE_URLS.get(vendor):
+            from .windows_vault import lookup
+
+            saved = lookup(vendor)
+            if saved:
+                return saved
         for name in self.key_envs.get(vendor, []):
             value = os.environ.get(name)
             if value:

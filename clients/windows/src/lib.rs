@@ -61,6 +61,28 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args == ["--notepad-demo"] {
+        return match win::demo::run() {
+            Ok(()) => {
+                println!("Verified exact Notepad text");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
+    let mut args = args;
+    if args.first().is_some_and(|v| v == "--task-stdin") {
+        let mut task = String::new();
+        if std::io::stdin().read_line(&mut task).is_err() || task.len() > 4096 {
+            return 2;
+        }
+        args.remove(0);
+        args.extend(["--text".to_string(), task.trim().to_string()]);
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -132,9 +154,27 @@ pub fn explain(error: String) -> String {
 
 #[cfg(windows)]
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
+    use freefall_client_core::governance::{Decision, Policy};
+    let policy = Policy::load()?;
+    let name = a
+        .private
+        .as_deref()
+        .ok_or("select an application with --private notepad")?;
+    if policy.app(name) != Decision::Allow {
+        return Err("application denied or requires separate approval".into());
+    }
+    if a.seconds > policy.timeout() {
+        return Err("requested session exceeds Windows policy timeout".into());
+    }
+    win::require_standard_user()?;
     win::init()?;
-    let target = a.private.as_deref().map(win::find_target).transpose()?;
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
+    let bound = win::find_target(name).map_err(|_| "selected application unavailable")?;
+    win::check_identity(name, bound)?;
+    let target = Some(bound);
+    let backends = win::backends(
+        target,
+        a.mode == freefall_client_core::protocol::Mode::Background,
+    )?;
     let monitor = win::monitor::Monitor::start()?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -142,7 +182,7 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(Gate::new(None, false, Box::new(win::consent)).sharing(disclosure(a))),
         owner_token,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
@@ -166,7 +206,11 @@ mod tests {
     #[test]
     fn client_name_reports_the_package_release() {
         let release = CLIENT_NAME.strip_prefix("freefall-windows/").unwrap();
-        assert!(release.split('.').eq(env!("CARGO_PKG_VERSION").split('.').take(2)));
+        assert!(
+            release
+                .split('.')
+                .eq(env!("CARGO_PKG_VERSION").split('.').take(2))
+        );
     }
 
     #[test]
@@ -178,7 +222,8 @@ mod tests {
             disclosure(&full).contains("running as administrator has focus"),
             "the hooks' known gap is said"
         );
-        let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
+        let private =
+            runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
     }
 

@@ -1,0 +1,21 @@
+{
+  "default_policy": "deny",
+  "administrator_access": false,
+  "limits": {"max_steps": 30, "max_retries": 3, "timeout_seconds": 120},
+  "apps": {
+    "allow": ["notepad", "calculatorapp", "calculator"],
+    "ask": ["chrome", "excel", "code", "explorer"],
+    "block": ["powershell", "pwsh", "cmd", "regedit", "sechealthui", "securityhealthsystray", "keepass", "keepassxc", "1password", "bitwarden"]
+  },
+  "actions": {
+    "allow": ["scroll", "focus_element", "notepad_demo"],
+    "confirm": ["send_email", "delete_file", "upload_file", "install_software", "submit_form"],
+    "block": ["disable_security_tools", "modify_registry", "extract_credentials", "execute_arbitrary_shell_commands", "change_security_permissions"],
+    "manual": [
+      "enter_password",
+      "enter_otp",
+      "authorize_payment"
+    ]
+  },
+  "privacy": {"capture": "selected_application", "store_screenshots": false, "store_prompts": false}
+}

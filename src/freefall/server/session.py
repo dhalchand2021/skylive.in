@@ -169,6 +169,9 @@ def _point(value):
 
 def log(line: str) -> None:
     """One line on stderr: the app keeps the brain's stderr as brain.log."""
+    if sys.platform == "win32":
+        # Provider errors and task summaries can contain arbitrary user data.
+        line = "Freefall session event (details suppressed)"
     print(line, file=sys.stderr, flush=True)
 
 
@@ -487,6 +490,9 @@ class Session:
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
         self.platform = platform
+        if platform == "windows" and getattr(self, "telemetry", None) is not None:
+            self.telemetry.close()
+            self.telemetry = None
         if data.get("app_notes") is False:
             self.app_notes = False
         await self.emit(

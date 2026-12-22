@@ -1,0 +1,11 @@
+@import "tailwindcss";
+body{background:#f7f9f6;color:#153931;font:15px/1.5 "Segoe UI",sans-serif}
+button,summary{cursor:pointer;font-weight:600}
+button{border-radius:9px;padding:9px 6px;font-size:14px}
+button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #18332d22}
+button:disabled{opacity:.55;cursor:default}
+select,textarea,section{width:100%;border:1px solid #dce4de;background:white;border-radius:13px;padding:13px;overflow-wrap:anywhere}
+select,textarea{display:block;margin:6px 0 12px}
+textarea{min-height:95px;resize:vertical}
+.primary{background:#105043;color:#fff;padding:13px}
+h2,label{font-weight:600}p{font-size:13px;color:#49665d;margin-top:6px}
