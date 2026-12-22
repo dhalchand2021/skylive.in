@@ -120,13 +120,33 @@ def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:
     return notes
 
 
-def _same(spec: str, allowed: str) -> bool:
-    if allowed.strip() == "*":
+# Decider vendors whose model suffix can switch to another company's endpoint
+# (`jev:openrouter:<model>` routes to OpenRouter instead of TypeSafe).
+_JEV_VENDORS = frozenset({"jev", "typesafe"})
+
+
+def _same(spec: str, allowed: str, *, _wildcard: bool = True) -> bool:
+    if _wildcard and allowed.strip() == "*":
         return True
     vendor, rest = split_spec(spec)
     a_vendor, a_rest = split_spec(allowed)
     if not a_vendor or vendor != a_vendor:
         return False
+    if vendor == "structured":
+        return bool(rest and a_rest) and _same(rest, a_rest, _wildcard=False)
+    if vendor in _JEV_VENDORS:
+        s_route, s_model = split_spec(rest)
+        a_route, a_model = split_spec(a_rest)
+        if s_route == "openrouter" or a_route == "openrouter":
+            if s_route != "openrouter" or a_route != "openrouter":
+                return False
+            # decide/jev.py routes to OpenRouter only on an exact "openrouter:"
+            # prefix; any other casing or spacing falls back to direct TypeSafe.
+            if not rest.startswith("openrouter:") or not s_model:
+                return False
+            if a_rest == "openrouter":
+                return True
+            return a_rest.startswith("openrouter:") and bool(a_model) and s_model == a_model
     return not a_rest or rest == a_rest
 
 

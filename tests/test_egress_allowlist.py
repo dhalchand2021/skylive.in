@@ -141,3 +141,92 @@ def test_the_allowlist_comes_from_the_environment(monkeypatch):
     monkeypatch.setenv("FREEFALL_ALLOWED_PROVIDERS", "openrouter,anthropic:claude-x")
     cfg = config_mod.load_config()
     assert cfg.allowed_providers == ["openrouter", "anthropic:claude-x"]
+
+
+@pytest.mark.parametrize(
+    "cfg_kw, spec",
+    [
+        # Direct TypeSafe config/allowlist must not divert to OpenRouter.
+        ({"decider": "jev"}, "jev:openrouter:typesafe/jev-1.14"),
+        ({"decider": "jev"}, "jev:openrouter:any/model"),
+        ({"decider": "jev"}, "jev:OPENROUTER:typesafe/jev-1.14"),
+        ({"decider": "jev"}, "jev: openrouter:typesafe/jev-1.14"),
+        ({"decider": "jev"}, "jev:openrouter : typesafe/jev-1.14"),
+        ({"decider": "jev"}, "jev:openrouter"),
+        ({"decider": "jev"}, "jev:openrouter:"),
+        ({"decider": "jev"}, "JEV:openrouter:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev"]}, "jev:openrouter:typesafe/jev-1.14"),
+        ({"decider": "typesafe"}, "typesafe:openrouter:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["typesafe"]}, "typesafe:openrouter:typesafe/jev-1.14"),
+        # OpenRouter Jev allowlist must not divert to direct TypeSafe or another model.
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev"),
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev:openrouter"),
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev:openrouter:"),
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev:OPENROUTER:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev:openrouter : typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev:openrouter:typesafe/jev-1.14"]}, "jev:openrouter:other/model"),
+        ({"allowed_deciders": ["jev:openrouter:typesafe/jev-1.14"]}, "jev:openrouter:typesafe/jev-1.14:free"),
+        # Malformed or non-exact OpenRouter allowlist entries must not divert to OpenRouter.
+        ({"allowed_deciders": ["jev:OPENROUTER:typesafe/jev-1.14"]}, "jev:openrouter:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev:openrouter : typesafe/jev-1.14"]}, "jev:openrouter:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev:openrouter:"]}, "jev:openrouter:typesafe/jev-1.14"),
+        # Bare structured names no provider vendor and must never act like "*".
+        ({"allowed_deciders": ["structured"]}, "structured:openai:gpt-6-luna"),
+        ({"allowed_deciders": ["structured"]}, "structured:openrouter:google/gemini-2.5-flash"),
+        ({"allowed_deciders": ["structured"]}, "structured"),
+        ({"allowed_deciders": ["structured:"]}, "structured:openai:gpt-6-luna"),
+        ({"allowed_deciders": ["structured: "]}, "structured:openai:gpt-6-luna"),
+        ({"allowed_deciders": ["structured:*"]}, "structured:openai:gpt-6-luna"),
+        ({"allowed_deciders": ["structured:openai"]}, "structured:anthropic:claude-haiku-5-5"),
+        ({"allowed_deciders": ["structured:openai"]}, "structured: "),
+        ({"allowed_deciders": ["structured:openai:gpt-6-luna"]}, "structured:openai:gpt-5"),
+        ({"allowed_deciders": ["structured:structured"]}, "structured:structured:openai:gpt-5"),
+    ],
+)
+def test_wrapping_decider_specs_cannot_bypass_allowlist(cfg_kw, spec):
+    with pytest.raises(ValueError, match="not allowed"):
+        egress.check("decider", spec, _cfg(**cfg_kw))
+
+
+@pytest.mark.parametrize(
+    "cfg_kw, spec",
+    [
+        # Direct TypeSafe still allows bare jev/typesafe and direct TypeSafe models.
+        ({"decider": "jev"}, "jev"),
+        ({"decider": "jev"}, "jev:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev"]}, "jev:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["typesafe"]}, "typesafe:typesafe/jev-1.14"),
+        # Explicit jev:openrouter / typesafe:openrouter allow OpenRouter models.
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev:openrouter:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev:openrouter:foo/bar"),
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev:openrouter:typesafe/jev-1.14:free"),
+        ({"allowed_deciders": ["jev:openrouter"]}, "jev: openrouter:foo/bar"),
+        ({"allowed_deciders": ["typesafe:openrouter"]}, "typesafe:openrouter:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["jev:openrouter:typesafe/jev-1.14"]}, "jev:openrouter:typesafe/jev-1.14"),
+        # Structured allowlists with an inner vendor or model still match within that scope.
+        ({"allowed_deciders": ["structured:openai"]}, "structured:openai:gpt-5"),
+        ({"allowed_deciders": ["structured:openrouter"]}, "structured:openrouter:google/gemini-2.5-flash"),
+        ({"allowed_deciders": ["structured:openai:gpt-6-luna"]}, "structured:openai:gpt-6-luna"),
+        # Local structured and top-level wildcard opt-out remain allowed.
+        ({"allowed_deciders": ["structured"]}, "structured:ollama:llama3"),
+        ({"allowed_deciders": ["*"]}, "jev:openrouter:typesafe/jev-1.14"),
+        ({"allowed_deciders": ["*"]}, "structured:openai:gpt-5"),
+    ],
+)
+def test_wrapping_decider_allowlist_preserves_valid_choices(cfg_kw, spec):
+    assert egress.check("decider", spec, _cfg(**cfg_kw)) == spec
+
+
+def test_mcp_run_task_refuses_jev_openrouter_and_bare_structured_bypass():
+    async def run():
+        async with _session(_cfg(decider="jev", allowed_deciders=["structured"]), "dry-run") as (_, s):
+            for decider in (
+                "jev:openrouter:typesafe/jev-1.14",
+                "structured:openai:gpt-6-luna",
+            ):
+                with pytest.raises(ValueError, match="not allowed"):
+                    await s.call("run_task", text="open notes", decider=decider)
+                assert s.job is None
+
+    asyncio.run(run())
