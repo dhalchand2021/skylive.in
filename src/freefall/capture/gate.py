@@ -25,6 +25,16 @@ def downscale(img: Image.Image, max_edge: int) -> Image.Image:
     return img.resize(size, Image.Resampling.BILINEAR)
 
 
+def as_rgb(img: Image.Image) -> Image.Image:
+    """`img` as RGB, without copying one that already is.
+
+    A JPEG decodes to RGB, and convert("RGB") on an RGB image copies every
+    pixel: 5.4 ms on a 1600x1000 frame here, per frame the pointer lane and
+    Live stream. Only an image in another mode (L, RGBA, CMYK, P) needs the
+    conversion."""
+    return img if img.mode == "RGB" else img.convert("RGB")
+
+
 def encode_jpeg(img: Image.Image, quality: int = 70) -> bytes:
     if img.mode != "RGB":
         img = img.convert("RGB")

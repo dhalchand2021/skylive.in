@@ -24,6 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
+from ..capture.gate import as_rgb
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -1652,7 +1653,7 @@ class Brain:
             if scale > 1:
                 crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
             buf = BytesIO()
-            crop.convert("RGB").save(buf, "JPEG", quality=80)
+            as_rgb(crop).save(buf, "JPEG", quality=80)
             self.extra_images.append(
                 Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
             )

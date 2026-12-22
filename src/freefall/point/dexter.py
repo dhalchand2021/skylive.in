@@ -34,6 +34,7 @@ from ..config import ws_proxy
 from . import wire
 from .gestures import Lane, classify, presses_twice, to_px
 from .wire import Rect
+from ..capture.gate import as_rgb
 
 JPEG_QUALITY = 50  # what Dexter's own client sends
 LIT = 24
@@ -204,7 +205,7 @@ class DexterPointer:
             self.guard(frame.jpeg)
         with Image.open(BytesIO(frame.jpeg), formats=["JPEG"]) as im:
             im.load()
-            return im.convert("RGB")
+            return as_rgb(im)
 
     def _encode(self, img: Image.Image, capture: Rect, cursor: tuple[int, int] | None) -> bytes:
         crop = img.crop((capture.x, capture.y, capture.x + capture.w, capture.y + capture.h))

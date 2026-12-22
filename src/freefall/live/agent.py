@@ -28,6 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
+from ..capture.gate import as_rgb
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
@@ -406,7 +407,8 @@ class LiveAgent:
                 continue
             try:
                 with Image.open(BytesIO(f.jpeg)) as im:
-                    img = im.convert("RGB")
+                    im.load()
+                    img = as_rgb(im)
             except Exception:
                 continue
             frac, box = diff_box(prev, img)
