@@ -15,7 +15,7 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
 
-from ..config import load_config
+from ..config import ConfigError, load_config
 from ..server import Session, socket_path
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
@@ -209,9 +209,21 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 def run(http):
     if not http:
         return build().run()
-    host, port = http.rsplit(":", 1)
+    host, _, port = http.rpartition(":")
+    # rsplit on a value with no colon returns one item, and the unpack then
+    # raised "not enough values to unpack (expected 2, got 1)", which does not
+    # tell anyone who typed --http 8766 what to type instead.
+    #
+    # ConfigError, not a bare ValueError (it subclasses one, so a caller
+    # catching ValueError still catches this): `cli.main` catches ConfigError
+    # and prints "error: <message>" with exit 2, and catches nothing else. A
+    # ValueError here left the message at the bottom of a traceback, which is
+    # not telling anyone anything, and exited 1 as though the program had
+    # crashed rather than been asked for something it does not accept.
     if host != "127.0.0.1":
-        raise ValueError("MCP HTTP requires 127.0.0.1")
+        raise ConfigError(f"MCP HTTP requires 127.0.0.1:<port>, got {http!r}")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ConfigError(f"MCP HTTP requires 127.0.0.1:<port> with a port of 1 to 65535, got {http!r}")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
