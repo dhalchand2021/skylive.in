@@ -84,6 +84,7 @@ public struct BuddySheetView: View {
                                     .frame(width: 48, height: 48)
                                 if s.0 != .idle {
                                     LabelPill(state: s.0, text: s.1, time: t, onStop: {})
+                                        .accessibilityHidden(true)  // This preview has no task to stop.
                                 } else {
                                     Color.clear.frame(height: 26)
                                 }

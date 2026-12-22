@@ -56,6 +56,12 @@ struct PillFrameKey: PreferenceKey {
     }
 }
 
+// Adjacent panels draw a 60-point overlap. Only the display containing the
+// pointer tip should offer the status pill to accessibility clients.
+func exposesStatusPill(tip: CGPoint, size: CGSize, visible: Bool, idle: Bool, label: String) -> Bool {
+    visible && !idle && !label.isEmpty && CGRect(origin: .zero, size: size).contains(tip)
+}
+
 /// Everything drawn on one screen: ink, trail, ripple, buddy, bubble, pill.
 struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
@@ -72,7 +78,9 @@ struct OverlayRootView: View {
         let onThisScreen = CGRect(origin: .zero, size: size).insetBy(dx: -60, dy: -60).contains(tip)
         ZStack(alignment: .topLeading) {
             Color.clear
-            if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
+            if !model.ink.isEmpty {
+                InkLayer(inks: model.ink, origin: origin, time: pose.time).accessibilityHidden(true)
+            }
             if !pose.trail.isEmpty && !Theme.Motion.reduce {
                 Canvas { ctx, _ in
                     for d in pose.trail {
@@ -82,6 +90,7 @@ struct OverlayRootView: View {
                     }
                 }
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             if let r = model.ripple {
                 let k = max(0, (pose.time - r.time) / 0.6)
@@ -90,6 +99,7 @@ struct OverlayRootView: View {
                     .scaleEffect(0.4 + 1.2 * k)
                     .opacity(max(0, 0.7 * (1 - k)))
                     .position(local(r.point))
+                    .accessibilityHidden(true)
                     .allowsHitTesting(false)
             }
             if model.visible && onThisScreen {
@@ -110,7 +120,11 @@ struct OverlayRootView: View {
                         .allowsHitTesting(false)
                 }
                 // Pill: centred on the body centre, its centre 22 pt + half height below it.
+                // Setting accessibilityHidden(false) on the root also exposes hidden captions and glyphs.
                 PillContent(model: model, time: pose.time)
+                    .accessibilityHidden(model.confirm == nil && !exposesStatusPill(
+                        tip: tip, size: size, visible: model.visible, idle: model.state == .idle, label: model.labelText
+                    ))
                     .background(GeometryReader { g in
                         Color.clear.preference(key: PillFrameKey.self, value: g.frame(in: .named("overlay")))
                     })
@@ -123,7 +137,6 @@ struct OverlayRootView: View {
         .onPreferenceChange(PillFrameKey.self) { r in
             model.pillRect = r.isNull ? nil : r.offsetBy(dx: origin.x, dy: origin.y)
         }
-        .accessibilityHidden(model.confirm == nil)
     }
 }
 

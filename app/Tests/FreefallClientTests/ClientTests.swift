@@ -881,6 +881,20 @@ import Testing
 
     // MARK: Overlay math
 
+    @Test func statusPillIsExposedOnlyOnItsOwnDisplayWhileActive() {
+        let size = CGSize(width: 800, height: 600)
+        func exposed(_ x: CGFloat, visible: Bool = true, idle: Bool = false, label: String = "Working") -> Bool {
+            exposesStatusPill(tip: CGPoint(x: x, y: 120), size: size, visible: visible, idle: idle, label: label)
+        }
+        #expect(exposed(799))
+        #expect(!exposed(-1))  // Same tip in the right display's drawing margin.
+        #expect(!exposed(800))
+        #expect(exposed(0))
+        #expect(!exposed(100, visible: false))
+        #expect(!exposed(100, idle: true))
+        #expect(!exposed(100, label: ""))
+    }
+
     @Test func flightArcsUpAndLandsOnTarget() {
         let s = CGPoint(x: 100, y: 500), t = CGPoint(x: 700, y: 500)
         let f = Flight.plan(from: s, to: t, at: 0)

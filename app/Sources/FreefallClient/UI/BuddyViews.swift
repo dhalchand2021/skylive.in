@@ -156,7 +156,9 @@ public struct LabelPill: View {
         HStack(spacing: 7) {
             Circle().fill(state.dot).frame(width: 6, height: 6)
                 .opacity(state == .listening ? 0.55 + 0.45 * cos(2 * .pi * time / 1.2) : 1)
+                .accessibilityHidden(true)
             labelText
+                .accessibilityLabel("Freefall, \(text)")
             Button(action: onStop) {
                 ZStack {
                     Circle().fill(Theme.Palette.ink.opacity(0.10))
@@ -172,8 +174,7 @@ public struct LabelPill: View {
         .frame(height: 26)
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Freefall, \(text)")
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder var labelText: some View {
