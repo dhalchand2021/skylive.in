@@ -28,30 +28,36 @@ import Testing
         return (s, overlay)
     }
 
-    @MainActor @Test func clickRunsWhileTheCompanionIsStillFlying() async throws {
+    /// Follow the click through the serial executor and its main-queue completion.
+    /// A click deferred until landing would miss this marker: no frames advance.
+    @MainActor func drainDispatch(_ s: ClientSession) async throws {
+        // The test timeout cancels the wait even if the executor never reaches the marker.
+        let (markers, marker) = AsyncStream<Void>.makeStream()
+        defer { marker.finish() }
+        s.work.async { DispatchQueue.main.async { marker.yield(()) } }
+        var iterator = markers.makeAsyncIterator()
+        guard await iterator.next() != nil else { throw CancellationError() }
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(1))) func clickRunsWhileTheCompanionIsStillFlying() async throws {
         let (s, overlay) = session()
         overlay.model.advance(pointer: .zero)
-        var done: [(line: String, out: ExecOutcome, flying: Bool, at: Double)] = []
-        s.events.commandDone = { c, out in done.append((c.line, out, overlay.model.flight != nil, BuddyModel.now)) }
+        var done: [(out: ExecOutcome, flying: Bool)] = []
+        s.events.commandDone = { _, out in done.append((out, overlay.model.flight != nil)) }
 
-        let ready = BuddyModel.now
         s.queue = [WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
         s.pump()
-        // With Reduce Motion on, the companion jumps there and a click used to wait 150 ms.
-        let lands = overlay.model.flight.map { $0.startTime + $0.duration } ?? ready + 0.15
-        // No frame step runs here, so a click held for the landing would never come.
-        await waitUntil { !done.isEmpty }
+        // Main-queue contention can delay commandDone past the nominal landing time.
+        try await drainDispatch(s)
         let first = try #require(done.first)
         #expect(first.out.ok && first.out.via == "dry-run")
         #expect(first.flying || Theme.Motion.reduce)
-        #expect(first.at < lands, "acted \(Int((first.at - ready) * 1000)) ms after ready; the flight lands at \(Int((lands - ready) * 1000)) ms")
         #expect(first.out.planned.filter { $0.kind == .mouseDown }.count == 1)
         #expect(s.executor.postedCount == 0)
-        print("flight dispatch: ready 0 ms, done \(Int((first.at - ready) * 1000)) ms, lands \(Int((lands - ready) * 1000)) ms")
 
         // The landing (and its ripple) runs nothing a second time.
-        overlay.model.advance(pointer: .zero, now: lands + 0.2)
-        try await Task.sleep(nanoseconds: 50_000_000)
+        land(overlay.model)
+        try await drainDispatch(s)
         #expect(overlay.model.flight == nil)
         #expect(done.count == 1 && s.executor.postedCount == 0)
     }

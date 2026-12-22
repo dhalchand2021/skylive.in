@@ -10,11 +10,6 @@ import Testing
 @MainActor @Suite struct DrawClientTests {
     let m = Mapping(shotW: 1000, shotH: 500, display: DisplayGeometry(id: 1, x: 100, y: 50, widthPt: 500, heightPt: 250, scale: 2))
 
-    func waitUntil(_ cond: () -> Bool, timeout: Double = 3) async {
-        let end = Date().addingTimeInterval(timeout)
-        while !cond() && Date() < end { try? await Task.sleep(nanoseconds: 10_000_000) }
-    }
-
     /// A Guide session with an overlay (never shown) and a fake screen.
     func session(fields: [CGRect] = [], mode: InputMode = .guide) -> (ClientSession, Box<[(String, ExecOutcome)]>, Box<[DrawEvent]>) {
         var cfg = SessionConfig()
@@ -32,17 +27,28 @@ import Testing
 
     final class Box<T> { var value: T; init(_ v: T) { value = v } }
 
-    func run(_ s: ClientSession, _ done: Box<[(String, ExecOutcome)]>, _ lines: [String], mode: String = "guide") async {
+    func run(_ s: ClientSession, _ done: Box<[(String, ExecOutcome)]>, _ lines: [String], mode: String = "guide") async throws {
         let before = done.value.count
         s.queue += lines.enumerated().map { WireCommand(cmdID: "c\(before + $0.offset)", line: $0.element, mode: mode) }
         s.pump()
-        await waitUntil { done.value.count == before + lines.count }
+        // Commands finish serially. Bound a stall, not the whole batch of 30 drawings.
+        let expected = before + lines.count
+        let clock = ContinuousClock()
+        while done.value.count < expected {
+            let previous = done.value.count
+            let deadline = clock.now + .seconds(3)
+            while done.value.count == previous && clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(done.value.count > previous, "Drawing batch stalled after \(previous - before) of \(lines.count) commands")
+        }
+        try #require(done.value.count == expected)
     }
 
     @Test func drawLinesAreShownAndAcknowledged() async throws {
         let (s, done, _) = session()
         let store = try #require(s.overlay?.drawing.store)
-        await run(s, done, [#"box 100 100 200 100 "Save" @save keep"#, #"step 1 300 300 "First""#, "pen 100 400 100 0 0 -50",
+        try await run(s, done, [#"box 100 100 200 100 "Save" @save keep"#, #"step 1 300 300 "First""#, "pen 100 400 100 0 0 -50",
                             "answer \"## Export\\n1. File > Export\\n2. Pick PDF\"", "arrow 50 50 300 150 color=blue"])
         #expect(done.value.allSatisfy { $0.1.ok && $0.1.via == "overlay" }, "\(done.value.map(\.1.error))")
         #expect(store.items.count == 5)
@@ -51,46 +57,48 @@ import Testing
         #expect(store.items.first { $0.spec.shape == .answer }?.keep == true)
         #expect(store.items.first { $0.spec.shape == .arrow }?.spec.color == "blue")
         // erase @id, then clear.
-        await run(s, done, ["erase @save"])
+        try await run(s, done, ["erase @save"])
         #expect(store.items.count == 4 && !store.items.contains { $0.name == "save" })
-        await run(s, done, ["clear"])
+        try await run(s, done, ["clear"])
         #expect(store.items.isEmpty)
         #expect(s.executor.postedCount == 0)
     }
 
-    @Test func drawLinesRunInEveryModeAndPostNothing() async {
+    @Test func drawLinesRunInEveryModeAndPostNothing() async throws {
         for mode in [InputMode.dryRun, .background] {
             let (s, done, _) = session(mode: mode)
-            await run(s, done, [#"box 10 10 50 50 "Next""#], mode: mode.rawValue)
+            try await run(s, done, [#"box 10 10 50 50 "Next""#], mode: mode.rawValue)
             #expect(done.value.first?.1.ok == true, "\(mode)")
             #expect(s.overlay?.drawing.store.items.count == 1)
             #expect(s.executor.postedCount == 0)
         }
     }
 
-    @Test func neverOverAPasswordField() async {
+    @Test func neverOverAPasswordField() async throws {
         // The fake app has a password field at 150,100 (global points): line 300 100 in frame px.
         let (s, done, _) = session(fields: [CGRect(x: 240, y: 90, width: 120, height: 24)])
-        await run(s, done, ["box 260 60 200 120", "box 0 0 40 40"])
+        try await run(s, done, ["box 260 60 200 120", "box 0 0 40 40"])
         #expect(done.value[0].1.error?.hasPrefix("draw_secure_field") == true)
         #expect(done.value[1].1.ok)
         #expect(s.overlay?.drawing.store.items.count == 1)
     }
 
-    @Test func limitsOnScreen() async {
+    @Test func limitsOnScreen() async throws {
         let (s, done, _) = session()
-        await run(s, done, (0...DrawLimits.maxKept).map { "box 10 10 20 20 @k\($0) keep" })
+        try await run(s, done, (0...DrawLimits.maxKept).map { "box 10 10 20 20 @k\($0) keep" })
         let errors = done.value.compactMap(\.1.error)
         #expect(errors.count == 1 && errors[0].hasPrefix("draw_limit"))
         #expect(s.overlay?.drawing.store.board.kept == DrawLimits.maxKept)
-        await run(s, done, (0..<30).map { "circle 100 100 \($0 + 5)" })
+        let circles = (0..<30).map { "circle 100 100 \($0 + 5)" }
+        try await run(s, done, circles)
+        #expect(done.value.suffix(circles.count).allSatisfy { $0.1.ok })
         #expect(s.overlay?.drawing.store.items.count == DrawLimits.maxOnScreen)
     }
 
-    @Test func pausedDrawingRefusesAndTellsTheBrain() async {
+    @Test func pausedDrawingRefusesAndTellsTheBrain() async throws {
         let (s, done, events) = session()
         s.overlay?.drawing.store.setPaused(true)
-        await run(s, done, ["box 10 10 20 20"])
+        try await run(s, done, ["box 10 10 20 20"])
         #expect(done.value[0].1.error?.hasPrefix("draw_paused") == true)
         #expect(events.value.map(\.kind) == ["paused"])
         s.overlay?.drawing.store.setPaused(false)
@@ -99,7 +107,7 @@ import Testing
 
     @Test func escOnceClearsDrawingsAndTheBrainHearsIt() async throws {
         let (s, done, events) = session()
-        await run(s, done, ["box 10 10 20 20 @a keep", #"answer "Hi""#])
+        try await run(s, done, ["box 10 10 20 20 @a keep", #"answer "Hi""#])
         let store = try #require(s.overlay?.drawing.store)
         #expect(store.items.count == 2)
         s.escapePressed()
