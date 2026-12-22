@@ -126,12 +126,15 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// Who answers `confirm.request`. A client without UI denies (the default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// A person does, in the desktop app: the question stays open until
+    /// `Client::answer_confirm`. No answer is a no, as the brain times out.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

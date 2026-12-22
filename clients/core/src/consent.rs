@@ -68,6 +68,20 @@ impl Gate {
         serde_json::from_str::<Stored>(&text).ok().map(|s| s.accepted)
     }
 
+    /// Whether an earlier yes covers every name in `recipients`. False before
+    /// the first yes, also when nothing leaves this computer.
+    pub fn covers(&self, recipients: &[String]) -> bool {
+        self.accepted()
+            .is_some_and(|a| recipients.iter().all(|r| a.contains(r)))
+    }
+
+    /// The user said yes to `recipients` in the desktop app.
+    pub fn accept(&self, recipients: &[String]) -> Result<(), String> {
+        let mut accepted = self.accepted().unwrap_or_default();
+        accepted.extend(recipients.iter().cloned());
+        self.remember(accepted)
+    }
+
     fn remember(&self, accepted: BTreeSet<String>) -> Result<(), String> {
         let Some(path) = &self.path else { return Ok(()) };
         if let Some(dir) = path.parent() {
@@ -129,9 +143,7 @@ impl Gate {
             }
             output(format!("consent: accepted for {whom}"));
         }
-        let mut accepted = before.unwrap_or_default();
-        accepted.extend(recipients.iter().cloned());
-        self.remember(accepted)?;
+        self.accept(recipients)?;
         output_sharing(&self.sharing, output);
         Ok(())
     }

@@ -37,6 +37,7 @@ pub mod pixels;
 pub mod portal;
 pub mod proc;
 pub mod target;
+pub mod ui;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
@@ -170,7 +171,14 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // What the desktop app runs (clients/linux/app).
+    let ui = args.first().is_some_and(|a| a == "ui");
+    if ui {
+        args.remove(0);
+    } else if args == ["apps"] {
+        return ui::apps_main();
+    }
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
@@ -180,6 +188,9 @@ pub fn main() -> i32 {
     };
     if let Some(width) = max_width {
         pixels::set_frame_width(width);
+    }
+    if ui {
+        return ui::main(args);
     }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
@@ -202,6 +213,18 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+/// The running apps Private mode can bind (`freefall-linux apps`).
+pub fn candidates() -> Result<Vec<target::Candidate>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::candidates()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("the app list runs on Linux only".into())
+    }
 }
 
 /// The Linux backends for this session.
@@ -247,6 +270,23 @@ mod linux {
                 })
             })
             .collect()
+    }
+
+    /// Apps on the accessibility bus, plus the X11 windows' owners there.
+    pub fn candidates() -> Result<Vec<Candidate>, String> {
+        let probe = ProcProbe;
+        let server = display::detect(&|k| std::env::var(k).ok());
+        let mut found = match server {
+            DisplayServer::None => return Err("no graphical session (DISPLAY or WAYLAND_DISPLAY is not set)".into()),
+            DisplayServer::X11 => x11::X11::connect()?.candidates(&probe),
+            DisplayServer::Wayland => Vec::new(),
+        };
+        match atspi_dbus::DbusSource::connect() {
+            Ok(mut src) => found.extend(atspi_candidates(&mut src, &probe)),
+            Err(_) if server == DisplayServer::X11 => {}
+            Err(err) => return Err(format!("the app list needs the AT-SPI bus (at-spi2-core): {err}")),
+        }
+        Ok(target::merge(found))
     }
 
     pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {

@@ -88,6 +88,39 @@ def test_the_brain_alone_does_not_need_libpipewire(appdir):
     assert done.returncode == 0 and (appdir / "brain.started").exists()
 
 
+def test_the_app_runs_on_the_systems_python_and_gets_the_launcher(appdir):
+    python = appdir / "system-python"
+    python.write_text('#!/bin/sh\necho "$@" "$FREEFALL_APPRUN" "$PYTHONPATH"\n')
+    python.chmod(0o755)
+    env = {**os.environ, "FREEFALL_APP_PYTHON": str(python), "TEST_DIR": str(appdir)}
+    env.pop("APPIMAGE", None)
+    expected = f"-m freefall_app {{}}{appdir}/AppRun {appdir}/usr/share/freefall/app\n"
+
+    def started(*args, **more):
+        done = subprocess.run(
+            [appdir / "AppRun", *args],
+            env=env | more,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        return done.stdout
+
+    assert started("app", "--talk") == expected.format("--talk ")
+    # Opened from a file manager. With a flag, or not as an AppImage, it is the terminal client.
+    assert started(APPIMAGE="/x/Freefall.AppImage") == expected.format("")
+    assert started("--help", APPIMAGE="/x/Freefall.AppImage") == ""
+    assert started() == ""
+
+
+def test_the_menu_entry_opens_the_app_without_a_terminal():
+    entry = (ROOT / "clients/linux/packaging/freefall.desktop").read_text()
+    assert "Exec=freefall app\n" in entry and "Terminal=false\n" in entry
+    script = (ROOT / "clients/linux/packaging/build-appimage.sh").read_text()
+    assert "usr/share/freefall/app/" in script
+
+
 def test_the_build_marks_a_pipewire_client():
     script = (ROOT / "clients/linux/packaging/build-appimage.sh").read_text()
     assert 'usr/share/freefall/needs-libpipewire"' in script

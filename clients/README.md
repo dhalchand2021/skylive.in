@@ -60,6 +60,41 @@ names this flag.
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
 
+### Desktop app (`linux/app`)
+
+```
+cargo build --release --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
+make venv
+PYTHONPATH=clients/linux/app /usr/bin/python3 -m freefall_app     # from a checkout
+freefall app [--background | --talk | --stop | --quit]             # from the AppImage
+```
+
+GTK 4 and libadwaita through the distribution's PyGObject, laid out after the
+Mac app. It only draws: `freefall-linux ui` (`core/src/ui.rs`) captures, judges
+and acts, with the consent, modes and stop rules of the terminal client. The
+two talk in JSON lines over stdin and stdout, so either ends with the other.
+
+| Part | File |
+|---|---|
+| What is shown, as data; settings and history files; which programs start, with which keys; the Drop's flight | `model.py`, `settings.py`, `launch.py`, `flight.py` (no GTK: `tests/test_linux_app.py`) |
+| The brain and the client as children | `controller.py`, `process.py` |
+| Keyring (Secret Service), recorder (`parec` or `pw-record`), tray (StatusNotifierItem), GlobalShortcuts portal | `keys.py`, `mic.py`, `tray.py`, `shortcuts.py` |
+| Windows | `ui/` |
+
+- The app starts its own brain on a free port with a fresh owner token. A key
+  saved in the app reaches only the brain's environment.
+- Frames go out only while a request runs. The overlay can appear in
+  full-screen frames, which only dry-run and Guide use; Background shares one
+  app's own window.
+- "Allow" is never the default button and works only after half a second. No
+  answer is a no, and so is Esc in the panel.
+- Stop is the same as Esc twice: nothing runs until the next request.
+- The overlay needs layer-shell (Wayland, `gtk4-layer-shell`) or a compositor
+  (X11). Without it the panel opens for a question.
+
+`scripts/e2e.sh` runs the app, the client and the brain together under Xvfb,
+with a stand-in tray, shortcut portal and microphone (`scripts/app_e2e.py`).
+
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run.
 Portal calls time out (10 s for a call, 120 s for a dialog answer).

@@ -5,10 +5,12 @@
 # real screen is captured or touched: each run starts its own display.
 #
 # Ubuntu packages:
-#   sudo apt-get install -y xvfb at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0
+#   sudo apt-get install -y xvfb at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0 \
+#     python3-gi-cairo gir1.2-adw-1
 #
 # Set FREEFALL_PYTHON to a Python with the brain installed to also run the
-# whole client against the brain with the scripted fake model.
+# whole client, and the desktop app, against the brain with the scripted fake
+# model.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -56,6 +58,11 @@ if ! read -r DISPLAY_NUM <"$SCRATCH/display" || [[ ! "$DISPLAY_NUM" =~ ^[0-9]+$ 
 fi
 printf 'Xvfb ready on display :%s\n' "$DISPLAY_NUM"
 export DISPLAY=":$DISPLAY_NUM"
+# From a Wayland desktop GTK would open the windows there (without
+# WAYLAND_DISPLAY it still tries the default socket, wayland-0), and the
+# client would pick its Wayland backends.
+unset WAYLAND_DISPLAY
+export GDK_BACKEND=x11 XDG_SESSION_TYPE=x11
 
 # The accessibility bus (at-spi2-core). The registry daemon starts on demand.
 LAUNCHER=""
@@ -93,3 +100,26 @@ export FREEFALL_LINUX_E2E=1
 export FREEFALL_FIXTURE_STATUS="$SCRATCH/target.json"
 export FREEFALL_OTHER_STATUS="$SCRATCH/other.json"
 cargo test --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux --test xvfb_e2e -- --nocapture
+
+# The desktop app, with the client just built and its own home folder.
+if [ -n "${FREEFALL_PYTHON:-}" ]; then
+  cargo build --locked --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux
+  mkdir -p "$SCRATCH/home"
+  # What AppRun is in the AppImage: one program that runs the brain or the client.
+  cat >"$SCRATCH/AppRun" <<APPRUN
+#!/bin/sh
+part=\$1; shift
+case "\$part" in
+  brain) exec "$FREEFALL_PYTHON" -m freefall serve --host 127.0.0.1 "\$@" ;;
+  client) exec "${CARGO_TARGET_DIR:-$ROOT/clients/target}/debug/freefall-linux" "\$@" ;;
+esac
+APPRUN
+  # A microphone that hears a steady tone.
+  mkdir -p "$SCRATCH/bin"
+  printf '#!/bin/sh\nexec "%s" -c "%s"\n' "$FIXTURE_PYTHON" \
+    "import sys; [sys.stdout.buffer.write(bytes([0, 16, 0, 240]) * 600) for _ in iter(int, 1)]" >"$SCRATCH/bin/parec"
+  chmod +x "$SCRATCH/AppRun" "$SCRATCH/bin/parec"
+  env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u OPENAI_API_KEY HOME="$SCRATCH/home" PATH="$SCRATCH/bin:$PATH" FREEFALL_APPRUN="$SCRATCH/AppRun" \
+    GSK_RENDERER=cairo PYTHONDONTWRITEBYTECODE=1 \
+    "$FIXTURE_PYTHON" "$ROOT/clients/linux/scripts/app_e2e.py"
+fi

@@ -5,6 +5,8 @@
 #                                      none is running, then the client
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
+#   Freefall.AppImage app [flags]      the desktop app (GTK 4, libadwaita); also
+#                                      what opening the file without a terminal starts
 #
 # Client flags: freefall-linux --help. Dry-run is the default mode; full
 # screen is the default capture, --private NAME binds one app instead.
@@ -52,10 +54,21 @@ need_pipewire() {
   exit 1
 }
 
+# The desktop app runs on the distribution's Python, the one with GTK. It
+# starts the brain and the client through this file.
+app() {
+  FREEFALL_APPRUN="$HERE/AppRun" PYTHONPATH="$HERE/usr/share/freefall/app" PYTHONDONTWRITEBYTECODE=1
+  export FREEFALL_APPRUN PYTHONPATH PYTHONDONTWRITEBYTECODE
+  exec "${FREEFALL_APP_PYTHON:-/usr/bin/python3}" -m freefall_app "$@"
+}
+
 case "${1:-}" in
   brain) shift; brain "$@" ;;
   client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
+  app) shift; app "$@" ;;
 esac
+# The AppImage opened from a file manager: no arguments, and no terminal to ask in.
+if [ "$#" -eq 0 ] && [ -n "${APPIMAGE:-}" ] && [ ! -t 0 ]; then app; fi
 
 need_pipewire
 
