@@ -43,6 +43,7 @@ def _ignore_real_codex_install(monkeypatch):
     installed finds it and tests that expect "not found" fail."""
     real = chatgpt._candidate_dirs
     monkeypatch.setattr(chatgpt, "_candidate_dirs", lambda home: [d for d in real(home) if d.startswith(str(home))])
+    monkeypatch.setattr(chatgpt.urllib.request, "getproxies_macosx_sysconf", lambda: {}, raising=False)
 
 
 @pytest.fixture
@@ -250,6 +251,93 @@ def test_login_status_runs_only_the_cli(codex):
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
     env = set(codex.entries()[0]["env"]) - {"CODEX_STUB_LOG", "CODEX_STUB_MODE"}
     assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
+
+
+def _mac_proxy(monkeypatch, bypass=False, **proxies):
+    monkeypatch.setattr(chatgpt.sys, "platform", "darwin")
+    monkeypatch.setattr(chatgpt.urllib.request, "getproxies_macosx_sysconf", lambda: proxies)
+    monkeypatch.setattr(
+        chatgpt.urllib.request,
+        "proxy_bypass_macosx_sysconf",
+        lambda host: bypass and host == "chatgpt.com",
+        raising=False,
+    )
+
+
+def test_finder_proxy_is_scoped_to_codex_app_server(monkeypatch):
+    proxy = "http://127.0.0.1:8080"
+    _mac_proxy(monkeypatch, http=proxy, https=proxy)
+    for key in list(os.environ):
+        if key.lower().endswith("_proxy"):
+            monkeypatch.delenv(key)
+    transport = chatgpt.ProcessTransport(["codex", "app-server"])
+    assert transport.env["HTTPS_PROXY"] == transport.env["HTTP_PROXY"] == proxy
+    assert transport.env["NO_PROXY"] == "localhost,127.0.0.1,::1"
+    assert chatgpt.ProcessTransport(["codex", "app-server"], env={}).env == {}
+    assert "HTTPS_PROXY" not in chatgpt.child_env("codex")
+    assert "HTTPS_PROXY" not in os.environ
+
+
+def test_finder_proxy_preserves_bypass_lists_and_distinct_http_settings(monkeypatch):
+    proxy = "http://[::1]:8080"
+    _mac_proxy(monkeypatch, https=proxy, http="http://127.0.0.1:8081")
+    env = {"no_proxy": "example.org,localhost", "NO_PROXY": "*"}
+    chatgpt._apply_macos_codex_proxy(env)
+    assert env == {"HTTPS_PROXY": proxy, "no_proxy": "example.org,localhost,127.0.0.1,::1", "NO_PROXY": "*"}
+
+
+@pytest.mark.parametrize("key", ["HTTP_PROXY", "https_proxy", "all_proxy"])
+def test_finder_proxy_respects_explicit_proxy_even_when_empty(monkeypatch, key):
+    _mac_proxy(monkeypatch, https="http://127.0.0.1:8080")
+    value = "" if key == "https_proxy" else "http://127.0.0.1:8081"
+    env = {key: value}
+    chatgpt._apply_macos_codex_proxy(env)
+    assert env == {key: value}
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        "",
+        "http://example.org:3128",
+        "http://user@127.0.0.1:8888",
+        "http://127.0.0.1:65536",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:3128/path",
+        "socks5://127.0.0.1:1234",
+    ],
+)
+def test_finder_proxy_only_imports_local_http(monkeypatch, proxy):
+    _mac_proxy(monkeypatch, https=proxy, http="http://127.0.0.1:8080")
+    env = {}
+    chatgpt._apply_macos_codex_proxy(env)
+    assert env == {}
+
+
+def test_finder_proxy_respects_system_bypass(monkeypatch):
+    _mac_proxy(monkeypatch, https="http://127.0.0.1:8080", bypass=True)
+    env = {}
+    chatgpt._apply_macos_codex_proxy(env)
+    assert env == {}
+
+
+def test_finder_proxy_skips_other_platforms(monkeypatch):
+    _mac_proxy(monkeypatch, https="http://127.0.0.1:8080")
+    monkeypatch.setattr(chatgpt.sys, "platform", "linux")
+    env = {}
+    chatgpt._apply_macos_codex_proxy(env)
+    assert env == {}
+
+
+def test_finder_proxy_lookup_failure_keeps_original_environment(monkeypatch):
+    def unavailable():
+        raise OSError
+
+    _mac_proxy(monkeypatch)
+    monkeypatch.setattr(chatgpt.urllib.request, "getproxies_macosx_sysconf", unavailable)
+    env = {}
+    chatgpt._apply_macos_codex_proxy(env)
+    assert env == {}
 
 
 def test_doctor_reports_presence_and_sign_in_without_tokens(codex):

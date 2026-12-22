@@ -41,6 +41,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import urllib.request
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -311,6 +313,40 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     return out
 
 
+def _apply_macos_codex_proxy(env: dict[str, str]) -> None:
+    """Pass a local macOS proxy to the Codex app-server launched from Finder.
+
+    Finder usually supplies no proxy variables, so the Responses WebSocket
+    can time out. Only accept a literal loopback HTTP proxy for HTTPS.
+    """
+    if sys.platform != "darwin" or any(k.lower() in {"http_proxy", "https_proxy", "all_proxy"} for k in env):
+        return
+    # getproxies() skips System Configuration even for NO_PROXY alone.
+    get_proxies = getattr(urllib.request, "getproxies_macosx_sysconf", None)
+    bypass_proxy = getattr(urllib.request, "proxy_bypass_macosx_sysconf", None)
+    if get_proxies is None or bypass_proxy is None:
+        return
+    try:
+        proxies = get_proxies()
+        proxy = proxies.get("https", "")
+        match = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]{1,5})/?", proxy)
+        if not match or not 1 <= int(match[1]) <= 65535:
+            return
+        if bypass_proxy("chatgpt.com"):
+            return
+    except (AttributeError, OSError, ValueError):
+        return
+    env["HTTPS_PROXY"] = proxy
+    if proxies.get("http") == proxy:
+        env["HTTP_PROXY"] = proxy
+    for key in (env.keys() & {"NO_PROXY", "no_proxy"}) or {"NO_PROXY"}:
+        existing = env.get(key, "")
+        bypass = {host.strip().lower() for host in existing.split(",")}
+        if "*" not in bypass:
+            missing = [host for host in ("localhost", "127.0.0.1", "::1") if host not in bypass]
+            env[key] = ",".join(filter(None, [existing, *missing]))
+
+
 def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
     """Run a Codex CLI command: trimmed environment, home folder as the working
     folder (no project config from wherever the brain was started)."""
@@ -477,6 +513,8 @@ class ProcessTransport(Transport):
     def __init__(self, argv: list[str], cwd: str | None = None, env: dict[str, str] | None = None):
         self.argv, self.cwd = argv, cwd
         self.env = child_env(argv[0]) if env is None else env
+        if env is None:
+            _apply_macos_codex_proxy(self.env)
         self.proc: asyncio.subprocess.Process | None = None
         self._err: deque[str] = deque(maxlen=20)
         self._err_task: asyncio.Task | None = None
