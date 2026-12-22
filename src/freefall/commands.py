@@ -505,6 +505,11 @@ def parse_line(
             return bad("press needs KEY[+KEY]")
         combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
         if combo is None:
+            # An element id without its "#": small models write `press 35` and
+            # repeat it while the reason only says "unknown key".
+            n = int(rest) if re.fullmatch(r"[0-9]{1,6}", rest) else 0
+            if elements is not None and 1 <= n <= MAX_ELEMENT_ID and isinstance(elements.get(n), dict):
+                return bad(f"unknown key in {rest!r}; to press element #{n} write press #{n}")
             return bad(f"unknown key in {rest!r}")
         return Command("press", {"keys": combo}, raw, index)
 
