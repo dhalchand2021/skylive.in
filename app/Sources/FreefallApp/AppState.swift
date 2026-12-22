@@ -333,7 +333,11 @@ final class AppState: ObservableObject {
     @Published var status: ConnectionStatus = .off
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
-    @Published var draft = ""
+    // Only the last typed Ask can be recovered. Any field edit or queue change retires it.
+    private var unsentDraft: String?
+    @Published var draft = "" {
+        didSet { if draft != oldValue { unsentDraft = nil } }
+    }
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -417,7 +421,7 @@ final class AppState: ObservableObject {
     /// no input tap, no Drop flight and no voice, so its dry run asks for no
     /// permission, records nothing, draws nothing on screen and stays silent.
     var quietSessions = false
-    var pendingText: [PendingText] = []
+    var pendingText: [PendingText] = [] { didSet { unsentDraft = nil } }
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic: any MicrophoneStreaming
@@ -877,6 +881,10 @@ final class AppState: ObservableObject {
     }
 
     func failPending(_ why: String) {
+        // Marked text can still be in the field editor before SwiftUI updates the binding.
+        if let unsentDraft, (NSApp?.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true {
+            draft = unsentDraft
+        }
         pendingText.removeAll()
         if firstLook {
             firstLookState = .failed(why)
@@ -1042,7 +1050,13 @@ final class AppState: ObservableObject {
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
             pendingText.append(PendingText(text: t, replay: replay))
+            let typedHere = !replay && draft == text
+            if typedHere {
+                draft = ""  // connect() can fail before it returns
+                unsentDraft = text
+            }
             if status != .connecting { connect() }
+            if typedHere { return }
         }
         draft = ""
     }

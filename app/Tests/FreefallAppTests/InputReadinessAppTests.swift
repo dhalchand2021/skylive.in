@@ -92,6 +92,61 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     #expect(recorded().last?.microphone == .denied)
 }
 
+@MainActor @Test(arguments: [true, false])
+func failedLaunchReturnsTheUnsentAskForAnExplicitRetry(immediate: Bool) {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    s.session = nil
+    s.status = .off
+    s.autoStartBrain = true
+    s.brainURL = "ws://127.0.0.1:8765/v1/session"
+    var fail: (() -> Void)?
+    s.ensureBrain = { _, finish in
+        if immediate { finish(.failed("Unavailable")) } else { fail = { finish(.failed("Unavailable")) } }
+    }
+    let original = "  Find the invoice date  "
+    s.draft = original
+    s.ask(s.draft)
+    fail?()
+    #expect(s.draft == original && s.pendingText.isEmpty)
+}
+
+@MainActor @Test func aFailedAskRespectsNewEditsStopAndReplay() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    s.session = nil
+    s.status = .connecting
+    for newer in ["New draft", ""] {
+        s.draft = "First"
+        s.ask(s.draft)
+        s.draft = "Editing"
+        s.draft = newer
+        s.failPending("Disconnected")
+        #expect(s.draft == newer && s.pendingText.isEmpty)
+    }
+    s.draft = "Cancelled"
+    s.ask(s.draft)
+    s.stop()
+    s.failPending("Late failure")
+    #expect(s.draft.isEmpty)
+    s.ask("History item", replay: true)
+    s.failPending("Disconnected")
+    #expect(s.draft.isEmpty && s.pendingText.isEmpty)
+}
+
+@MainActor @Test func aFailedConnectionLeavesTheLatestAskButNeverResendsIt() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    s.session = nil
+    s.status = .connecting
+    for text in ["First", "Second"] {
+        s.draft = text
+        s.ask(s.draft)
+    }
+    s.failPending("Unavailable")
+    #expect(s.draft == "Second" && s.pendingText.isEmpty)
+    s.draft = ""
+    s.failPending("Late disconnect")
+    #expect(s.draft.isEmpty && s.pendingText.isEmpty)
+}
+
 @MainActor @Test func typingStillWorksWithTheMicrophoneOff() {
     let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
     s.draft = "scroll down"
