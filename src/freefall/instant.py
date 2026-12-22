@@ -180,9 +180,8 @@ class Intent:
 
 def _quoted(s: str) -> str | None:
     s = s.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'“":
-        return s[1:-1]
-    if len(s) >= 2 and s[0] == "“" and s[-1] == "”":
+    pairs = {('"', '"'), ("'", "'"), ("“", "”"), ("“", "“"), ("‘", "’")}
+    if len(s) >= 2 and (s[0], s[-1]) in pairs:
         return s[1:-1]
     return None
 
@@ -235,6 +234,15 @@ def match(
                     link = retry
             if link:
                 return Intent("open", text=link)
+    if type_match := re.match(r"^type\s+(.+)$", request, re.I | re.S):
+        rest = type_match[1].strip().rstrip(" .!")
+        body = _quoted(rest)
+        if body is None and rest and rest[0] in "\"'“”‘’":
+            return None
+        if body is not None:
+            if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
+                return None
+            return Intent("type", text=body)
     s = request.replace("’", "'").rstrip(" .!").strip()
     if not s:
         return None
