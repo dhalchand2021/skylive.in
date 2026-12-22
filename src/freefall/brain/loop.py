@@ -1932,6 +1932,13 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif guard.replay_incomplete and parser.buffer.strip():
+                    # EOF belongs to the retry. It cannot finish a line left by the previous attempt.
+                    self._log("stream_short_replay", turn=turn)
+                    self.feedback.append(
+                        "Your retry ended before repeating the unfinished line. That line did not run. "
+                        "Look at the new screenshot and plan from there."
+                    )
                 elif not guard.text.strip() and not self._stopping():
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.

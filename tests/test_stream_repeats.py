@@ -122,6 +122,20 @@ def test_a_reply_that_starts_over_with_another_plan_stops_the_turn():
     assert "started over with different lines" in feedback
 
 
+@pytest.mark.parametrize("tail, clicks", [("", 1), ("click 300", 1), ("click 300 4", 2), ("click 300 400", 2)])
+def test_only_flush_a_line_confirmed_by_the_latest_attempt(tail, clicks):
+    class Restarting(FakeProvider):
+        async def stream(self, messages, **kw):
+            yield Delta("click 100 200\nclick 300 4", 0)
+            yield Delta("click 100 200\n" + tail, 0, attempt=1)
+
+    brain, _, backend, _ = _live(PLAN, max_turns=1)
+    brain.provider = Restarting()
+    asyncio.run(brain.run("search"))
+    assert _clicks(backend) == clicks
+    assert any("unfinished line" in msg for msg in brain.feedback) == (clicks == 1)
+
+
 def test_lines_after_a_lost_chunk_never_run():
     class Lossy(FakeProvider):
         async def stream(self, messages, **kw):

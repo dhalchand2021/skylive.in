@@ -41,6 +41,11 @@ class StreamGuard:
         self.diverged: str | None = None  # why the stream cannot be trusted
 
     @property
+    def replay_incomplete(self) -> bool:
+        """The latest attempt has not confirmed all text passed to the parser."""
+        return len(self._got) < len(self.text)
+
+    @property
     def missing(self) -> int:
         """Chunks still waiting for a gap that was never filled."""
         return len(self._pending)
