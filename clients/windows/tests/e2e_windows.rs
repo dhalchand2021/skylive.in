@@ -5,10 +5,12 @@
 //! presses the button by element number, and the fixture reports the press.
 //! Also: a full-screen frame, and the hooks seeing Esc twice.
 //!
-//! These inject input and capture the screen, so they only run when
+//! Most tests inject input and capture the screen, so they only run when
 //! FREEFALL_WINDOWS_E2E=1 (CI sets it); elsewhere they return at once. With
 //! it set, the Private-mode test needs FREEFALL_PYTHON pointing at a Python
 //! with the brain installed, and fails without it rather than skipping.
+//! The foreground-capture test uses a separate opt-in on an unlocked desktop.
+
 #![cfg(windows)]
 
 use std::cell::RefCell;
@@ -425,4 +427,70 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
             .contains("off_target_window")
     );
     assert!(b.input.held().is_empty(), "nothing went down");
+}
+// Opt in on an unlocked desktop: FREEFALL_WINDOWS_FOREGROUND_E2E=1.
+// From the repo root in PowerShell, run only this test:
+// $env:FREEFALL_WINDOWS_FOREGROUND_E2E = "1"
+// cargo test --manifest-path clients/windows/Cargo.toml --test e2e_windows `
+//   private_capture_of_foreground_fixture -- --exact --nocapture --test-threads=1
+#[test]
+fn private_capture_of_foreground_fixture() {
+    if std::env::var("FREEFALL_WINDOWS_FOREGROUND_E2E").as_deref() != Ok("1") {
+        eprintln!("skipped: set FREEFALL_WINDOWS_FOREGROUND_E2E=1 on an unlocked Windows desktop");
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+    struct RestoreFocus(windows::Win32::Foundation::HWND);
+    impl Drop for RestoreFocus {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = SetForegroundWindow(self.0);
+            }
+        }
+    }
+    let _restore = RestoreFocus(unsafe { GetForegroundWindow() });
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() >= deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    let hwnd = win::probe::windows()
+        .into_iter()
+        .find(|(_, w)| w.owner == target && w.on_screen)
+        .map(|(h, _)| win::probe::hwnd(h))
+        .expect("fixture window");
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { GetForegroundWindow() } != hwnd && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        unsafe { GetForegroundWindow() },
+        hwnd,
+        "focus the fixture on an unlocked desktop"
+    );
+    let mut b = win::backends(Some(target), true).unwrap();
+    let bounds = b.capture.display_bounds(1).unwrap();
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let plan = privacy::plan_capture(&scope, bounds, &b.capture.windows()).unwrap();
+    let frame = b.capture.grab(1, &plan).expect("foreground private capture failed");
+    assert_eq!(
+        unsafe { GetForegroundWindow() },
+        hwnd,
+        "fixture lost foreground during capture"
+    );
+    assert_eq!(frame.owner, Some(target));
+    assert_eq!(&frame.jpeg[..2], &[0xFF, 0xD8]);
 }
