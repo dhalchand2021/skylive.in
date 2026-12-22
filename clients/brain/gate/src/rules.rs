@@ -151,6 +151,22 @@ const WINDOWS_SAFE_COMBOS: &[&[&str]] = &[
     &["control", "f"],
     &["control", "c"],
     &["control", "a"],
+    &["control", "r"],
+    &["control", "tab"],
+    &["control", "="],
+    &["control", "+"],
+    &["control", "-"],
+    &["shift", "tab"],
+    &["option", "tab"],
+    &["control", "shift", "tab"],
+    &["control", "shift", "t"],
+];
+const LINUX_SAFE_COMBOS: &[&[&str]] = &[
+    &["control", "l"],
+    &["control", "t"],
+    &["control", "f"],
+    &["control", "c"],
+    &["control", "a"],
     &["control", "z"],
     &["control", "r"],
     &["control", "tab"],
@@ -282,7 +298,11 @@ impl Rules {
     }
 
     fn safe_combos(&self) -> &'static [&'static [&'static str]] {
-        if self.pc() { WINDOWS_SAFE_COMBOS } else { SAFE_COMBOS }
+        match self.platform {
+            Platform::Macos => SAFE_COMBOS,
+            Platform::Linux => LINUX_SAFE_COMBOS,
+            Platform::Windows => WINDOWS_SAFE_COMBOS,
+        }
     }
 
     /// Keys held down: by earlier planned lines (`held`) and by lines that ran.
@@ -525,6 +545,11 @@ mod tests {
                 .rule_check(&press(&["cmd", "r"]), &[])
                 .is_none()
         );
+        // Ctrl+Z skips the risk check on Linux only.
+        let control_z = press(&["control", "z"]);
+        assert!(mac.needs_risk_check(&control_z, &[]));
+        assert!(win.needs_risk_check(&control_z, &[]));
+        assert!(!Rules::new(Platform::Linux).needs_risk_check(&control_z, &[]));
     }
 
     #[test]

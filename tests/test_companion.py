@@ -261,6 +261,33 @@ def test_private_mode_insert_types_only_into_the_shared_app():
     asyncio.run(run())
 
 
+def test_private_mode_insert_forgets_an_omitted_frontmost_app():
+    async def run():
+        async with client("background") as (ws, s):
+            s.target_app, s.mode, s.modes, s.consent = "Notes", "drive", s.modes | {"drive"}, True
+            # The shared app is frontmost with a text field focused.
+            await send(ws, "client.state", **dict(FIELD_FOCUS, frontmost_app="Notes"))
+            # A later report with the same focus but frontmost_app omitted
+            # (Private mode hides another app in front by omitting it) must
+            # clear the old name, not type into the stale one.
+            omitted = {k: v for k, v in FIELD_FOCUS.items() if k != "frontmost_app"}
+            await send(ws, "client.state", **omitted)
+            await send(ws, "answer.insert", text="Meet at 3 pm.")
+            err = await until(ws, "error", code="insert")
+            assert "only into the shared app" in err["message"]
+            assert s.job is None or s.job.done()
+            assert not s.acted
+            # Reporting the shared app again allows the insert.
+            await send(ws, "client.state", **dict(FIELD_FOCUS, frontmost_app="Notes"))
+            await send(ws, "answer.insert", text="Meet at 3 pm.")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["mode"] == "drive" and c["line"] == 'type "Meet at 3 pm."'
+            await ack(ws, c)
+            assert await s.job == [c["line"] + " (ok)"]
+
+    asyncio.run(run())
+
+
 async def updates_until(ws, title, state):
     """Ack every command and collect task.updated events until the task titled
     `title` reaches `state`."""

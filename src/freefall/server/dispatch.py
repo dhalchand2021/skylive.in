@@ -327,6 +327,10 @@ class WireSink(Executor):
             # A hold can arrive during the gate, confirmation or label. Even
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
+        if cmd.verb in MUTATING and s.mode != "dry-run" and not s.undoing:
+            # A new acting line replaces the older edit as the undo candidate
+            # up front: a failed or lost acknowledgement may still have posted.
+            s.journal.clear()
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
@@ -343,6 +347,10 @@ class WireSink(Executor):
                     acked_t=acked,
                 )
             )
+            if s.mode != "dry-run" and not s.undoing:
+                observed = reply.get("observed")
+                via = observed.get("via") if isinstance(observed, dict) else None
+                s.note_action(cmd, via)
         if cmd.verb == "copy" and s.mode != "dry-run" and not self.clipboard_said:
             # The picture replaced whatever the user had copied: say so, once per task.
             self.clipboard_said = True
