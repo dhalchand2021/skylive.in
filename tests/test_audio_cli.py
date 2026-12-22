@@ -474,6 +474,58 @@ def test_apply_custom_words_matches_nfd_text_to_nfc_custom_word():
     assert apply_custom_words(nfd, ["Café"]) == "open Café"
 
 
+def test_apply_custom_words_corrects_custom_words_embedded_in_cjk_tokens():
+    from freefall.audio.stt import apply_custom_words
+
+    assert apply_custom_words("打开freefall", ["Freefall"]) == "打开Freefall"
+    assert apply_custom_words("打开 freefall", ["Freefall"]) == "打开 Freefall"
+    assert apply_custom_words("在kubernetes中", ["Kubernetes"]) == "在Kubernetes中"
+    assert apply_custom_words("部署，kubernetes。", ["Kubernetes"]) == "部署，Kubernetes。"
+    assert apply_custom_words("豆包seed", ["豆包Seed"]) == "豆包Seed"
+    assert apply_custom_words("用豆包seed", ["豆包Seed"]) == "用豆包Seed"
+    assert apply_custom_words("在freefall和kubernetes中", ["Freefall", "Kubernetes"]) == "在Freefall和Kubernetes中"
+    assert apply_custom_words("用豆包seed", ["Seed", "豆包Seed"]) == "用豆包Seed"
+    assert apply_custom_words("打开freefall", ["Freefall", "Fall"]) == "打开Freefall"
+    assert apply_custom_words("打开cafe\u0301", ["Café"]) == "打开Café"
+    assert apply_custom_words("打开c++", ["C++"]) == "打开C++"
+    assert apply_custom_words("打开c++语言", ["C++"]) == "打开C++语言"
+    # Korean particles, Japanese iteration mark, Thai, multi-char casefold, and untouched NFD prefix.
+    assert apply_custom_words("freefall을 열어줘", ["Freefall"]) == "Freefall을 열어줘"
+    assert apply_custom_words("kubernetes에서", ["Kubernetes"]) == "Kubernetes에서"
+    assert apply_custom_words("時々freefall", ["Freefall"]) == "時々Freefall"
+    assert apply_custom_words("เปิดfreefall", ["Freefall"]) == "เปิดFreefall"
+    assert apply_custom_words("打开straße", ["Strasse"]) == "打开Strasse"
+    assert apply_custom_words("打开i\u0307stanbul", ["İstanbul"]) == "打开İstanbul"
+    assert apply_custom_words("か\u3099freefall", ["Freefall"]) == "か\u3099Freefall"
+
+
+def test_apply_custom_words_never_fuzzy_matches_or_splits_unspaced_script_tokens():
+    import unicodedata
+
+    from freefall.audio.stt import _is_unspaced_script, _near_match, apply_custom_words
+
+    assert _is_unspaced_script("打") and _is_unspaced_script("あ") and _is_unspaced_script("カ")
+    assert _is_unspaced_script("을") and _is_unspaced_script("々") and _is_unspaced_script("ｶ")
+    assert _is_unspaced_script("ㄅ") and _is_unspaced_script("ก") and _is_unspaced_script("ກ")
+    assert _is_unspaced_script("ក") and _is_unspaced_script("က")
+    assert not _is_unspaced_script("a") and not _is_unspaced_script("र")
+    assert not _near_match("打开freefall", "Freefall")
+    assert not _near_match("kubernetes에서", "Kubernetes")
+    assert apply_custom_words("打开kubernetis", ["Kubernetes"]) == "打开kubernetis"
+    assert apply_custom_words("用豆包sead", ["豆包Seed"]) == "用豆包sead"
+    assert apply_custom_words("kubernetis에서", ["Kubernetes"]) == "kubernetis에서"
+    assert apply_custom_words("打开freefalls", ["Freefall"]) == "打开freefalls"
+    assert apply_custom_words("用myfreefall", ["Freefall"]) == "用myfreefall"
+    assert apply_custom_words("用豆包seeds", ["豆包Seed"]) == "用豆包seeds"
+    assert apply_custom_words("打开freefall", ["Fall"]) == "打开freefall"
+    assert apply_custom_words("打开maß", ["Ass"]) == "打开maß"
+    assert apply_custom_words("用gpt4写", ["GPT"]) == "用gpt4写"
+    # Unchanged matches must keep NFD bytes intact.
+    assert apply_custom_words("豆包か\u3099", ["豆包"]) == "豆包か\u3099"
+    nfd = unicodedata.normalize("NFD", "打开 café")
+    assert apply_custom_words(nfd, ["Freefall"]) == nfd
+
+
 def test_iter_words_keeps_c_plus_plus_c_sharp_and_apostrophes():
     from freefall.audio.stt import _iter_words, apply_custom_words
 

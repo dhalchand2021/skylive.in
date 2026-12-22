@@ -127,6 +127,44 @@ def _is_word_char(ch: str) -> bool:
     return ch != "_" and unicodedata.category(ch)[0] in "LNM"
 
 
+# Scripts written without spaces between words or with particles attached
+# directly to loanwords (e.g. CJK verbs like 打开 = "open", Korean particles
+# like 을/에서). They can sit next to Latin text in one _iter_words token, so
+# they are never fuzzy-matched.
+_UNSPACED_SCRIPT_RANGES = (
+    (0x0E00, 0x0E7F),  # Thai
+    (0x0E80, 0x0EFF),  # Lao
+    (0x1000, 0x109F),  # Myanmar
+    (0x1100, 0x11FF),  # Hangul Jamo
+    (0x1780, 0x17FF),  # Khmer
+    (0x19E0, 0x19FF),  # Khmer Symbols
+    (0x3005, 0x3007),  # CJK iteration mark (々) and ideographic zero (〇)
+    (0x3040, 0x309F),  # Hiragana
+    (0x30A0, 0x30FF),  # Katakana
+    (0x3100, 0x312F),  # Bopomofo
+    (0x3130, 0x318F),  # Hangul Compatibility Jamo
+    (0x31A0, 0x31BF),  # Bopomofo Extended
+    (0x31F0, 0x31FF),  # Katakana Phonetic Extensions
+    (0x3400, 0x4DBF),  # CJK Unified Ideographs Extension A
+    (0x4E00, 0x9FFF),  # CJK Unified Ideographs
+    (0xA960, 0xA97F),  # Hangul Jamo Extended-A
+    (0xAC00, 0xD7FF),  # Hangul Syllables + Jamo Extended-B
+    (0xF900, 0xFAFF),  # CJK Compatibility Ideographs
+    (0xFF66, 0xFF9F),  # Halfwidth Katakana
+    (0x20000, 0x2FA1F),  # CJK Unified Ideographs Extensions B-F + Compatibility Supplement
+    (0x30000, 0x323AF),  # CJK Unified Ideographs Extensions G-I
+)
+
+
+def _is_unspaced_script(ch: str) -> bool:
+    code = ord(ch)
+    return any(lo <= code <= hi for lo, hi in _UNSPACED_SCRIPT_RANGES)
+
+
+def _has_unspaced_script(s: str) -> bool:
+    return any(_is_unspaced_script(ch) for ch in s)
+
+
 def _iter_words(text: str) -> list[tuple[int, int, str]]:
     """Word spans: letters, numbers and combining marks (so marks stay with
     their word), internal apostrophes before a word character, and trailing
@@ -208,9 +246,13 @@ def _near_match_distance(a: str, b: str) -> int | None:
     fuzzy-match, and never common English words. Short names like Tess, Anna,
     Mike, Dave, Kate, Groq or Nest therefore only match exactly
     (case-insensitively). Doubled letters count once, but only after the
-    length checks, so a word can never fold below the length guard."""
+    length checks, so a word can never fold below the length guard. Tokens
+    containing unspaced scripts never fuzzy-match: edit distance could delete
+    a CJK command verb next to a Latin term."""
     a = unicodedata.normalize("NFC", a)
     b = unicodedata.normalize("NFC", b)
+    if _has_unspaced_script(a) or _has_unspaced_script(b):
+        return None
     if len(a) < 6 or len(b) < 6:
         return None
     ca, cb = a.casefold(), b.casefold()
@@ -240,13 +282,81 @@ def _separators_ok(text: str, matches: list[tuple[int, int, str]]) -> bool:
     return True
 
 
+def _fold_token_clusters(token: str) -> tuple[str, list[int], list[bool]]:
+    """NFC-normalize and casefold combining-character clusters while keeping
+    exact source indices into `token` and whether each folded position belongs
+    to an unspaced script. Unmatched substrings in `token` stay byte-for-byte
+    unchanged (including NFD sequences)."""
+    folded: list[str] = []
+    offsets = [0]
+    unspaced: list[bool] = []
+    i, n = 0, len(token)
+    while i < n:
+        end = i + 1
+        while end < n and unicodedata.category(token[end])[0] == "M":
+            end += 1
+        cluster = token[i:end]
+        nfc_cluster = unicodedata.normalize("NFC", cluster)
+        piece = nfc_cluster.casefold()
+        is_unspaced = _is_unspaced_script(nfc_cluster[0])
+        folded.append(piece)
+        unspaced.extend([is_unspaced] * len(piece))
+        offsets.extend([-1] * (len(piece) - 1))
+        offsets.append(end)
+        i = end
+    return "".join(folded), offsets, unspaced
+
+
+def _replace_inside_token(token: str, single_entries: Sequence[tuple[str, str]]) -> str | None:
+    """Exact case-insensitive replacement of single-token custom words inside
+    a token that contains an unspaced script. `single_entries` must be sorted
+    by key length descending. Matches only at script-safe boundaries, so
+    Latin/Cyrillic/Greek/Devanagari/numeric words are never split. Returns
+    None when nothing changes, leaving the token byte-for-byte untouched."""
+    folded, offsets, unspaced = _fold_token_clusters(token)
+    parts: list[str] = []
+    cursor = 0
+    pos = 0
+    changed = False
+    while pos < len(folded):
+        found: tuple[int, int, int, str] | None = None
+        if offsets[pos] != -1:
+            for word, key in single_entries:
+                end_folded = pos + len(key)
+                if end_folded > len(folded) or offsets[end_folded] == -1:
+                    continue
+                if not folded.startswith(key, pos):
+                    continue
+                if pos > 0 and not (unspaced[pos - 1] or unspaced[pos]):
+                    continue
+                if end_folded < len(folded) and not (unspaced[end_folded - 1] or unspaced[end_folded]):
+                    continue
+                start, end = offsets[pos], offsets[end_folded]
+                found = (start, end, end_folded, word)
+                break
+        if found is None:
+            pos += 1
+            continue
+        start, end, pos, word = found
+        if token[start:end] != word:
+            changed = True
+        parts.append(token[cursor:start])
+        parts.append(word)
+        cursor = end
+    if not changed:
+        return None
+    parts.append(token[cursor:])
+    return "".join(parts)
+
+
 def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
     """Post-correct configured words/phrases in a transcript.
 
     Exact case-insensitive matches adopt the configured spelling. Fuzzy
     matches are strict: only whole 6+ letter non-common words/phrases within
     a small edit distance are replaced, keeping surrounding punctuation and
-    untouched text byte-for-byte.
+    untouched text byte-for-byte. Tokens containing unspaced scripts only
+    take exact single-token matches at script-safe boundaries.
     """
     if not text:
         return text
@@ -260,6 +370,11 @@ def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
             entries.append((word, tokens))
     if not entries:
         return text
+    single_entries = sorted(
+        ((word, tokens[0]) for word, tokens in entries if len(tokens) == 1),
+        key=lambda entry: len(entry[1]),
+        reverse=True,
+    )
     matches = _iter_words(text)
     if not matches:
         return text
@@ -317,6 +432,14 @@ def apply_custom_words(text: str, custom_words: Sequence[str]) -> str:
             cursor = end
             i += n
         else:
+            token = matches[i][2]
+            if single_entries and _has_unspaced_script(token):
+                replaced = _replace_inside_token(token, single_entries)
+                if replaced is not None:
+                    start, end = matches[i][0], matches[i][1]
+                    parts.append(text[cursor:start])
+                    parts.append(replaced)
+                    cursor = end
             i += 1
     parts.append(text[cursor:])
     return "".join(parts)
