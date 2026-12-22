@@ -1238,6 +1238,8 @@ def cmd_run(args) -> int:
     if args.voice or args.voice_file:
         from .audio import local_speech
 
+        if note := planner_stt(cfg):
+            print(f"note: {note}")
         if local_speech.is_local(cfg.stt) and (why := local_speech.problem(cfg.stt)):
             print(f"error: {why}", file=sys.stderr)
             return 2
@@ -1696,21 +1698,32 @@ def _notes_json(args, cfg, store) -> int:
     return 0 if out["ok"] else 1
 
 
+# Speech-to-text the planner's own key pays for: that company already gets the
+# screen, so voice goes nowhere new. Used by `serve` and `run --voice`.
+PLANNER_STT = {"deepseek": "deepseek:asr", "gemini": "gemini:gemini-3.5-flash-lite"}
+
+
+def planner_stt(cfg: Config) -> str | None:
+    """Move a speech-to-text that has no key to the planner's own, and say so.
+    Only the default moves: one the user named (config file, environment,
+    --stt) is kept, and so are speech on this computer and `off`, which need
+    no key. Returns the note, or None when nothing changed."""
+    own = PLANNER_STT.get(_key_vendor(cfg.provider) or "")
+    if not own or "stt" in cfg.named or _vendor_has_key(cfg, cfg.stt) or not _vendor_has_key(cfg, cfg.provider):
+        return None
+    note = f"speech-to-text {cfg.stt} has no key, using {own}"
+    cfg.stt = own
+    return note
+
+
 def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = list(cfg.kept_local)  # public #1220, applied by load_config
     if not _vendor_has_key(cfg, cfg.decider):
         notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
         cfg.decider = "local"
-    if (
-        not _vendor_has_key(cfg, cfg.stt)
-        and _key_vendor(cfg.provider) == "deepseek"
-        and _vendor_has_key(cfg, cfg.provider)
-    ):
-        # Only when DeepSeek is the planner: it already gets the screen, so
-        # voice never goes to a company the app did not name.
-        notes.append(f"speech-to-text {cfg.stt} has no key, using deepseek:asr")
-        cfg.stt = "deepseek:asr"
+    if note := planner_stt(cfg):
+        notes.append(note)
     if not _vendor_has_key(cfg, cfg.stt):
         # As the checker above: a speech-to-text without its key is never
         # reported in session.created as a company the app must name (public
