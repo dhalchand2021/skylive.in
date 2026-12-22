@@ -176,3 +176,153 @@ private func firstRunState() -> (AppState, () -> [String]) {
     #expect(specs().isEmpty)
     #expect(s.firstLookState == .idle)
 }
+
+/// Wires an offline session to `state` and delivers `session.created`, returning
+/// the session and every outgoing envelope it sent (no socket, no screen capture).
+@MainActor
+private func connectFirstLook(_ state: AppState, created: SessionCreated) throws -> (ClientSession, () -> [Envelope]) {
+    var cfg = AppState.withoutCapture(SessionConfig(), drawOnScreen: false)
+    cfg.mode = state.effectiveMode
+    cfg.blankFrames = false
+    let client = ClientSession(config: cfg)
+    var sent: [Envelope] = []
+    client.connection.sentTap = { sent.append($0) }
+    state.session = client
+    state.status = .connecting
+    state.wire(client)
+    client.opened()
+    client.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: try JSONValue.from(created)))
+    return (client, { sent })
+}
+
+@MainActor @Test func firstLookConnectsAndSendsScrollDownBeforeDisclosure() throws {
+    let (s, _) = firstRunState()
+    var disclosures = 0
+    s.showDisclosure = { disclosures += 1 }
+    s.runFirstLook()
+    let (client, sent) = try connectFirstLook(s, created: SessionCreated(
+        session: "s-look", provider: "fake:demo", decider: "local", stt: "off", voice_local: false))
+    defer { client.close() }
+
+    #expect(disclosures == 0 && !s.needsDisclosure)
+    #expect(s.status == .connected && s.session === client && !client.stopped)
+    #expect(s.firstLook && s.firstLookState == .running)
+    #expect(s.pendingText.isEmpty)
+    let appended = sent().filter { $0.type == EventType.inputTextAppend }
+    #expect(appended.count == 1)
+    let payload = try appended.first?.payload(InputTextAppend.self)
+    #expect(payload?.text == AppState.instantDemoText)
+    #expect(!sent().contains { $0.type == EventType.memorySet }, "the first look never sends memory")
+}
+
+@MainActor @Test func firstLookFailsClosedWhenBrainReportsRemoteOrUnknownRecipient() throws {
+    let unexpected: [SessionCreated] = [
+        SessionCreated(session: "s-dec", provider: "fake:demo", decider: "gemini-decision:gemini-decision-2",
+                       stt: "off", voice_local: false),
+        SessionCreated(session: "s-prov", provider: "openai:gpt-6-luna", decider: "local",
+                       stt: "off", voice_local: false),
+        SessionCreated(session: "s-stt", provider: "fake:demo", decider: "local",
+                       stt: "openai:gpt-4o-mini-transcribe", voice_local: false),
+        SessionCreated(session: "s-old-stt", provider: "fake:demo", decider: "local"),
+        SessionCreated(session: "s-no-prov", provider: nil, decider: "local", stt: "off", voice_local: false),
+        SessionCreated(session: "s-no-dec", provider: "fake:demo", decider: nil, stt: "off", voice_local: false),
+        SessionCreated(session: "s-empty"),
+    ]
+    for created in unexpected {
+        let (s, _) = firstRunState()
+        var disclosures = 0
+        s.showDisclosure = { disclosures += 1 }
+        var stops = 0
+        s.brainIsRunning = { true }
+        s.stopOwnBrain = { stops += 1 }
+        s.runFirstLook()
+        let (client, sent) = try connectFirstLook(s, created: created)
+        defer { client.close() }
+
+        #expect(client.stopped, "session \(created.session) must close before sending anything")
+        #expect(s.session == nil && s.status == .off)
+        #expect(!s.firstLook && s.forcedMode == nil)
+        if case .failed = s.firstLookState { } else { Issue.record("expected failed state for \(created.session), got \(s.firstLookState)") }
+        #expect(s.pendingText.isEmpty)
+        #expect(!sent().contains { $0.type == EventType.inputTextAppend })
+        #expect(disclosures == 0 && !s.needsDisclosure)
+        #expect(stops == 1)
+        #expect(s.brainReportsDecider == nil && s.brainReportsSpecs.isEmpty && s.brainReportsVoiceLocal == nil)
+    }
+
+    // Even after earlier consent (Run onboarding again), first look still refuses remote recipients.
+    let (consented, _) = firstRunState()
+    consented.consent = Disclosure.Consent(accepted: ["OpenAI"])
+    #expect(consented.disclosureAccepted)
+    consented.runFirstLook()
+    let (client, sent) = try connectFirstLook(consented, created: SessionCreated(
+        session: "s-consented-remote", provider: "openai:gpt-6-luna", decider: "local",
+        stt: "off", voice_local: false))
+    defer { client.close() }
+    #expect(client.stopped && consented.session == nil && !consented.firstLook)
+    if case .failed = consented.firstLookState { } else { Issue.record("expected failed state, got \(consented.firstLookState)") }
+    #expect(!sent().contains { $0.type == EventType.inputTextAppend })
+}
+
+@MainActor @Test func endFirstLookClearsDemoBrainReportsSoDisclosureSeesRealSettings() throws {
+    let (s, _) = firstRunState()
+    s.stopOwnBrain = {}
+    let configuredDecider = s.deciderSpec
+    s.runFirstLook()
+    let (client, sent) = try connectFirstLook(s, created: SessionCreated(
+        session: "s-loc-voice", provider: "fake:demo", decider: "local",
+        stt: "openai:gpt-4o-mini-transcribe", voice_local: true))
+    defer { client.close() }
+
+    #expect(s.status == .connected)
+    #expect(sent().contains { $0.type == EventType.inputTextAppend })
+    #expect(s.brainReportsDecider == "local")
+    #expect(s.brainReportsVoiceLocal == true)
+    #expect(!s.brainReportsSpecs.isEmpty)
+
+    s.demoProgress(TaskUpdated(taskID: "1", state: "done", title: "scroll down"))
+    #expect(!s.firstLook && s.session == nil && s.status == .off)
+    #expect(s.brainReportsDecider == nil)
+    #expect(s.brainReportsSpecs.isEmpty)
+    #expect(s.brainReportsVoiceLocal == nil)
+    #expect(!s.voiceStaysLocal)
+    #expect(s.deciderSpec == configuredDecider, "Demo's local decider must not hide the configured decider")
+    #expect(!s.disclosureText.contains("Your voice stays on this Mac"))
+}
+
+@MainActor @Test func stoppingFirstLookDuringBrainStartupClearsNoteAndIgnoresLateCompletion() {
+    let (s, _) = firstRunState()
+    s.stopOwnBrain = {}
+    var completions: [(BrainProcess.Outcome) -> Void] = []
+    s.ensureBrain = { _, done in completions.append(done) }
+
+    s.runFirstLook()
+    #expect(s.status == .connecting)
+    #expect(s.brainNote == "Starting the brain")
+    #expect(completions.count == 1)
+
+    s.stop()
+    #expect(!s.firstLook)
+    #expect(s.status == .off)
+    #expect(s.brainNote == nil, "canceling startup must not leave a stale Starting the brain note")
+    #expect(s.firstLookState == .failed("Stopped before it finished."))
+
+    // Late outcomes from the canceled launch are ignored.
+    completions[0](.failed("late failure"))
+    #expect(s.status == .off)
+    #expect(s.brainNote == nil)
+    #expect(s.firstLookState == .failed("Stopped before it finished."))
+
+    completions[0](.started)
+    #expect(s.status == .off && s.session == nil && s.brainNote == nil)
+
+    // A fresh retry still reports its own failure cleanly.
+    s.runFirstLook()
+    #expect(s.firstLook && s.status == .connecting && s.brainNote == "Starting the brain")
+    #expect(completions.count == 2)
+    completions[1](.failed("fresh failure"))
+    #expect(!s.firstLook)
+    #expect(s.firstLookState == .failed("fresh failure"))
+    #expect(s.brainNote == "fresh failure")
+    #expect(s.status == .off)
+}
