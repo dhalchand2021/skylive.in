@@ -17,8 +17,8 @@ use crate::consent;
 use crate::disclosure;
 use crate::fakes;
 use crate::owner;
-use crate::privacy::{CaptureScope, TargetBinding, private_display};
-use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::privacy::{CaptureScope, TargetBinding, WindowInfo, private_display};
+use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, DisplayInfo, Mode};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
@@ -197,6 +197,13 @@ pub fn run_with(client_name: &str, a: &Args, backends: Backends, hooks: RunHooks
     Ok(lines)
 }
 
+/// The display a Private-mode session starts on outside Windows: the one
+/// showing the target's top window, else the first the backend lists (the
+/// Wayland portal reports a single stream, id 1).
+fn private_start_display(target: TargetBinding, displays: &[DisplayInfo], windows: &[WindowInfo]) -> u32 {
+    private_display(target, displays, windows).unwrap_or_else(|| displays.first().map(|d| d.id).unwrap_or(1))
+}
+
 /// [`run_with`] that hands each line to `output` as it comes, so command
 /// results and replies stay visible even when the task fails.
 pub fn run_with_output(
@@ -226,7 +233,12 @@ pub fn run_with_output(
                     .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
             }
         } else {
-            1
+            // X11 numbers its monitors, and a Private session bound to an app
+            // on the second one captured the first: every frame was refused
+            // as "no target window". Pick the display showing the target, as
+            // Windows already does; with no visible window yet, start on the
+            // first and let the capture plan wait for one (it fails closed).
+            private_start_display(hooks.target, &backends.capture.displays(), &backends.capture.windows())
         };
         cfg.scope = CaptureScope::Private {
             display,
@@ -754,6 +766,32 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn a_private_session_starts_on_the_display_showing_the_target() {
+        let d = |id, origin| DisplayInfo {
+            id,
+            origin,
+            width_pt: 1280.0,
+            height_pt: 800.0,
+            scale: 1.0,
+        };
+        let displays = [d(1, [0.0, 0.0]), d(2, [1280.0, 0.0])];
+        let win = |owner, rect, on_screen| WindowInfo { owner, rect, on_screen };
+        // The target is on the second monitor: that is the one to capture.
+        let second = [win(FAKE_TARGET, [1300.0, 50.0, 400.0, 300.0], true)];
+        assert_eq!(private_start_display(FAKE_TARGET, &displays, &second), 2);
+        // Another app on the first monitor does not decide it.
+        let other = [win(
+            TargetBinding { pid: 7, start_time: 5 },
+            [10.0, 10.0, 400.0, 300.0],
+            true,
+        )];
+        assert_eq!(private_start_display(FAKE_TARGET, &displays, &other), 1);
+        // No visible window yet: start on the first and let capture wait.
+        assert_eq!(private_start_display(FAKE_TARGET, &displays, &[]), 1);
+        assert_eq!(private_start_display(FAKE_TARGET, &[], &[]), 1);
     }
 
     #[test]
