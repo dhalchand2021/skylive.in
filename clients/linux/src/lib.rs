@@ -234,22 +234,21 @@ mod linux {
     const REGISTER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
     const REGISTER_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
-    fn atspi_candidates(src: &mut atspi_dbus::DbusSource, probe: &ProcProbe) -> Vec<Candidate> {
-        src.app_names()
-            .into_iter()
-            .filter_map(|(pid, name)| {
-                let start_time = probe.start_time(pid)?;
-                let mut names = crate::proc::names(pid);
-                names.push(name);
-                Some(Candidate {
-                    binding: TargetBinding { pid, start_time },
-                    names,
-                })
-            })
-            .collect()
-    }
-
     pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+        let atspi_candidates = |src: &mut atspi_dbus::DbusSource, probe: &ProcProbe| -> Vec<Candidate> {
+            target::registered_apps(src, private)
+                .into_iter()
+                .filter_map(|(pid, name)| {
+                    let start_time = probe.start_time(pid)?;
+                    let mut names = crate::proc::names(pid);
+                    names.push(name);
+                    Some(Candidate {
+                        binding: TargetBinding { pid, start_time },
+                        names,
+                    })
+                })
+                .collect()
+        };
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
