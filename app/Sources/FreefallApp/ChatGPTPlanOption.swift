@@ -65,6 +65,7 @@ extension AppState {
             model = ModelChoice.preselectedModel(provider: name)
         }
         brainSettingsChanged()
+        if account == OpenCode.keyAccount { openCodeKeyChanged() }
     }
 
     /// Look for the Codex CLI and ask it whether it is signed in. Runs only

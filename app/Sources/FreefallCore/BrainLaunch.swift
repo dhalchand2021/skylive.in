@@ -51,6 +51,9 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: OpenCode.providerName, vendor: OpenCodePlan.models.vendor, keyAccount: OpenCode.keyAccount,
+                 defaultModel: OpenCode.defaultModel,
+                 keyHint: "opencode.ai/console > Account > Personal API keys (or a service account key)"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -97,11 +100,15 @@ public enum BrainLaunch {
     /// leaves a brain with stale keys behind. A brain started by hand keeps
     /// its own environment; this is only the app's launch.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil,
+                                        extra: [String: String] = [:]) -> [String: String] {
         var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }
+        // Non-secret settings the app owns (an OpenCode provider connection
+        // URL) override whatever the shell the app was opened from had.
+        for (k, v) in extra where !v.isEmpty { env[k] = v }
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
         env["FREEFALL_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["FREEFALL_EXIT_WITH_APP"] = "1"
@@ -209,6 +216,7 @@ public enum BrainLaunch {
         (#"(\b(?:signature|accountkey|sharedaccesskey|sharedaccesssignature)"?\s*=\s*"?)[^\s"',;&}]{6,}"#,
          "$1[redacted]", true),
         (#"\bsk-[A-Za-z0-9_\-]{8,}"#, "[redacted]", false),
+        (#"\boc_sk_[A-Za-z0-9_\-]{8,}"#, "[redacted]", false),
         (#"\bgsk_[A-Za-z0-9]{16,}"#, "[redacted]", false),
         (#"\bxai-[A-Za-z0-9]{16,}"#, "[redacted]", false),
         (#"\bxox[abposr]-[A-Za-z0-9\-]{8,}"#, "[redacted]", false),
@@ -292,6 +300,17 @@ public enum BrainLaunch {
         let p = provider(named: name)
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         return "\(p.vendor):\(m.isEmpty ? p.defaultModel : m)"
+    }
+
+    /// OpenCode's vendor prefix changes with the selected plan (pay-as-you-go,
+    /// Go, or a Console provider connection); every other provider is unchanged.
+    public static func spec(provider name: String, model: String, openCodePlan: OpenCodePlan) -> String {
+        guard name.caseInsensitiveCompare(OpenCode.providerName) == .orderedSame else {
+            return spec(provider: name, model: model)
+        }
+        let p = provider(named: name)
+        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(openCodePlan.vendor):\(m.isEmpty ? p.defaultModel : m)"
     }
 
     /// An absolute WebSocket endpoint from the app's Brain settings.

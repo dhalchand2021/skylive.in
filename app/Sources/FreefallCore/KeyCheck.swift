@@ -57,6 +57,8 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        case "OpenCode": return Route(vendor: "opencode", base: "https://opencode.ai/console", path: "/api/v1/models",
+                                      headers: bearer)
         default: return nil
         }
     }
@@ -95,7 +97,10 @@ public enum KeyCheck {
                             allowCleartext: Bool = false) -> Plan {
         let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !k.isEmpty, let r = route(provider) else { return .none }
-        let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // OpenCode's check always goes to its Console model list, whichever
+        // plan's inference endpoint the brain will use.
+        let rawCustom = provider.caseInsensitiveCompare(OpenCode.providerName) == .orderedSame ? nil : baseURL
+        let custom = rawCustom?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         let isCustom = !custom.isEmpty && custom != r.base
         if isCustom && !brainAllows(baseURL: custom, allowCleartext: allowCleartext) { return .saveUnchecked }

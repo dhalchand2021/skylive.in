@@ -25,6 +25,7 @@ DEFAULT_PING_MODELS = {
     "gemini": "gemini:gemini-3.1-flash-lite",
     "openrouter": "openrouter:google/gemini-3.1-flash-lite",
     "deepseek": "deepseek:deepseek-flash",
+    "opencode": "opencode:claude-haiku-5-5",
 }
 
 
@@ -153,6 +154,8 @@ def _key_vendor(spec: str) -> str | None:
         "realtime": "openai",
         "qwen": "dashscope",
         "qwen-omni": "dashscope",
+        "opencode-go": "opencode",
+        "opencode-provider": "opencode",
     }.get(vendor, vendor)
 
 
@@ -384,6 +387,7 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    "opencode": "OPENCODE_API_KEY",
 }
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
@@ -398,6 +402,7 @@ APP_PROVIDERS = {
     "deepseek": "deepseek",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
+    "opencode": "opencode",
     "local": "ollama",
     "demo": "fake",
 }
@@ -610,6 +615,12 @@ def _model_fixes(
             f"The configured model {cfg.provider} runs on {name}, which is not serving any model{where}. "
             f"Start it ({start}) and load a model{hint}."
         )
+    if vendor == "opencode-provider" and not cfg.base_url_unchecked(vendor):
+        fixes.append(
+            f"The configured model {cfg.provider} is an OpenCode provider connection, but no Console API URL is set. "
+            "Set FREEFALL_OPENCODE_PROVIDER_BASE_URL=https://opencode.ai/inference/custom/<connection_id> "
+            "(or [base_urls] opencode-provider in ~/.config/freefall/config.toml) from OpenCode Console > Providers."
+        )
     app_name, app_key_saved = app
     app_account = KEY_ENV_FOR.get(APP_PROVIDERS.get((app_name or "").lower(), ""))
     if app_name and app_account and app_key_saved is False:
@@ -797,6 +808,7 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
+        "opencode",
         "openai-compatible",
         "typesafe",
         "deepgram",

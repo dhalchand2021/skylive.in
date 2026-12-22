@@ -164,6 +164,35 @@ final class AppState: ObservableObject {
             if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
         }
     }
+    /// Which OpenCode endpoint the OpenCode provider uses: OpenCode Models
+    /// (credits), Go (Go/Go Plus/Go Teams) or a Console provider connection.
+    @Published var openCodePlan: OpenCodePlan {
+        didSet { defaults.set(openCodePlan.rawValue, forKey: "opencodePlan") }
+    }
+    /// The Console API URL or connection id for the OpenCode provider plan.
+    @Published var openCodeProviderURL: String {
+        didSet { defaults.set(openCodeProviderURL, forKey: "opencodeProviderURL") }
+    }
+    /// Models returned by the last OpenCode scan for the current plan/key.
+    @Published var openCodeModels: [OpenCodeModel] = []
+    @Published var openCodeModelsState: OpenCodeModelsState = .idle
+    /// Plan/connection/key identity the models were scanned for (never the key).
+    var openCodeModelsSignature = ""
+    var openCodeScanGeneration = 0
+    /// Keychain read for OpenCode model scans; replaced in tests to avoid the real Keychain.
+    var openCodeKey: () -> String? = { KeychainStore.read(account: OpenCode.keyAccount) }
+    /// Network for OpenCode model scans; replaced in tests so no URLSession runs.
+    var openCodeSend: (URLRequest, @escaping (Data?, Int?) -> Void) -> Void = { request, done in
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: config)
+        session.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode
+            session.finishTasksAndInvalidate()
+            done(error == nil ? data : nil, error == nil ? status : nil)
+        }.resume()
+    }
     /// The provider came from `ModelChoice.firstWorking`, not from the user,
     /// so a better one found later (a Codex sign-in, a pulled Ollama model)
     /// may replace it. Any choice the user makes clears it.
@@ -450,6 +479,8 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         let d = store
+        openCodePlan = OpenCodePlan(rawValue: d.string(forKey: "opencodePlan") ?? "") ?? .models
+        openCodeProviderURL = d.string(forKey: "opencodeProviderURL") ?? ""
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
         // self-test settings keep the plain default.
@@ -544,7 +575,15 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model, openCodePlan: openCodePlan) }
+
+    /// Non-secret environment for the brain we start: the OpenCode provider
+    /// connection's base URL becomes FREEFALL_OPENCODE_PROVIDER_BASE_URL.
+    var brainExtraEnvironment: [String: String] {
+        guard provider.caseInsensitiveCompare(OpenCode.providerName) == .orderedSame, openCodePlan == .provider,
+              let base = OpenCode.connectionBaseURL(openCodeProviderURL) else { return [:] }
+        return [OpenCode.providerBaseURLEnvVar: base]
+    }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
@@ -813,6 +852,7 @@ final class AppState: ObservableObject {
         let accounts = self.brainAccounts
         let read = self.brainKeys
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
+                          environment: self.firstLook ? [:] : self.brainExtraEnvironment,
                           keys: { read(accounts) }, done: done)
     }
 

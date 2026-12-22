@@ -393,6 +393,7 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 | `gemini-computer-use:<model>` | Gemini Computer Use, actions converted to commands |
 | `openrouter:<model id>` | any model on OpenRouter, e.g. `openrouter:anthropic/claude-haiku-5.5` |
 | `deepseek:<model>` | DeepSeek Chat Completions, streamed with thinking off, e.g. `deepseek:deepseek-flash` (`deepseek-v4-pro` cannot read images) |
+| `opencode:<model>`, `opencode-go:<model>`, `opencode-provider:<model>` | OpenCode Console: Models (workspace credits), Go / Go Plus / Go Teams, or a Console provider connection (below) |
 | `ollama:<model>`, `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` | local or self-hosted servers |
 | `chatgpt:` or `chatgpt:<model>` | your ChatGPT plan, no API key: runs the Codex CLI you installed and signed in with (`codex login`), locked down (no shell, apps, web search or MCP servers, read-only, ephemeral) to one tool that returns command lines. In the app: Settings > Models > Use my ChatGPT plan |
 
@@ -415,7 +416,30 @@ In the app, download and pick one in Settings > Voice. From the command line: `f
 
 To remove a downloaded model, run `freefall speech-model remove <model>`, for example `freefall speech-model remove parakeet:v3`. If Windows says a file is in use, close the program using the model and retry. The command prints `missing` once the model folder is gone.
 
-Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
+### OpenCode
+
+OpenCode Console gives you one API key (`OPENCODE_API_KEY`, `oc_sk_...`, from Console > Account > Personal API keys or a service account), but each plan is served from a different base URL. In Freefall.app pick **OpenCode** under Provider and model, then choose the plan that matches your account (Settings > Models or onboarding):
+
+| OpenCode plan | Base URL | Brain spec |
+|---|---|---|
+| **OpenCode Models** (pay-as-you-go from workspace credits) | `https://opencode.ai/inference/openai/v1` | `opencode:<model>` |
+| **OpenCode Go** (Go, Go Plus, Go Teams) | `https://opencode.ai/inference/go/openai/v1` | `opencode-go:<model>` |
+| **OpenCode provider connection** (Console > Providers) | `https://opencode.ai/inference/custom/<connection_id>` | `opencode-provider:<model>` |
+
+All three use OpenAI Chat Completions, so any paid or Go text model works. Free-tier models are only available inside OpenCode itself; other clients receive HTTP 403, so use paid models or Go. The provider sends a stable `x-opencode-session` header (Go asks for one for routing and prompt caching).
+
+For a provider connection, paste the Console API URL from Console > Providers or just the connection id in the app, or set it for the CLI:
+
+```toml
+[base_urls]
+opencode-provider = "https://opencode.ai/inference/custom/conn_..."
+```
+
+or `FREEFALL_OPENCODE_PROVIDER_BASE_URL=https://opencode.ai/inference/custom/conn_...`. `opencode` and `opencode-go` also take `[base_urls]`/`FREEFALL_OPENCODE_BASE_URL` / `FREEFALL_OPENCODE_GO_BASE_URL` overrides. The default model is `claude-haiku-5-5` (available on both OpenCode Models and Go). Try it with `freefall run --provider opencode:claude-haiku-5-5 --text "scroll down"`, or `freefall doctor --ping --ping-spec opencode-go:kimi-k3` for a tiny paid request.
+
+**Pick a scanned model in the app.** After you save your OpenCode API key, Freefall scans the model list for the selected plan (OpenCode Models, Go, or the Console model list filtered to your provider connection) and shows a searchable list of every chat model with `images` / `tools` tags. Click a model to use it; the list rescans when the key, plan or connection changes.
+
+Keys are read from environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `OPENCODE_API_KEY`, ...) at call time and never written to disk. Use another variable name with `--key-env anthropic=MY_CLAUDE_KEY`. See `.env.example`.
 
 Pointer lane (optional): with `FREEFALL_POINTER=dexter` and `FREEFALL_DEXTER_URL=ws://host:port/ws` pointing at a running Dexter-1 server, the planner can write `point "Click the \"Apply\" button"` and a small pointer model finds the target. The clicks, scrolls and drags it returns go through the same safety gate and modes. It only sees frames of the one app the client targets. On an M1 Pro (MLX) a step takes about 0.95 s; a 4090-class GPU is built for about 0.13 s. `freefall doctor` checks the connection. The instruction text and the app's frames go to that server: for a remote one use `wss://` or an SSH tunnel and set `DEXTER_SERVER_KEY` (server) and `FREEFALL_DEXTER_KEY` (Freefall); `ws://` to another host is refused unless `FREEFALL_DEXTER_ALLOW_CLEARTEXT=1`.
 
@@ -507,7 +531,7 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 
 | Who gets it | What | How often |
 |---|---|---|
-| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
+| Your model (OpenRouter, OpenAI, Anthropic, Google, DeepSeek, OpenCode) | Newest frame, task, accessibility text, your notes for the app in use | Once per planning turn |
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | DeepSeek, if it is your model, no OpenAI key is saved and no speech model on this Mac is selected | Push-to-talk audio | Per push to talk |
 | OpenAI, if its key is saved | Push-to-talk audio, unless a speech model on this Mac is selected; the action and frame for the safety check | Per push to talk; per click or typed text |

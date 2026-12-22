@@ -185,7 +185,44 @@ struct SettingsView: View {
                 }
             }
             ModelPicksNote(provider: state.provider, model: state.model)
+            if state.provider == OpenCode.providerName { openCodeSection }
             ChatGPTPlanRow(state: state)
+        }
+    }
+
+    /// OpenCode's plans are served from different base URLs; let the user pick
+    /// the one their OpenCode subscription or workspace uses.
+    @ViewBuilder var openCodeSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("OpenCode plan", selection: Binding(get: { state.openCodePlan }, set: { plan in
+                state.openCodePlan = plan
+                state.brainSettingsChanged()
+                state.scanOpenCodeModels()
+            })) {
+                ForEach(OpenCodePlan.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            Text(state.openCodePlan.detail).font(T.caption).foregroundStyle(P.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            if state.openCodePlan == .provider {
+                TextField("Connection URL or ID", text: $state.openCodeProviderURL)
+                    .font(T.mono).textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        state.brainSettingsChanged()
+                        state.scanOpenCodeModels()
+                    }
+                if !state.openCodeProviderURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   OpenCode.connectionBaseURL(state.openCodeProviderURL) == nil {
+                    Text("Use the Console API URL from OpenCode Console > Providers (https://opencode.ai/inference/custom/conn_...) or just the connection id.")
+                        .font(T.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Press Return to apply a changed connection URL.")
+                        .font(T.caption).foregroundStyle(P.ink3)
+                }
+            }
+            OpenCodeKeyField(state: state)
+            OpenCodeModelChooser(state: state)
+            Text("Use an OpenCode API key from Console > Account > Personal API keys (or a service account key). OpenCode Models draws on workspace credits; Go covers Go, Go Plus and Go Teams.")
+                .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
         }
     }
 
