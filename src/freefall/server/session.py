@@ -297,6 +297,10 @@ class Session:
         self.asked = set()
         self.state = {}
         self.state_t = 0.0  # monotonic time of the last client.state
+        # How each finished task's run ended ("asked", "done", "timeout",
+        # "max_turns", "error", ...), reported as `outcome_reason`. In memory on
+        # purpose: a session's task ids do not outlive it.
+        self.outcomes: dict[int, str] = {}
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
         self.focus_moved_t = 0.0
@@ -887,6 +891,11 @@ class Session:
                     # Re-activation keeps the task's origin: a model-added task stays "model".
                     await self.start(self.tasks.get(key).title, key=key, user=key in self.user_tasks)
                 else:
+                    # The user's own finish or dismiss is how the task ended, and
+                    # the state carries it: a run outcome from before it (a
+                    # question the planner asked) must not outlive the answer.
+                    self.outcomes.pop(key, None)
+                    self.asked.discard(key)
                     self.tasks.done(key)
                     self.asked.discard(key)  # the user closed it: no longer waiting
                     if event["type"] == "task.dismiss":
@@ -926,6 +935,9 @@ class Session:
             # "user": typed, spoken or re-activated in the app. The app's
             # memory keeps only these, never a task the model added.
             origin="user" if t.id in self.user_tasks else "model",
+            # Why the last run ended, when it named a reason. The app's own
+            # frame drops it (publish_tasks); MCP keeps it beside `outcome`.
+            **({"outcome_reason": reason} if (reason := self.outcomes.get(t.id)) is not None else {}),
         )
 
     def describe_mcp(self, t):
@@ -960,7 +972,7 @@ class Session:
                 routine = t.id == completed and candidate is not None
                 if not routine and self._published_tasks.get(t.id) == version:
                     continue
-                data = self.describe(t)
+                data = {k: v for k, v in self.describe(t).items() if k != "outcome_reason"}
                 if routine and data["state"] == "done":
                     # Always sent, even when "done" already went out without it.
                     data["routine"] = candidate.payload()
@@ -1135,6 +1147,7 @@ class Session:
             self.mode = previous
             raise
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+        self.outcomes.pop(t.id, None)  # a re-run ends on its own outcome, not the last one's
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         if user:
@@ -1219,6 +1232,7 @@ class Session:
         if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
             return
         self.stopped.add(t.id)
+        self.outcomes[t.id] = "stopped"
         self.tasks.done(t.id)
         self.current = None
         with suppress(Exception):  # a disconnected client must not mask cancellation
@@ -1248,6 +1262,12 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            # The outcome the state cannot carry (public #1164): "asked" ends
+            # the turn with a question and is not a failure, "unverified" is a
+            # model claim the check disagreed with, and so on.
+            self.outcomes[t.id] = result.status
+            if result.status == "asked":
+                self.asked.add(t.id)
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -1281,6 +1301,7 @@ class Session:
         except TimeoutError:
             message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
             self.stopped.add(t.id)
+            self.outcomes[t.id] = "timeout"
             self.tasks.note(message, t.id)
             log(f"task {t.id} timeout: {message}")
             await self.emit("error", code="timeout", message=message)
@@ -1290,6 +1311,7 @@ class Session:
         except AgentActing as exc:
             # Another run acts on this computer (safety/acting.py).
             self.stopped.add(t.id)
+            self.outcomes[t.id] = "stopped"  # refused before it ran: no run status of its own
             self.tasks.note(str(exc), t.id)
             log(f"task {t.id} refused: {acting_code(exc)}")
             await self.emit("error", code=acting_code(exc), message=str(exc))
@@ -1306,6 +1328,7 @@ class Session:
         if timed_out(type(exc).__name__):  # httpx ReadTimeout, ConnectTimeout... (public #1225)
             message = with_hint(message, slow_local_hint(self.cfg, getattr(self, "platform", None)))
         self.stopped.add(t.id)
+        self.outcomes[t.id] = "error"
         self.tasks.note(message, t.id)
         log(f"task {t.id} failed: {message}")
         await self.emit("error", code="task", message=message)
@@ -1420,6 +1443,7 @@ class Session:
         finally:
             if self.telemetry:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        self.outcomes[t.id] = status
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -1688,6 +1712,7 @@ class Session:
             await asyncio.gather(*waits)
             if self.current:
                 self.stopped.add(self.current)
+                self.outcomes[self.current] = "stopped"
                 self.tasks.done(self.current)
                 self.current = None
         finally:
