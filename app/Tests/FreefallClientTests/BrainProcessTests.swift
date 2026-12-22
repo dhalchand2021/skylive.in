@@ -245,6 +245,57 @@ import Testing
         #expect(!BrainProcess.listening(host: "127.0.0.1", port: port))
     }
 
+    /// Working directory of a running process, what `lsof -d cwd` shows.
+    func currentDirectory(of pid: pid_t) -> String {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return "" }
+        return withUnsafeBytes(of: info.pvi_cdir.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+    }
+
+    func scratchHome(_ name: String) throws -> URL {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("freefall-home-\(name)-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        return home
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func brainStartsInAFreshFolder() throws {
+        // Opened from Finder the app's own directory is "/", where a relative
+        // runs_dir cannot be created: the brain must not inherit it.
+        let b = repoBrain("cwd")
+        let home = try scratchHome("fresh")
+        defer { try? FileManager.default.removeItem(at: home) }
+        b.home = home
+        let dir = home.appendingPathComponent(".freefall")
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+        let out = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: ["OPENAI_API_KEY": ""])
+        defer { b.stop() }
+        #expect(out == .started, "log: \(b.logTail())")
+        let attrs = try FileManager.default.attributesOfItem(atPath: dir.path)
+        #expect((attrs[.posixPermissions] as? Int) == 0o700, "the brain's folder must stay private")
+        let pid = try #require(b.process?.processIdentifier)
+        let real = try #require(realpath(dir.path, nil))  // /var/folders -> /private/var/folders
+        defer { free(real) }
+        #expect(currentDirectory(of: pid) == String(cString: real))
+    }
+
+    @Test func folderThatCannotBeCreatedStopsSetupAndSaysWhy() throws {
+        let b = BrainProcess()
+        b.logURL = scratchLog("nofolder")
+        let home = try scratchHome("blocked")
+        defer { try? FileManager.default.removeItem(at: home) }
+        // A file where the folder should be: createDirectory fails.
+        FileManager.default.createFile(atPath: home.appendingPathComponent(".freefall").path, contents: Data())
+        b.home = home
+        guard case .failed(let why) = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:]) else {
+            Issue.record("expected a failure")
+            return
+        }
+        #expect(why.hasPrefix("Could not create the brain's folder \(home.path)/.freefall: "), "\(why)")
+        #expect(why.count > "Could not create the brain's folder \(home.path)/.freefall: ".count, "the reason is missing")
+        #expect(!b.running && b.process == nil && b.lastCommand == nil, "nothing else ran")
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func keychainKeyReachesTheChildOnly() throws {
         let b = repoBrain("key")
         let port = freePort()
