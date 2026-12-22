@@ -36,6 +36,7 @@ pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+pub mod speech;
 pub mod target;
 pub mod windows;
 
@@ -290,6 +291,7 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        speech: Box::new(crate::speech::LinuxSpeech::detect()),
                     },
                     target,
                     monitor,
@@ -323,6 +325,7 @@ mod linux {
                         ax: ax_backend(atspi),
                         input,
                         probe: Box::new(ProcProbe),
+                        speech: Box::new(crate::speech::LinuxSpeech::detect()),
                     },
                     target,
                     monitor,

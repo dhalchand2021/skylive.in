@@ -83,10 +83,31 @@ pub trait Input {
     }
 }
 
+/// Speech output for `say` lines. The macOS client speaks by default; the
+/// Windows and Linux clients gain it here (issue #161).
+pub trait Speech {
+    /// Speak `text`. Returns immediately; speech runs in the background.
+    /// An error means the platform tool could not start (`None` backend
+    /// stays silent instead, and is not an error).
+    fn speak(&mut self, text: &str) -> Result<(), String>;
+    /// Stop any speech in progress (Esc twice, new request).
+    fn stop(&mut self) {}
+}
+
+/// A speech backend that does nothing (default until a platform one exists).
+pub struct NoSpeech;
+
+impl Speech for NoSpeech {
+    fn speak(&mut self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub speech: Box<dyn Speech>,
 }

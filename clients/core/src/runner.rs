@@ -22,6 +22,13 @@ use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
+/// Whether `say` replies are spoken by the platform speech backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tts {
+    System,
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
     pub brain: String,
@@ -33,6 +40,9 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// `--tts off|system`: keep `say` replies silent (default) or speak them
+    /// through the platform speech backend.
+    pub tts: Tts,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +54,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        tts: Tts::Off,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,6 +67,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--tts" => {
+                a.tts = match value()?.as_str() {
+                    "system" => Tts::System,
+                    "off" => Tts::Off,
+                    _ => return Err("--tts is off or system".into()),
+                }
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -82,7 +100,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--tts off|system]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -216,6 +234,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.speak = a.tts != Tts::Off;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -665,6 +684,15 @@ mod tests {
     fn yes_is_a_flag() {
         assert!(parse_args(&s(&["--yes"])).unwrap().yes);
         assert!(!parse_args(&s(&[])).unwrap().yes);
+    }
+
+    #[test]
+    fn tts_is_off_by_default_and_system_turns_speech_on() {
+        assert_eq!(parse_args(&s(&[])).unwrap().tts, Tts::Off);
+        assert_eq!(parse_args(&s(&["--tts", "off"])).unwrap().tts, Tts::Off);
+        assert_eq!(parse_args(&s(&["--tts", "system"])).unwrap().tts, Tts::System);
+        assert!(parse_args(&s(&["--tts"])).is_err());
+        assert!(parse_args(&s(&["--tts", "loud"])).is_err());
     }
 
     #[test]

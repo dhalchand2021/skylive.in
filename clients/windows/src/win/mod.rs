@@ -7,6 +7,7 @@ pub mod input;
 pub mod jpeg;
 pub mod monitor;
 pub mod probe;
+pub mod speech;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
@@ -51,5 +52,6 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         ax: Box::new(ax::WinAx::new(background)?),
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
+        speech: Box::new(speech::WinSpeech::new()),
     })
 }
