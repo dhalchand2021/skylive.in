@@ -105,7 +105,9 @@ INTERACTIVE = (
 def words(text: str) -> list[str]:
     out = []
     for w in re.findall(r"[a-z0-9]+", text.lower()):
-        out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
+        # Stem after the STOP check: "this" stems to "thi" and would otherwise
+        # slip past the filter (and prefix-match "think").
+        out.append(w if w in STOP else (w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w))
     return out
 
 
