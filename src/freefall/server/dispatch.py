@@ -134,7 +134,15 @@ class WireGate(SafetyGate):
             # drive mode, sends, deletes, purchases, payments and credentials
             # are always risk-checked, whatever the config file says; they ask
             # first unless the user turned confirmations off in the app.
-            mode=cfg.risk_check if not live else "mutating",
+            # anCOS B-patch (local-live): when a local MCP session already runs
+            # with confirmations off, the caller owns approval; skip the
+            # per-command risk-model call (1.5-2.5 s each) that could only end
+            # in "allow (confirmations off)".
+            mode=(
+                "off"
+                if live and session.local and not getattr(session, "confirmations", True)
+                else (cfg.risk_check if not live else "mutating")
+            ),
             confirmations=getattr(session, "confirmations", True),
             platform=getattr(session, "platform", None),
             fast_path=cfg.risk_fast_path,
@@ -261,7 +269,19 @@ def scripted(spec: str | None) -> bool:
 
 class WireSink(Executor):
     def __init__(self, session, scripted=False):
-        super().__init__(DryRunBackend(), session.clock)
+        # anCOS B-patch (local-live): a local session in a live mode posts
+        # through the per-OS input backend (SendInput on Windows) instead of
+        # the dry-run recorder, so `freefall mcp` works without a client.
+        if session.local and session.mode != "dry-run":
+            from ..act.backend import make_input_backend
+
+            super().__init__(make_input_backend(True), session.clock, live=True)
+            # No user-input takeover counter: the operator's typing/mouse on
+            # the same desktop must not abort a long `type` line in an MCP
+            # session (it only disarms via the Esc-twice kill switch).
+            self.user_event_count = None
+        else:
+            super().__init__(DryRunBackend(), session.clock)
         self.s = session
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted

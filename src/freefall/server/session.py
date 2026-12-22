@@ -271,8 +271,15 @@ class Session:
         # id is never reused after a reconnect (public #1039).
         self.tasks = TaskStore(next_id=task_ids)
         self.mode = "dry-run"
-        self.modes = {"dry-run"}
-        self.consent = False
+        # anCOS B-patch (local-live): a local session (freefall mcp / no client
+        # connected) can post real input itself through the per-OS input
+        # backend, so it offers "drive" as well. Approval in front of a tool
+        # call is the caller's job (anCOS); brain confirmations stay off via
+        # config `confirmations = false`.
+        self.modes = {"dry-run", "drive"} if self.local else {"dry-run"}
+        self.consent = self.local
+        self._input_monitor = None
+        self._brain_obj = None
         self._publish_lock = asyncio.Lock()
         self._published_tasks: dict[int, tuple[str, bool, bool]] = {}
         self._last_note_id = 0
@@ -435,6 +442,17 @@ class Session:
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
+
+    def _local_mode(self, mode):
+        """A client-less local session has no app-bound Background mode.
+
+        Callers (and the MCP tool description) treat `background` as the usual
+        acting mode; for a local session that request runs as Drive instead of
+        failing with "mode unavailable on this client".
+        """
+        if self.local and mode == "background":
+            return "drive"
+        return mode
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:
@@ -1055,7 +1073,34 @@ class Session:
                 "Earlier in this conversation (oldest first):\n"
                 + "\n".join(f"- User asked: {q!r}; you answered: {a}" for q, a in self.guide_history[-GUIDE_HISTORY:])
             )
+        self._brain_obj = b
         return b
+
+    def _ensure_input_monitor(self, b) -> None:
+        """Local live only: attach the Esc-twice kill switch to this brain.
+
+        User input is not a takeover in an MCP session: the operator is using
+        the same desktop (typing in anCOS, moving the mouse) while a task runs,
+        and forwarding those events to ``b.interrupt`` made every click/act
+        command finish as "skipped: interrupted". The kill switch stays; the
+        caller (anCOS) owns the approval gate.
+        """
+        if not (self.local and self.mode != "dry-run"):
+            return
+        if self._input_monitor is not None:
+            self._input_monitor.stop()
+            self._input_monitor = None
+        from ..act.interrupt import UserInputMonitor
+
+        killswitch = b.executor.killswitch
+        monitor = UserInputMonitor(
+            killswitch,
+            on_kill=lambda: killswitch.trigger("Esc x2"),
+        ).start()
+        if monitor.error:
+            monitor.stop()
+            raise ValueError(f"input monitor unavailable: {monitor.error}")
+        self._input_monitor = monitor
 
     @property
     def history(self):
@@ -1101,7 +1146,8 @@ class Session:
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
-        self.validate_mode(mode or self.mode)
+        mode = self._local_mode(mode or self.mode)
+        self.validate_mode(mode)
         routine = None
         if user and key is None and provider is None:
             routine = routines.match(self.routines, text)
@@ -1128,9 +1174,10 @@ class Session:
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
             raise DryRunOnly()
         previous = self.mode
-        self.mode = mode or self.mode
+        self.mode = mode
         try:
             b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            self._ensure_input_monitor(b)
         except Exception:
             self.mode = previous
             raise
@@ -1328,7 +1375,7 @@ class Session:
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
-        self.mode = mode or self.mode
+        self.mode = self._local_mode(mode or self.mode)
         t = self.tasks.add(text, activate=True)
         if user:
             self.user_tasks.add(t.id)
@@ -1356,6 +1403,7 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh(allow_held=True)
                 b = self.brain(decider=decider, model=NoModel())
+                self._ensure_input_monitor(b)
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
@@ -1705,6 +1753,8 @@ class Session:
             cleanup.callback(self.tasks.close)
             if self.capture:
                 cleanup.callback(self.capture.stop)
+            if self._input_monitor is not None:
+                cleanup.callback(self._input_monitor.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
@@ -1714,7 +1764,7 @@ class Session:
 
     async def call(self, op, **args):
         if self.local and op == "run_task":
-            self.validate_mode(args.get("mode") or self.mode)
+            self.validate_mode(self._local_mode(args.get("mode") or self.mode))
         if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
             from ..capture.backends import make_backend
             from ..capture.capturer import Capturer
@@ -1761,8 +1811,9 @@ class Session:
                 return self.describe_mcp(t)
             case "set_mode":
                 self.idle()
-                self.validate_mode(args["mode"])
-                self.mode = args["mode"]
+                mode = self._local_mode(args["mode"])
+                self.validate_mode(mode)
+                self.mode = mode
                 return dict(mode=self.mode)
             case "stop":
                 await self.stop()
@@ -1786,7 +1837,9 @@ class Session:
 
                 async def act():
                     await self.fresh()
-                    return await self.brain().raw(args["lines"])
+                    b = self.brain()
+                    self._ensure_input_monitor(b)
+                    return await b.raw(args["lines"])
 
                 self.job = asyncio.create_task(act())
                 try:
