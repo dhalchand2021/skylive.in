@@ -102,10 +102,41 @@ IMPERATIVE_I18N = re.compile(rf"\b({_IMPERATIVE_WORDS})\b", re.I)
 IMPERATIVE_I18N_PLAIN = re.compile(
     "افتح|ابحث|اضغط|انقر|اكتب|اعرض|اذهب|أغلق|من فضلك|"  # ar
     "खोलो|खोलें|खोजो|खोजें|क्लिक|लिखो|लिखें|दिखाओ|दिखाएं|कृपया|"  # hi
-    "打开|搜索|查找|点击|输入|显示|关闭|"  # zh
     "開いて|検索|探して|クリック|入力|表示|閉じて|ください|"  # ja
     "열어|검색|찾아|클릭|입력|보여|닫아|주세요"  # ko
 )
+
+
+# Chinese has no spaces between a request and its object. Look for the
+# verb at the start of a clause or after a request cue (请, 帮我, 把…).
+# A verb embedded in a report like 手錶顯示步數 is weak evidence on its own.
+_ZH_ACTION = re.compile(r"打[开開]|关闭|關閉|搜[索寻尋]|查找|点击|點擊|[输輸]入|[显顯]示")
+_ZH_REQUEST = re.compile(
+    r"[请請]|麻[烦煩]|你?[帮幫](?:我|忙)|[给給替]我|你能|你可以|能不能|我想|我要|"
+    r"先|再|然[后後]|[现現]在|把|[将將]|在|用|[从從]|去"
+)
+# 输入法 (input method) and 显示器 (monitor) can also span a verb and
+# the start of its object, e.g. 输入法语 (type French), 显示器材 (show equipment).
+_ZH_NOUN = re.compile(
+    r"[输輸]入法(?![语語文国國律规規])|[显顯]示器(?![材件])|"
+    r"(?:点击|點擊)(?:率|量(?!表)|次[数數])|搜[索寻尋]引擎"
+)
+
+
+def _chinese_imperative(text: str) -> bool:
+    for clause in re.split(r"[，。！？、；,.!?;\n]+", text):
+        # 可以 can introduce a request or a report (可以看到他打开日历).
+        # The rest of the clause still needs to start like a request.
+        words = _ZH_NOUN.sub(" ", clause.strip().removeprefix("可以").lstrip())
+        if not (_ZH_ACTION.match(words) or _ZH_REQUEST.match(words)):
+            continue
+        for action in _ZH_ACTION.finditer(words):
+            # 了 can also start the object, as in 点击了解更多.
+            tail = words[action.end() : action.end() + 2]
+            if tail.startswith(("起来", "起來", "过", "過", "了")) and tail != "了解":
+                continue
+            return True
+    return False
 
 
 # Invisible characters an app (or a page) can put inside a word: zero-width
@@ -211,7 +242,12 @@ def risky(text: str) -> bool:
 
 
 def imperative(text: str) -> bool:
-    return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
+    return bool(
+        IMPERATIVE.search(text)
+        or IMPERATIVE_I18N.search(text)
+        or IMPERATIVE_I18N_PLAIN.search(text)
+        or _chinese_imperative(text)
+    )
 
 
 def risk_level(text: str, levels: int = 5) -> float:
