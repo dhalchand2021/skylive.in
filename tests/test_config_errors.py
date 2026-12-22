@@ -68,6 +68,22 @@ def test_cli_exits_2_on_invalid_numeric_env(argv, monkeypatch, tmp_path, capsys)
     assert captured.out == ""
 
 
+@pytest.mark.parametrize("name", ["FREEFALL_DRY_RUN", "FREEFALL_CONFIRMATIONS"])
+@pytest.mark.parametrize("value", ["treu", "2", ""])
+def test_invalid_boolean_env_stops_configuration(name, value, monkeypatch):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [])
+    monkeypatch.setenv(name, value)
+    with pytest.raises(config.ConfigError, match=f"{name} must be a boolean"):
+        config.load_config()
+
+
+@pytest.mark.parametrize("value", ["1", "TRUE", "Yes", " on ", "0", "False", "no", "OFF"])
+def test_boolean_env_spellings(value, monkeypatch):
+    monkeypatch.setattr(config, "CONFIG_PATHS", [])
+    monkeypatch.setenv("FREEFALL_CONFIRMATIONS", value)
+    assert config.load_config().confirmations is (value in ("1", "TRUE", "Yes", " on "))
+
+
 def test_valid_numeric_env_overrides_load(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "CONFIG_PATHS", [tmp_path / "absent.toml"])
     monkeypatch.setenv("FREEFALL_FPS", "4.5")

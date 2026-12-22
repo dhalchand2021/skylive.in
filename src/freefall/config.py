@@ -440,7 +440,12 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
 
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        token = raw.strip().lower()
+        if token in {"1", "true", "yes", "on"}:
+            return True
+        if token in {"0", "false", "no", "off"}:
+            return False
+        raise ConfigError(f"{env or 'value'} must be a boolean (1/0, true/false, yes/no or on/off)")
     if isinstance(current, int):
         try:
             return int(raw)
