@@ -713,12 +713,103 @@ pub fn squirrel_process_start(args: &str) -> Option<String> {
     None
 }
 
+/// Cross-lingual display-name and executable-stem aliases for apps whose spoken
+/// name (commonly Chinese) differs from their English Windows shortcut stem,
+/// Registry `App Paths` key, or PE `ProductName` (for example `"谷歌浏览器"` ->
+/// `&["Google Chrome", "chrome"]`).
+///
+/// Every candidate still goes through dynamic local discovery (running windows,
+/// Start Menu / Desktop `.lnk`, Registry `App Paths`, PE metadata, or built-in
+/// system apps) — no vendor install paths are hardcoded and uninstalled apps
+/// still return `open_not_found`.
+pub fn query_aliases(name: &str) -> &'static [&'static str] {
+    let clean = name.trim().to_lowercase();
+    let base = clean.strip_suffix(".exe").unwrap_or(&clean).trim();
+    match base {
+        "谷歌浏览器" | "google浏览器" | "chrome浏览器" | "谷歌chrome" | "google chrome" | "chrome" => {
+            &["Google Chrome", "chrome"]
+        }
+        "微软浏览器" | "edge浏览器" | "微软edge" | "microsoft edge" | "edge" | "msedge" => {
+            &["Microsoft Edge", "msedge", "edge"]
+        }
+        "火狐浏览器" | "火狐" | "firefox浏览器" | "mozilla firefox" | "firefox" => {
+            &["Mozilla Firefox", "Firefox", "firefox"]
+        }
+        "勇敢浏览器" | "brave浏览器" | "brave" | "brave browser" => &["Brave", "brave"],
+        "欧朋浏览器" | "opera浏览器" | "opera" => &["Opera", "opera"],
+        "夸克浏览器" | "夸克" => &["Quark", "quark"],
+        "360浏览器" | "360安全浏览器" => &["360安全浏览器", "360se", "360Chrome"],
+        "360极速浏览器" => &["360极速浏览器", "360chrome", "360ChromeX"],
+        "搜狗浏览器" | "搜狗高速浏览器" => &["搜狗高速浏览器", "SogouExplorer"],
+        "qq浏览器" => &["QQ浏览器", "QQBrowser"],
+        "uc浏览器" => &["UC浏览器", "UCBrowser"],
+        "wps" | "wps office" | "wps文字" | "wps表格" | "wps演示" | "金山wps" => {
+            &["WPS Office", "wps", "ksolaunch"]
+        }
+        "微信" => &["WeChat", "Weixin", "wechat", "weixin"],
+        "企业微信" => &["企业微信", "WXWork", "wxwork"],
+        "钉钉" => &["钉钉", "DingTalk", "DingtalkLauncher"],
+        "飞书" => &["飞书", "Feishu", "Lark"],
+        "腾讯会议" => &["腾讯会议", "WeMeet", "wemeetapp"],
+        "腾讯qq" | "qq" => &["QQ", "腾讯QQ", "QQScLauncher"],
+        "网易云音乐" => &["网易云音乐", "cloudmusic"],
+        "qq音乐" => &["QQ音乐", "QQMusic"],
+        "酷狗音乐" | "酷狗" => &["酷狗音乐", "KuGou"],
+        "剪映" | "剪映专业版" => &["剪映专业版", "JianyingPro"],
+        "百度网盘" => &["百度网盘", "BaiduNetdisk"],
+        "有道词典" | "网易有道词典" => &["网易有道词典", "YoudaoDict"],
+        "迅雷" => &["迅雷", "Thunder"],
+        "向日葵" | "向日葵远程控制" => &["向日葵远程控制", "SunloginClient"],
+        "vscode" | "vs code" | "visual studio code" | "code" => &["Visual Studio Code", "Code"],
+        "终端" | "windows终端" | "微软终端" => &["Windows Terminal", "wt"],
+        "资源管理器" | "文件管理器" => &["File Explorer", "explorer"],
+        "应用商店" | "微软商店" => &["Microsoft Store"],
+        "微软word" | "word" => &["Word", "Microsoft Word", "winword"],
+        "微软excel" | "excel" => &["Excel", "Microsoft Excel", "excel"],
+        "微软ppt" | "ppt" | "powerpoint" => &["PowerPoint", "Microsoft PowerPoint", "powerpnt"],
+        "邮件" | "微软邮箱" => &["Outlook", "Mail", "olk"],
+        "photoshop" | "ps" => &["Adobe Photoshop", "Photoshop"],
+        "电报" | "telegram" => &["Telegram", "Telegram Desktop"],
+        "steam" => &["Steam", "steam"],
+        _ => &[],
+    }
+}
+
+/// Ordered discovery query names for `app`: always starts with the caller's
+/// literal name, then optionally appends cross-lingual aliases outside Private
+/// mode (case-insensitively deduplicated).
+pub fn discovery_queries(app: &str, include_aliases: bool) -> Vec<String> {
+    let trimmed = app.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![trimmed.to_string()];
+    if include_aliases {
+        for &alias in query_aliases(trimmed) {
+            if !out.iter().any(|existing| existing.eq_ignore_ascii_case(alias)) {
+                out.push(alias.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Candidate executable names to match against already-running windows for
 /// `open "<app>"`, combining the requested name, built-in system aliases, an
 /// optional resolved shortcut (`LnkInfo`, including Squirrel `--processStart`),
 /// and an optional resolved executable path (such as default browser or
 /// Registry `App Paths`).
 pub fn running_exe_candidates(app: &str, shortcut: Option<&LnkInfo>, extra_exe: Option<&str>) -> Vec<String> {
+    running_exe_candidates_for_queries(&[app.to_string()], shortcut, extra_exe)
+}
+
+/// Like [`running_exe_candidates`], aggregating candidates across ordered
+/// discovery query names (such as `"谷歌浏览器"` + `"Google Chrome"` + `"chrome"`).
+pub fn running_exe_candidates_for_queries(
+    queries: &[String],
+    shortcut: Option<&LnkInfo>,
+    extra_exe: Option<&str>,
+) -> Vec<String> {
     fn push_unique(out: &mut Vec<String>, cand: &str) {
         let trimmed = cand.trim();
         if trimmed.is_empty() || trimmed.ends_with(':') {
@@ -740,11 +831,13 @@ pub fn running_exe_candidates(app: &str, shortcut: Option<&LnkInfo>, extra_exe: 
     }
 
     let mut out: Vec<String> = Vec::new();
-    if !is_generic_browser_request(app) {
-        push_unique(&mut out, app);
-    }
-    for &exe in running_process_names(app) {
-        push_unique(&mut out, exe);
+    for app in queries {
+        if !is_generic_browser_request(app) {
+            push_unique(&mut out, app);
+        }
+        for &exe in running_process_names(app) {
+            push_unique(&mut out, exe);
+        }
     }
     if let Some(lnk) = shortcut {
         push_resolved_exe(&mut out, &lnk.target);
@@ -928,6 +1021,12 @@ pub fn pick_shortcut<P: Clone>(entries: &[(String, P)], app: &str) -> Option<(St
         return fuzzy_hits.into_iter().next();
     }
     None
+}
+
+/// Like [`pick_shortcut`], trying an ordered slice of query names against one
+/// collected shortcut list so cross-lingual aliases never rescan the disk.
+pub fn pick_shortcut_any<P: Clone>(entries: &[(String, P)], queries: &[String]) -> Option<(String, P)> {
+    queries.iter().find_map(|q| pick_shortcut(entries, q))
 }
 
 /// Strength of a local PE `VS_VERSION_INFO` display-name match.
@@ -2189,5 +2288,50 @@ mod tests {
         assert_eq!(resolve_app_alias("威信", &aliases).as_deref(), Some("WeChat"));
         assert_eq!(resolve_app_alias("evil", &aliases), None);
         assert_eq!(resolve_app_alias("bad", &aliases), None);
+    }
+
+    #[test]
+    fn localized_app_aliases_flow_through_dynamic_discovery_and_respect_private_mode() {
+        // Cross-lingual queries expand outside Private mode and stay literal inside Private mode.
+        let chrome_queries = discovery_queries("谷歌浏览器", true);
+        assert_eq!(chrome_queries, vec!["谷歌浏览器", "Google Chrome", "chrome"]);
+        assert_eq!(discovery_queries("谷歌浏览器", false), vec!["谷歌浏览器"]);
+
+        // Shortcut picking resolves English `.lnk` stems from Chinese spoken names.
+        let entries = vec![
+            ("Google Chrome".to_string(), r"C:\Apps\Shortcuts\Google Chrome.lnk"),
+            ("WPS Office".to_string(), r"C:\Apps\Shortcuts\WPS Office.lnk"),
+            ("WPS网盘".to_string(), r"C:\Apps\Shortcuts\WPS网盘.lnk"),
+            ("WeChat".to_string(), r"C:\Apps\Shortcuts\WeChat.lnk"),
+        ];
+        assert_eq!(
+            pick_shortcut_any(&entries, &chrome_queries).map(|(s, _)| s),
+            Some("Google Chrome".to_string())
+        );
+        // Exact alias ("WPS Office") also disambiguates multiple WPS shortcuts.
+        let wps_queries = discovery_queries("WPS", true);
+        assert_eq!(
+            pick_shortcut_any(&entries, &wps_queries).map(|(s, _)| s),
+            Some("WPS Office".to_string())
+        );
+        let wechat_queries = discovery_queries("微信", true);
+        assert_eq!(
+            pick_shortcut_any(&entries, &wechat_queries).map(|(s, _)| s),
+            Some("WeChat".to_string())
+        );
+        // Uninstalled apps still return None rather than fabricating a hit.
+        let missing_queries = discovery_queries("火狐浏览器", true);
+        assert_eq!(pick_shortcut_any(&entries, &missing_queries), None);
+
+        // Running-window candidates include executable stems & built-in mappings for aliases.
+        let chrome_exes = running_exe_candidates_for_queries(&chrome_queries, None, None);
+        assert!(chrome_exes.iter().any(|e| e.eq_ignore_ascii_case("chrome")));
+        let edge_queries = discovery_queries("微软浏览器", true);
+        let edge_exes = running_exe_candidates_for_queries(&edge_queries, None, None);
+        assert!(edge_exes.iter().any(|e| e.eq_ignore_ascii_case("msedge.exe")));
+        assert_eq!(
+            edge_queries.iter().find_map(|q| builtin_windows_app(q)),
+            Some("msedge.exe")
+        );
     }
 }

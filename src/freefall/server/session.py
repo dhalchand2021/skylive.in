@@ -1397,15 +1397,43 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
+    def _can_fallback_instant_open(self, intent: instant.Intent, mode: str) -> bool:
+        """True when an instant `open "<app>"` that returned `open_not_found`
+        can safely hand off to the visual planner (live acting mode with a real,
+        non-scripted configured provider, outside Private mode, and not a URL,
+        drive letter, or file-search command)."""
+        if intent.kind != "open" or self.private_capture or self.stopping or self.guard_tripped():
+            return False
+        if mode not in ("drive", "background"):
+            return False
+        target = intent.text.strip()
+        if (
+            not target
+            or "://" in target
+            or target.lower().startswith(("mailto:", "findfile "))
+            or (len(target) == 7 and target[0].isalpha() and target[1:].lower() == " drive")
+        ):
+            return False
+        spec = self.cfg.provider
+        if not spec or scripted(spec):
+            return False
+        try:
+            self.require_key(spec)
+        except MissingKey:
+            return False
+        return True
+
     async def run_instant(self, t, intent, decider=None, mode=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         b = None
+        handoff = None
         status = "stopped"
+        task_mode = mode or self.mode
         try:
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
-                b = self.brain(decider=decider, model=NoModel(), mode=mode)
+                b = self.brain(decider=decider, model=NoModel(), mode=task_mode)
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
@@ -1416,24 +1444,41 @@ class Session:
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if failed or len(b.timings) < len(lines):
-                self.stopped.add(t.id)
-                why = (
-                    failed[0].extra.get("error")
-                    if failed and failed[0].extra.get("error")
-                    else (
-                        "guide_mode"
-                        if failed and b.cfg.guide
-                        else "blocked by the safety gate"
-                        if failed
-                        else "stopped"
-                    )
+            err_code = (
+                failed[0].extra.get("error", "").split(":")[0]
+                if len(failed) == 1
+                and len(lines) == 1
+                and len(b.timings) == 1
+                and failed[0].extra.get("verdict") != "deny"
+                and isinstance(failed[0].extra.get("error"), str)
+                else ""
+            )
+            if err_code == "open_not_found" and self._can_fallback_instant_open(intent, task_mode):
+                log(f"task {t.id} instant open_not_found ({intent.text!r}); falling back to planner")
+                handoff = self.brain(decider=decider, planning=True, mode=task_mode)
+                handoff.hints.append(
+                    f'Direct `open "{intent.text}"` returned open_not_found on this computer; '
+                    "look at the screen and open it via its visible desktop/taskbar icon, Start menu, or exact installed app name."
                 )
-                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
-                status = "done"
+                self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+                if failed or len(b.timings) < len(lines):
+                    self.stopped.add(t.id)
+                    why = (
+                        failed[0].extra.get("error")
+                        if failed and failed[0].extra.get("error")
+                        else (
+                            "guide_mode"
+                            if failed and b.cfg.guide
+                            else "blocked by the safety gate"
+                            if failed
+                            else "stopped"
+                        )
+                    )
+                    why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                    await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                else:
+                    status = "done"
         except AgentActing as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
@@ -1452,8 +1497,11 @@ class Session:
             status = "error"
             await self.task_crashed(t, exc)
         finally:
-            if self.telemetry:
+            if self.telemetry and handoff is None:
                 self._log_instant(intent.kind, status, b.timings if b else ())
+        if handoff is not None:
+            await self.plan(handoff, t)
+            return
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()

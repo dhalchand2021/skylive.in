@@ -414,6 +414,22 @@ _OPEN_ALIASES: dict[str, str] = {
     "system information": "System Information",
     "截图工具": "Snipping Tool",
     "snipping tool": "Snipping Tool",
+    # Common cross-platform Chinese app names whose OS/shortcut names are English
+    "谷歌浏览器": "Google Chrome",
+    "chrome浏览器": "Google Chrome",
+    "google浏览器": "Google Chrome",
+    "谷歌chrome": "Google Chrome",
+    "火狐浏览器": "Firefox",
+    "火狐": "Firefox",
+    "微软浏览器": "Microsoft Edge",
+    "edge浏览器": "Microsoft Edge",
+    "微软edge": "Microsoft Edge",
+    "勇敢浏览器": "Brave",
+    "brave浏览器": "Brave",
+    "资源管理器": "File Explorer",
+    "文件管理器": "File Explorer",
+    "应用商店": "Microsoft Store",
+    "微软商店": "Microsoft Store",
 }
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(?:(double|right)[\s-]+)?click(?:\s+(?:here|there|it|that))?$", re.I)
@@ -714,6 +730,9 @@ def match(
     # Chinese single-target `打开 <target>` / `启动 <target>` (strict multi-clause guard).
     if not zh_mapped and (m_zh_open := _ZH_OPEN.match(zh_clean)):
         raw_target = _ZH_OPEN_MODAL_TAIL.sub("", m_zh_open.group(1).strip()).strip()
+        raw_target = raw_target.lstrip(" \t:：,，").strip()
+        if (quoted_target := _quoted(raw_target)) is not None:
+            raw_target = quoted_target.strip()
         raw_target = raw_target.removesuffix("一下").removesuffix("软件").removesuffix("应用").strip()
         # "打开一个新的记事本" / "打开一个新记事本" / "打开新建标签页" asks for a fresh
         # document/window (not merely focusing an existing app): route to the planner.

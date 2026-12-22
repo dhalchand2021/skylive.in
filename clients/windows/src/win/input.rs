@@ -978,10 +978,12 @@ fn open_target_windows(
                 });
             }
 
-            // Layer 2a: Fast-path running-window match (direct name + built-in Windows aliases)
+            let query_names = open_target::discovery_queries(&app, private_target.is_none());
+
+            // Layer 2a: Fast-path running-window match (direct name + cross-lingual/system aliases)
             // without touching Start Menu, Desktop, Registry, or PE files.
             let fast_query = winlist::AppWindowQuery {
-                exe_names: open_target::running_exe_candidates(&app, None, None),
+                exe_names: open_target::running_exe_candidates_for_queries(&query_names, None, None),
                 install_exe_paths: Vec::new(),
                 display_names: Vec::new(),
                 private_target,
@@ -995,13 +997,16 @@ fn open_target_windows(
             // Layer 2b + 3: Dynamic local discovery across Start Menu `.lnk`, Desktop `.lnk`,
             // and Registry `App Paths`, followed by 3-tier existing-window matching (resolved
             // exe + Squirrel `--processStart`, install-root launcher match, and PE version info).
-            let shortcut = find_shortcut(&app);
+            let shortcut = find_shortcut_any(&query_names);
             let lnk_info = shortcut.as_ref().and_then(|(_, p)| resolve_shortcut_info(p));
             let expanded_lnk_target = lnk_info
                 .as_ref()
                 .map(|i| open_target::expand_env_vars(&i.target, &|k| std::env::var(k).ok()));
             let app_paths_exe = if shortcut.is_none() || expanded_lnk_target.is_none() {
-                find_app_paths_exe(&app).map(|p| p.to_string_lossy().into_owned())
+                query_names
+                    .iter()
+                    .find_map(|q| find_app_paths_exe(q))
+                    .map(|p| p.to_string_lossy().into_owned())
             } else {
                 None
             };
@@ -1012,14 +1017,18 @@ fn open_target_windows(
             if let Some(p) = &app_paths_exe {
                 install_exe_paths.push(p.clone());
             }
-            let mut display_names = vec![app.clone()];
+            let mut display_names = query_names.clone();
             if let Some((stem, _)) = &shortcut
-                && !stem.eq_ignore_ascii_case(&app)
+                && !display_names.iter().any(|existing| existing.eq_ignore_ascii_case(stem))
             {
                 display_names.push(stem.clone());
             }
             let full_query = winlist::AppWindowQuery {
-                exe_names: open_target::running_exe_candidates(&app, lnk_info.as_ref(), app_paths_exe.as_deref()),
+                exe_names: open_target::running_exe_candidates_for_queries(
+                    &query_names,
+                    lnk_info.as_ref(),
+                    app_paths_exe.as_deref(),
+                ),
                 install_exe_paths,
                 display_names,
                 private_target,
@@ -1042,14 +1051,21 @@ fn open_target_windows(
                     launched = true;
                 }
             }
-            if !launched
-                && let Some(exe) = &app_paths_exe
-                && shell_open(w!("open"), exe)
-            {
-                launched = true;
+            if !launched {
+                let fallback_exe = app_paths_exe.clone().or_else(|| {
+                    query_names
+                        .iter()
+                        .find_map(|q| find_app_paths_exe(q))
+                        .map(|p| p.to_string_lossy().into_owned())
+                });
+                if let Some(exe) = fallback_exe
+                    && shell_open(w!("open"), &exe)
+                {
+                    launched = true;
+                }
             }
             if !launched
-                && let Some(exe) = open_target::builtin_windows_app(&app)
+                && let Some(exe) = query_names.iter().find_map(|q| open_target::builtin_windows_app(q))
                 && shell_open(w!("open"), exe)
             {
                 launched = true;
@@ -1411,7 +1427,7 @@ fn collect_lnk_entries(roots: Vec<std::path::PathBuf>, max_depth: usize) -> Vec<
     entries
 }
 
-fn find_shortcut(app: &str) -> Option<(String, std::path::PathBuf)> {
+fn find_shortcut_any(queries: &[String]) -> Option<(String, std::path::PathBuf)> {
     use std::path::PathBuf;
 
     // 1. Start Menu Programs (user scope before machine scope).
@@ -1423,7 +1439,7 @@ fn find_shortcut(app: &str) -> Option<(String, std::path::PathBuf)> {
         start_menu.push(PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
     let start_entries = collect_lnk_entries(start_menu, 6);
-    if let Some(hit) = crate::open_target::pick_shortcut(&start_entries, app) {
+    if let Some(hit) = crate::open_target::pick_shortcut_any(&start_entries, queries) {
         return Some(hit);
     }
 
@@ -1436,7 +1452,7 @@ fn find_shortcut(app: &str) -> Option<(String, std::path::PathBuf)> {
         desktop.push(PathBuf::from(pub_dir).join("Desktop"));
     }
     let desktop_entries = collect_lnk_entries(desktop, 0);
-    crate::open_target::pick_shortcut(&desktop_entries, app)
+    crate::open_target::pick_shortcut_any(&desktop_entries, queries)
 }
 
 type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> Vec<keys::Record>;

@@ -449,6 +449,7 @@ def test_instant_runs_through_gate_and_mode(monkeypatch):
 
 
 def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     NoNetwork(monkeypatch)
 
     async def run():
@@ -710,3 +711,93 @@ def test_mandarin_editor_shortcuts_and_single_clause_instant_typing():
         "在记事本里输入我爱你",
     ):
         assert instant.match(phrase, platform="windows") is None, phrase
+
+
+def test_mandarin_open_localized_browsers_and_quoted_targets():
+    for phrase in (
+        "打开谷歌浏览器",
+        "打开谷歌浏览器。",
+        '打开"谷歌浏览器"',
+        "打开“谷歌浏览器”",
+        "打开，谷歌浏览器。",
+        "帮我打开谷歌浏览器吧",
+        "打开Chrome浏览器",
+        "打开Google浏览器",
+    ):
+        assert instant.match(phrase, platform="windows") == instant.Intent("open", text="Google Chrome"), phrase
+
+    assert instant.match("打开火狐浏览器", platform="windows") == instant.Intent("open", text="Firefox")
+    assert instant.match("打开微软浏览器", platform="windows") == instant.Intent("open", text="Microsoft Edge")
+    assert instant.match("打开Edge浏览器", platform="windows") == instant.Intent("open", text="Microsoft Edge")
+    assert instant.match("打开谷歌", platform="windows") == instant.Intent("open", text="https://www.google.com")
+    assert instant.match('打开"记事本"', platform="windows") == instant.Intent("open", text="记事本")
+
+    # Multi-step or empty-quoted phrases still stay on the visual planner.
+    for phrase in (
+        "打开谷歌浏览器，然后搜索百度",
+        '打开"谷歌浏览器"然后搜索天气',
+        "打开“”",
+        '打开""',
+        "打开，然后关闭",
+    ):
+        assert instant.match(phrase, platform="windows") is None, phrase
+
+
+def test_instant_open_not_found_falls_back_to_planner_in_live_mode(monkeypatch):
+    NoNetwork(monkeypatch)
+    seen_hints: list[list[str]] = []
+
+    class Planner:
+        name = "openai:gpt-4o"
+        timing = None
+
+        async def stream(self, *a, **kw):
+            yield 'done "opened via icon"\n'
+
+    def fake_provider(*args, **kwargs):
+        return Planner()
+
+    monkeypatch.setattr("freefall.server.session.get_provider", fake_provider)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-offline-only")
+
+    async def run():
+        async with client("drive", provider="openai:gpt-4o", decider="local") as (ws, s):
+            orig_brain = s.brain
+
+            def spy_brain(*args, **kwargs):
+                b = orig_brain(*args, **kwargs)
+                if kwargs.get("planning"):
+                    seen_hints.append(b.hints)
+                return b
+
+            monkeypatch.setattr(s, "brain", spy_brain)
+            # App name unknown to instant open returns open_not_found -> hands off to planner.
+            await send(ws, "input.text.append", text="打开某小众工具")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "某小众工具"'
+            await ack(ws, c, ok=False, error="open_not_found: app not found")
+            done = await until(ws, "task.updated", state="done")
+            assert done["title"] == "打开某小众工具"
+            await asyncio.wait_for(s.job, 1)
+            assert seen_hints and any("open_not_found" in h for h in seen_hints[0])
+
+            # URL open_not_found never falls back to the planner.
+            seen_hints.clear()
+            await send(ws, "input.text.append", text="open https://example.com")
+            c2 = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c2, ok=False, error="open_not_found")
+            assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
+            await asyncio.wait_for(s.job, 1)
+            assert not seen_hints
+
+        # Dry-run mode never falls back to the planner even when a provider key is set.
+        seen_hints.clear()
+        async with client("dry-run", provider="openai:gpt-4o", decider="local") as (ws, s):
+            await send(ws, "input.text.append", text="打开某小众工具")
+            c3 = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c3, ok=False, error="open_not_found")
+            assert "no app or folder" in (await until(ws, "error", code="instant"))["message"]
+            await asyncio.wait_for(s.job, 1)
+            assert not seen_hints
+
+    asyncio.run(run())
