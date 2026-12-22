@@ -301,6 +301,13 @@ fn buttons(b: Button) -> (u32, u32) {
     }
 }
 
+/// SendInput button flags are physical: with the primary button set to the
+/// right (SM_SWAPBUTTON, a left-handed mouse), the user's left click is the
+/// physical right button. Swaps the left and right down/up bits.
+pub fn swap_buttons(flags: u32) -> u32 {
+    (flags & !0x001E) | ((flags & 0x0006) << 2) | ((flags & 0x0018) >> 2)
+}
+
 /// `dwExtraInfo` of every INPUT record the agent sends: the low-level hooks
 /// see it and the arbiter ignores the agent's own input.
 pub const EXTRA_INFO: usize = freefall_client_core::safety::EVENT_TAG as usize;
@@ -1446,5 +1453,17 @@ mod tests {
                 unit(b'c', KEYEVENTF_KEYUP),
             ]
         );
+    }
+
+    #[test]
+    fn swapped_buttons_trade_left_and_right_only() {
+        for (from, to) in [(0x0002, 0x0008), (0x0004, 0x0010), (0x0008, 0x0002), (0x0010, 0x0004)] {
+            assert_eq!(swap_buttons(from), to);
+        }
+        let move_abs = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        for other in [0x0020, 0x0040, MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL, move_abs] {
+            assert_eq!(swap_buttons(other), other);
+        }
+        assert_eq!(swap_buttons(move_abs | 0x0002), move_abs | 0x0008);
     }
 }
