@@ -111,7 +111,7 @@ class OpenAICompatibleProvider:
                 if text:
                     self.timing.mark_token()
                     yield text
-                if choice.get("finish_reason") == "length":
+                if choice.get("finish_reason") in ("length", "max_tokens"):
                     self.timing.truncated = True
             usage = ev.get("usage")
             if usage:

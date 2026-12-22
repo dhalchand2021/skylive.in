@@ -14,6 +14,8 @@ BLANK = 'data: {"choices":[{"delta":{"content":" \\t\\n"}}]}\n\n'
 COMMAND = 'data: {"choices":[{"delta":{"content":"done \\"ready\\""}}]}\n\n'
 USAGE = 'data: {"choices":[],"usage":{"prompt_tokens":7}}\n\n'
 EMPTY_AT_LIMIT = 'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
+BLANK_AT_LIMIT = 'data: {"choices":[{"delta":{"content":" \\n "},"finish_reason":"length"}]}\n\n'
+EMPTY_AT_MAX_TOKENS = 'data: {"choices":[{"delta":{},"finish_reason":"max_tokens"}]}\n\n'
 END = "data: [DONE]\n\n"
 
 
@@ -39,7 +41,12 @@ def plan(monkeypatch, body, *, stop=False):
     return result
 
 
-@pytest.mark.parametrize("body", [END, USAGE, ROLE + END, BLANK + BLANK + END, EMPTY_AT_LIMIT])
+# A reply cut at the token limit with nothing but whitespace is still an empty
+# plan: it ends after one request, not as a cut line to report back.
+@pytest.mark.parametrize(
+    "body",
+    [END, USAGE, ROLE + END, BLANK + BLANK + END, EMPTY_AT_LIMIT, BLANK_AT_LIMIT + END, BLANK + EMPTY_AT_MAX_TOKENS],
+)
 def test_empty_plan_stops_without_sending_the_screen_again(monkeypatch, body):
     result = plan(monkeypatch, body)
     assert result.status == "error" and result.failed_model == "openai-compatible:test"

@@ -82,6 +82,14 @@ def test_a_finished_reply_still_runs_its_unterminated_last_line():
             ],
         ),
         (
+            "vercel:openai/gpt-6-luna",
+            {"AI_GATEWAY_API_KEY": "k"},
+            [
+                {"choices": [{"delta": {"content": "click 1 2\nclick 6"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "{stop}"}]},
+            ],
+        ),
+        (
             "gemini:gemini-3.1-flash-lite",
             {"GEMINI_API_KEY": "g"},
             [
@@ -93,13 +101,42 @@ def test_a_finished_reply_still_runs_its_unterminated_last_line():
 )
 @pytest.mark.parametrize("at_limit", [True, False])
 def test_adapters_say_when_the_reply_stopped_at_the_limit(mock, monkeypatch, spec, env, events, at_limit):
-    limit = {"anthropic": "max_tokens", "openrouter": "length", "gemini": "MAX_TOKENS"}[spec.split(":")[0]]
-    normal = {"anthropic": "end_turn", "openrouter": "stop", "gemini": "STOP"}[spec.split(":")[0]]
-    stop = limit if at_limit else normal
+    limit = {"anthropic": "max_tokens", "openrouter": "length", "vercel": "length", "gemini": "MAX_TOKENS"}
+    normal = {"anthropic": "end_turn", "openrouter": "stop", "vercel": "stop", "gemini": "STOP"}
+    vendor = spec.split(":")[0]
+    stop = limit[vendor] if at_limit else normal[vendor]
     filled = [_fill(e, stop) for e in events]
     mock(lambda r: sse(filled))
     p = get_provider(spec, cfg_with(monkeypatch, **env))
     assert "".join(collect(p)) == "click 1 2\nclick 6"
+    assert p.timing.truncated is at_limit
+
+
+@pytest.mark.parametrize(
+    "spec, env",
+    [("openrouter:some/model", {"OPENROUTER_API_KEY": "k"}), ("vercel:openai/gpt-6-luna", {"AI_GATEWAY_API_KEY": "k"})],
+)
+def test_chat_completions_adapters_take_max_tokens_as_the_limit_too(mock, monkeypatch, spec, env):
+    # Some OpenAI-compatible servers report the limit as "max_tokens", not "length".
+    mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": "click 1 2\nclick 6"}}]},
+                {"choices": [{"delta": {}, "finish_reason": "max_tokens"}]},
+            ]
+        )
+    )
+    p = get_provider(spec, cfg_with(monkeypatch, **env))
+    assert "".join(collect(p)) == "click 1 2\nclick 6"
+    assert p.timing.truncated is True
+
+
+@pytest.mark.parametrize("stop, at_limit", [("MAX_TOKENS", True), ("STOP", False)])
+def test_gemini_computer_use_says_when_the_reply_stopped_at_the_limit(mock, monkeypatch, stop, at_limit):
+    call = {"functionCall": {"name": "click", "args": {"x": 500, "y": 500}}}
+    mock(lambda r: sse([{"candidates": [{"content": {"parts": [call]}, "finishReason": stop}]}]))
+    p = get_provider("gemini-computer-use:gemini-3-flash", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
+    assert "".join(collect(p)).startswith("click ")
     assert p.timing.truncated is at_limit
 
 

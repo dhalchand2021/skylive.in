@@ -19,6 +19,10 @@ Adapter conventions (all providers, including the OpenAI ones):
   position in the reply and the attempt it belongs to. The brain then runs
   each line once (`brain/stream_guard.py`). Plain `str` deltas are taken as
   they come.
+- When the reply stopped at the output limit (stop_reason `max_tokens`,
+  finish_reason `length` or `max_tokens`, finishReason `MAX_TOKENS`), set
+  `self.timing.truncated`. The last line of a cut reply is usually half
+  written (`click 640 3` for `click 640 300`), so the brain does not run it.
 """
 
 from __future__ import annotations
