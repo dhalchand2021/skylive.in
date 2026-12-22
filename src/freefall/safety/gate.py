@@ -189,8 +189,21 @@ _REMOTE_SCRIPT = (
     rf"|{_FETCH}\s++[^|\s](?:(?!{_FETCH})[^\r\n])*?(?:{_PIPE}|>\()\s*+{_INTERP_TARGET}"
     rf"|{_INTERP_RUNS}"
 )
+# `rm` is read by what its flags mean, not by their spelling: a recursive
+# flag and a force flag anywhere on the same command line (`-rf`, `-r -f`,
+# `--recursive --force`, `-R  -F`, in either order) delete without asking. The
+# two lookaheads sit on the same position and stop at `|`, `;` and `&`, so a
+# flag belonging to a later command on the line does not count.
+_RM_RECURSIVE = r"(?:-[A-Za-z]*[rR][A-Za-z]*|--recursive\b)"
+_RM_FORCE = r"(?:-[A-Za-z]*[fF][A-Za-z]*|--force\b)"
+_RM_DELETES = (
+    rf"(?<![A-Za-z0-9_])rm(?=\s)(?=[^|;&\r\n]*\s+{_RM_RECURSIVE})"
+    rf"(?=[^|;&\r\n]*\s+{_RM_FORCE})"
+)
+# A fork bomb writes itself either closed up or spaced out.
+_FORK_BOMB = r":\s*\(\s*\)\s*\{\s*:\s*\|"
 DENY_TEXT = re.compile(
-    r"(rm\s+-[a-z]*r[a-z]*f|rm\s+-[a-z]*f[a-z]*r|\bsudo\b|\bmkfs\b|\bdd\s+if=|:\(\)\s*\{|"
+    rf"({_RM_DELETES}|{_FORK_BOMB}|\bsudo\b|\bmkfs\b|\bdd\s+if=|"
     rf"{_REMOTE_SCRIPT}|\bdiskutil\s+erase|csrutil\s+disable)",
     re.I | re.M,
 )
@@ -289,10 +302,11 @@ WINDOWS_DENY_TEXT = re.compile(
     r"""
         @?(?:(?:[a-z]:|\$env:\w++|\$\{env:\w++\})?[^\s;&|(){}<>'":]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;"']|$)
+          | cipher(?:\.exe)?\s++/w(?=[\s:;"']|$)
           | (?:invoke-expression|iex)\s*+\(
           | \[scriptblock\]::create\s*+\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
@@ -492,10 +506,11 @@ def windows_asks(text: str) -> bool:
 _WIN_COMMAND = r"""
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
-            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|
                remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
                remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
                (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
+          | cipher(?:\.exe)?\s++/w(?=[\s:;&"']|$)
           | (?:invoke-expression|iex)\(
           | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
           | sc(?:\.exe)?\s+delete\b
@@ -1370,6 +1385,182 @@ def join_continuations(text: str) -> str:
     return _CONTINUATION.sub("", re.sub(r"\\\r\n", "", text))
 
 
+# Brace expansion: bash turns {a,b,c} into one word per alternative, each
+# keeping the rest of its word ({r,m}m is `rm mm`), so {rm,-rf,/} runs
+# rm -rf /. Only a group outside quotes with a top-level comma expands, and a
+# group holding a substitution, a backslash, a quote or another group is left
+# alone. The result is one more reading, never a replacement: the text as
+# typed is still read, and a literal path such as {a,b}/file reads as
+# `a/file b/file`, which spells no command.
+_BRACE_GROUPS = 4  # groups expanded per reading; a typed line holds few
+_BRACE_ATTEMPTS = 8  # groups looked at per reading: a line of "{" is linear, not n^2
+_BRACE_ALTERNATIVES = 32  # alternatives in one group before it is left alone
+_BRACE_ALTERNATIVES_EACH = 8  # alternatives read one at a time, in the group's place
+_BRACE_STOP = frozenset("$`\\\"'")  # what a group may not hold: a substitution or a quote
+_WORD_END = frozenset(" \t\r\n;|&()<>")
+
+
+def _brace_group(reading: str, start: int) -> tuple[list[str], int] | None:
+    """The alternatives of the group opening at start, and the index after it."""
+    depth = 0
+    parts: list[str] = []
+    current: list[str] = []
+    for i in range(start, len(reading)):
+        ch = reading[i]
+        if ch in _BRACE_STOP:
+            return None
+        if ch == "{":
+            depth += 1
+            if depth > 1:
+                return None
+            continue
+        if ch == "}":
+            depth -= 1
+            if depth == 0:
+                parts.append("".join(current))
+                return parts, i + 1
+            continue
+        if ch == "," and depth == 1:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    return None
+
+
+def _brace_readings(reading: str) -> list[str]:
+    """`{rm,-rf,/}` read as bash runs it: `rm -rf /`, and each alternative in
+    the group's place (`{r,m}m -rf /` runs `rm -rf /`)."""
+    if "{" not in reading or "," not in reading:
+        return []
+    out: list[str] = []
+    first: tuple[int, int, list[str], str] | None = None
+    groups = 0
+    attempts = 0
+    quote = ""
+    i = 0
+    while i < len(reading):
+        ch = reading[i]
+        if quote:
+            # A backslash escapes the next character inside double quotes, so
+            # a \" there does not end the span: echo "say \"{rm,-rf,/}\"" prints
+            # the braces, it does not expand them.
+            if ch == "\\" and quote == '"' and i + 1 < len(reading):
+                out.append(reading[i : i + 2])
+                i += 2
+                continue
+            quote = "" if ch == quote else quote
+            out.append(ch)
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "{" and groups < _BRACE_GROUPS and attempts < _BRACE_ATTEMPTS:
+            attempts += 1
+            group = _brace_group(reading, i)
+            if group is not None and 1 < len(group[0]) <= _BRACE_ALTERNATIVES:
+                parts, end = group
+                stop = end
+                while stop < len(reading) and reading[stop] not in _WORD_END:
+                    stop += 1
+                suffix = reading[end:stop]
+                # A suffix that holds a group or a quote is another expansion
+                # this reading is not modelling: leave the word as it is.
+                if not any(c in _BRACE_STOP or c == "{" for c in suffix):
+                    if first is None:
+                        first = (i, stop, parts, suffix)
+                    out.append(" ".join(part + suffix for part in parts))
+                    groups += 1
+                    i = stop
+                    continue
+        out.append(ch)
+        i += 1
+    readings = ["".join(out)]
+    if first is not None:
+        start, stop, parts, suffix = first
+        for part in parts[:_BRACE_ALTERNATIVES_EACH]:
+            readings.append(reading[:start] + part + suffix + reading[stop:])
+    return readings
+
+
+# printf escapes: `printf '\x72\x6d -rf /' | sh` runs rm -rf /, and a command
+# substitution that runs printf puts its output where the substitution was
+# (`$(printf '\x72\x6d') -rf /`). The format string is read as printf reads
+# it: \xHH, octal \NNN, then the single-character escapes.
+_SHELL_RUNS_OUTPUT = re.compile(r"\|\s*(?:sudo\s+)?(?:[\w./-]*/)?(?:sh|bash|zsh|dash|ksh|ash)\b|\bbusybox\s+sh\b", re.I)
+_PRINTF_FORMAT = re.compile(r"\bprintf\s+(?:-\S+\s+)*(['\"])((?:[^\\]|\\.){0,500}?)\1", re.S)
+_PRINTF_SUBST = re.compile(r"\$\(\s*printf\s+(['\"])((?:[^\\]|\\.){0,500}?)\1\s*\)", re.S)
+_HEX_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{1,2})")
+_OCTAL_ESCAPE = re.compile(r"\\([0-7]{1,3})")
+_CHAR_ESCAPES = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+}
+
+
+def _printf_decode(body: str) -> str:
+    """The bytes printf writes for this format string."""
+    body = _HEX_ESCAPE.sub(lambda m: chr(int(m[1], 16)), body)
+    body = _OCTAL_ESCAPE.sub(lambda m: chr(int(m[1], 8)), body)
+    return re.sub(r"\\(.)", lambda m: _CHAR_ESCAPES.get(m[1], "\\" + m[1]), body, flags=re.S)
+
+
+def _substitute_outside_quotes(reading: str) -> str:
+    """`$(printf ...)` replaced by what it prints, but not inside single
+    quotes, where the shell runs nothing: echo '$(printf ...)' prints it."""
+    out: list[str] = []
+    i = 0
+    single = False
+    while i < len(reading):
+        ch = reading[i]
+        if ch == "'":
+            single = not single
+            out.append(ch)
+            i += 1
+            continue
+        match = None if single else _PRINTF_SUBST.match(reading, i)
+        if match is not None:
+            out.append(_printf_decode(match[2]))
+            i = match.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _printf_readings(reading: str) -> list[str]:
+    """Readings of a printf whose output a shell runs; none when nothing runs it."""
+    if "printf" not in reading:
+        return []
+    out: list[str] = []
+    substituted = _substitute_outside_quotes(reading)
+    if substituted != reading:
+        out.append(substituted)
+    for match in _PRINTF_FORMAT.finditer(reading):
+        # Only this printf's own command line counts: a shell after ";" or
+        # "&&" runs something else (printf '...' ; echo ok | sh).
+        tail = reading[match.end() :]
+        ends = [i for i in (tail.find(c) for c in (";", "\n", "&&", "||")) if i >= 0]
+        if not _SHELL_RUNS_OUTPUT.search(tail[: min(ends)] if ends else tail):
+            continue
+        decoded = _printf_decode(match[2])
+        if decoded:
+            out.append(decoded)
+    return out
+
+
 def normalize_for_deny(text: str) -> str:
     """Undo shell obfuscation for the deny check only; the typed text is unchanged."""
     out = re.sub(r"\$\{IFS\}|\$IFS", " ", text)
@@ -1409,7 +1600,20 @@ def normalize_for_deny(text: str) -> str:
         # runs sudo and rm \-rf / runs rm -rf /. Not before _: sudo\_ is the
         # word sudo_, and keeping the backslash still reads it as sudo.
         done.append(re.sub(r"\\(?=[A-Za-z0-9./-])", "", r))
-    return READINGS_SEP.join(dict.fromkeys(done))
+    # Readings that only add a deny: a brace-expanded command, and a printf
+    # whose output a shell runs (its own escapes can spell the command, and
+    # the expansion can spell it again after decoding). printf escapes are
+    # read from the text before the backslashes above are dropped, so both
+    # the text as typed and the reading with $IFS and continuations undone
+    # are decoded.
+    extra: list[str] = []
+    for source in dict.fromkeys([text, out]):
+        for printed in _printf_readings(source):
+            extra.append(printed)
+            extra.extend(_brace_readings(printed))
+    for r in done:
+        extra.extend(_brace_readings(r))
+    return READINGS_SEP.join(dict.fromkeys(done + extra))
 
 
 def normalize_for_deny_v1(text: str) -> str:
