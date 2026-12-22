@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use freefall_protocol::brain::*;
-use freefall_protocol::{BRAIN_TO_CLIENT, CLIENT_TO_BRAIN};
+use freefall_protocol::{BRAIN_TO_CLIENT, BrainEvent, CLIENT_TO_BRAIN};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -193,6 +193,18 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<LiveState>(&s, "LiveState");
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
+}
+
+#[test]
+fn client_envelope_must_be_an_object() {
+    assert!(Incoming::parse(r#"  {"type":"live.stop","data":{}}"#).is_ok());
+    assert!(Incoming::parse(r#"  ["live.stop",null,null,0,{}]"#).is_err());
+}
+
+#[test]
+fn brain_envelope_must_be_an_object() {
+    assert!(BrainEvent::parse(r#" {"type":"computer.label.updated","data":{"label":"Ready"}}"#).is_ok());
+    assert!(BrainEvent::parse(r#" ["computer.label.updated",null,null,0,{"label":"Ready"}]"#).is_err());
 }
 
 #[test]

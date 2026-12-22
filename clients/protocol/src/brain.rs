@@ -457,7 +457,7 @@ impl ClientEvent {
 impl Incoming {
     /// Parse one client text frame.
     pub fn parse(text: &str) -> Result<Incoming, String> {
-        let env: Envelope = serde_json::from_str(text).map_err(|e| format!("bad envelope: {e}"))?;
+        let env = Envelope::parse(text)?;
         if !CLIENT_TO_BRAIN.contains(&env.kind.as_str()) {
             return Err(format!("not a client event: {}", env.kind));
         }
