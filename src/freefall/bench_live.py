@@ -48,6 +48,13 @@ REQUEST = "Search for Jev, J E V. [[slnc 800]] Then open the second result."
 REQUEST_TEXT = "Search for Jev, J E V. Then open the second result."
 EXPECT_SEARCH = "Results for Jev"
 EXPECT_OPEN = "Opened Jev result 2"
+SPELLED = "Jev, J E V"  # a model may type the request's spelling too: also right
+
+
+def as_expected(label: str | None, expected: str) -> bool:
+    return label in (expected, expected.replace("Jev", SPELLED))
+
+
 HEADER = struct.Struct(">BdI")
 WIRE_RATE = 24_000
 CHUNK_S = 0.04
@@ -369,9 +376,9 @@ class Bench:
             while time.monotonic() < deadline:
                 if guard.tripped:
                     raise GuardTripped(guard.tripped)
-                if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
+                if r.search_done is None and as_expected(await self.read_label("result-label"), EXPECT_SEARCH):
                     r.search_done = s.clock.now()
-                if (await self.read_label("opened-label")) == EXPECT_OPEN:
+                if as_expected(await self.read_label("opened-label"), EXPECT_OPEN):
                     r.verified = s.clock.now()
                     r.ok = True
                     break

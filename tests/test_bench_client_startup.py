@@ -61,3 +61,10 @@ def test_first_frame_hands_the_running_client_and_log_to_the_caller(bench, conne
         assert child is proc and active is session and log is proc.log and not log.closed
         proc.kill.assert_not_called()
         proc.wait.assert_not_awaited()
+
+
+def test_the_requests_own_spelling_counts_as_the_right_result():
+    from freefall.bench_live import EXPECT_OPEN, as_expected
+
+    assert as_expected("Opened Jev result 2", EXPECT_OPEN) and as_expected("Opened Jev, J E V result 2", EXPECT_OPEN)
+    assert not as_expected("Opened Jev, J E V result 1", EXPECT_OPEN) and not as_expected(None, EXPECT_OPEN)
