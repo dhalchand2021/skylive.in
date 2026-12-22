@@ -1931,7 +1931,12 @@ def cmd_speech_model(args):
 def cmd_mcp(args):
     from .mcp import run
 
-    run(args.http)
+    try:
+        run(args.http)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

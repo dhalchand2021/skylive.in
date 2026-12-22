@@ -209,9 +209,15 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 def run(http):
     if not http:
         return build().run()
-    host, port = http.rsplit(":", 1)
+    host, _, port_text = http.rpartition(":")
     if host != "127.0.0.1":
-        raise ValueError("MCP HTTP requires 127.0.0.1")
+        raise ValueError(f"MCP HTTP needs 127.0.0.1:PORT (got {http!r})")
+    try:
+        port = int(port_text)
+    except ValueError:
+        raise ValueError(f"MCP HTTP port must be a number (got {port_text!r})") from None
+    if not 1 <= port <= 65535:
+        raise ValueError(f"MCP HTTP port must be 1-65535 (got {port})")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
