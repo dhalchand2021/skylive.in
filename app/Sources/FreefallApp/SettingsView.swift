@@ -413,6 +413,17 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(!state.voiceOn)
+                if state.voiceEngine == .openai {
+                    LabeledContent("Voice server") {
+                        TextField("OpenAI", text: $state.voiceEndpoint)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 260)
+                            .accessibilityLabel("Voice server address")
+                    }
+                    Text("Full URL of an OpenAI-compatible /v1/audio/speech. Leave empty for OpenAI itself; a local voice server (for example an edge-tts bridge) goes here. Any voice name the server knows can be typed in Voice above.")
+                        .font(T.caption).foregroundStyle(P.ink3)
+                        .disabled(!state.voiceOn)
+                }
                 HStack {
                     Text("Rate").accessibilityHidden(true)
                     Spacer()
