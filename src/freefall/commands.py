@@ -267,6 +267,19 @@ def _clean(line: str) -> str:
     return s
 
 
+def _trailing_command(tokens: list[str]) -> bool:
+    """True when the tokens past a complete command include another command
+    word ("press return click 10 20"), so the line is rejected instead of that
+    tail being silently dropped. Key names ("press command shift t") and a
+    bracket note the brain appends ("hold shift  [keep held]") are not a
+    second command and stay as they parsed before.
+    """
+    text = " ".join(tokens)
+    # A balanced bracket or parenthesis pair is one annotation, not words.
+    text = re.sub(r"\[[^\[\]]*\]|\([^()]*\)", " ", text)
+    return any(VERB_ALIASES.get(word, word) in VERBS for word in (t.lower() for t in text.split() if t[:1].isalpha()))
+
+
 def _nums(tokens: list[str], n: int) -> list[int] | None:
     if len(tokens) < n:
         return None
@@ -488,6 +501,8 @@ def parse_line(
             return bad("inspect needs X Y W H")
         if v[2] <= 0 or v[3] <= 0:
             return bad("inspect needs positive W H")
+        if _trailing_command(tokens[4:]):
+            return bad("inspect takes X Y W H and nothing after it: send one command per line")
         return Command("inspect", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
     if verb == "copy":
@@ -498,11 +513,17 @@ def parse_line(
             return bad(f"copy needs W and H of at least {MIN_COPY_PX}")
         if not in_bounds(v[0], v[1]):
             return bad("copy region starts outside screenshot")
+        if _trailing_command(tokens[4:]):
+            return bad("copy takes X Y W H and nothing after it: send one command per line")
         return Command("copy", {"x": v[0], "y": v[1], "w": v[2], "h": v[3]}, raw, index)
 
     if verb == "press":
         if not tokens:
             return bad("press needs KEY[+KEY]")
+        # "press return click 10 20" used to keep the key and drop the click.
+        # A chord ("press cmd+t") still uses the whole rest, spaces included.
+        if "+" not in rest and _trailing_command(tokens[1:]):
+            return bad("press takes one combo and nothing after it: send one command per line")
         combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
         if combo is None:
             return bad(f"unknown key in {rest!r}")
@@ -517,12 +538,18 @@ def parse_line(
             button = tokens[1].lower() if len(tokens) > 1 else "left"
             if button not in {"left", "right", "middle"}:
                 return bad(f"unknown mouse button {tokens[1]!r}")
+            if _trailing_command(tokens[2:]):
+                return bad(f"{verb} mouse takes a button and nothing after it: send one command per line")
             return Command(verb, {"key": "mouse", "button": button, "modifier": False}, raw, index)
         key = normalize_key(tokens[0])
         if key is None:
             if verb == "release" and tokens[0].lower() == "all":
+                if _trailing_command(tokens[1:]):
+                    return bad("release all takes nothing after it: send one command per line")
                 return Command("release", {"key": "all"}, raw, index)
             return bad(f"unknown key {tokens[0]!r}")
+        if _trailing_command(tokens[1:]):
+            return bad(f"{verb} takes one key and nothing after it: send one command per line")
         return Command(verb, {"key": key, "modifier": key in MODIFIERS}, raw, index)
 
     if verb == "wait":

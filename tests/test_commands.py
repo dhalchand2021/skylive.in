@@ -64,6 +64,38 @@ def test_prose_is_ignored():
     assert parse_line("# comment") is None
 
 
+def test_a_second_command_after_press_hold_inspect_or_copy_is_rejected():
+    """press, hold, release, inspect and copy used to keep the first command
+    and throw away a second one written on the same line. The model was never
+    told, so the click never ran."""
+    for line in (
+        "press return click 10 20",
+        "press esc click 1 1",
+        "hold shift click 10 20",
+        "release shift click 10 20",
+        "release all click 10 20",
+        "hold mouse left click 10 20",
+        "inspect 10 10 20 20 click 1 1",
+        "copy 10 10 20 20 click 1 1",
+    ):
+        out = parse_line(line, width=1280, height=800)
+        assert isinstance(out, Rejected), line
+        assert "one command per line" in out.reason
+    # The same commands with nothing after them still parse.
+    assert cmd("press return").args == {"keys": ["return"]}
+    assert cmd("hold shift").args["key"] == "shift"
+    assert cmd("release all").args == {"key": "all"}
+    assert cmd("hold mouse left").args["button"] == "left"
+    assert cmd("inspect 10 10 20 20").args == {"x": 10, "y": 10, "w": 20, "h": 20}
+    assert cmd("copy 10 10 20 20").args["w"] == 20
+    # A bracket or parenthesis note the brain appends is not a second command.
+    assert cmd("press return  [note]").args == {"keys": ["return"]}
+    assert cmd("hold shift  [keep held]").args["key"] == "shift"
+    assert cmd("release mouse left  [release where pressed]").args["button"] == "left"
+    assert cmd("inspect 1 2 3 4  [box]").args == {"x": 1, "y": 2, "w": 3, "h": 4}
+    assert cmd('copy 10 10 20 20 (button "Save")').args["h"] == 20
+
+
 def test_rejections():
     assert isinstance(parse_line("click 10"), Rejected)
     assert isinstance(parse_line("press cmd+notakey"), Rejected)
