@@ -4,12 +4,13 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from freefall import cli
 from freefall.cli import _perm_checks_windows
+from freefall.config import Config
 
 
 def microphone():
@@ -31,6 +32,47 @@ def test_windows_doctor_checks_the_voice_format_without_recording(monkeypatch, e
         assert status == "unavailable"
         assert "default input" in hint and "--voice" in hint
         assert str(error) not in hint
+
+
+@pytest.mark.parametrize(
+    ("error", "summary"),
+    [
+        (None, "All good"),
+        (RuntimeError("no default input"), "Text dry run is ready"),
+        (TimeoutError(), "Text dry run is ready"),
+    ],
+)
+def test_doctor_summary_accounts_for_optional_mic(monkeypatch, capsys, tmp_path, error, summary):
+    check = Mock(side_effect=error)
+    stream = Mock(side_effect=AssertionError("doctor opened a recording stream"))
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(check_input_settings=check, RawInputStream=stream))
+    monkeypatch.setattr(cli, "_perm_checks", cli._perm_checks_windows)
+    monkeypatch.setattr(cli.app_status, "check", lambda: ([], [], False))
+    monkeypatch.setattr(
+        cli,
+        "_config_from_args",
+        lambda _: Config(provider="ollama:demo", decider="local", key_envs={}, data_dir=str(tmp_path)),
+    )
+    monkeypatch.setattr(
+        cli, "_local_servers", AsyncMock(return_value=[("ollama", "reachable at localhost (1 models)")])
+    )
+    monkeypatch.setattr(cli, "_port_open", lambda *args: True)
+    monkeypatch.setattr(cli, "app_selection", lambda: (None, None))
+    monkeypatch.setattr(cli, "agent_accounts_check", lambda: [])
+    monkeypatch.setattr(cli, "pointer_check", lambda cfg: ("off", None))
+    monkeypatch.setattr(cli, "voice_check", lambda cfg: ("ok", None))
+    monkeypatch.setattr(cli, "chatgpt_plan_check", lambda cfg: ("unused", None))
+    monkeypatch.setattr("freefall.capture.displays.list_displays", lambda: [])
+    monkeypatch.setattr("freefall.capture.displays.cursor_position", lambda: (0, 0))
+
+    assert cli.main(["doctor"]) == 0
+    report = capsys.readouterr().out
+    assert report.strip().splitlines()[-1].startswith(summary)
+    assert "freefall run --text" in report
+    if error:
+        assert "All good" not in report
+        assert ("unverified" if isinstance(error, TimeoutError) else "unavailable") in report
+    stream.assert_not_called()
 
 
 def test_missing_voice_extra_has_install_instructions(monkeypatch):

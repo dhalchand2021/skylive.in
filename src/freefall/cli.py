@@ -868,7 +868,12 @@ def cmd_doctor(args) -> int:
         print()
         print_report(f"Note: {note}", rest="  ")
     if not fixes:
-        print("\n" + all_good_line(has_app, terminal_ready=not terminal_permission_fixes(perms, _host_app())))
+        if not has_app and any(
+            name == "Microphone" and status in {"unavailable", "unverified"} for name, status, _ in perms
+        ):
+            print(f"\nText dry run is ready. Try: {CLI_TRY}")
+        else:
+            print("\n" + all_good_line(has_app, terminal_ready=not terminal_permission_fixes(perms, _host_app())))
     else:
         print(f"\nTo fix ({len(fixes)}):")
         for i, fix in enumerate(fixes, 1):
