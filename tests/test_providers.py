@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import closing
 
 import httpx
 import pytest
@@ -481,3 +482,420 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_ark_stream(mock, monkeypatch):
+    usage = {"input_tokens": 24, "output_tokens": 6}
+    seen = mock(
+        lambda r: sse(
+            [
+                {"type": "response.reasoning_text.delta", "delta": "unused"},
+                {"type": "response.output_text.delta", "delta": "click 500 "},
+                {"type": "response.output_text.delta", "delta": "500\n"},
+                {"type": "response.completed", "response": {"status": "completed", "usage": usage}},
+            ]
+        )
+    )
+    provider = get_provider("ark:doubao-seed-2-2-turbo-261215", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    assert collect(provider) == ["click 500 ", "500\n"]
+    assert provider.coordinate_space == "norm1000"
+    assert (provider.timing.input_tokens, provider.timing.output_tokens) == (24, 6)
+    assert provider.timing.first_token_at is not None and provider.timing.done_at is not None
+    req = seen[0]
+    assert str(req.url) == "https://ark.cn-beijing.volces.com/api/v3/responses"
+    assert req.headers["authorization"] == "Bearer test"
+    body = json.loads(req.content)
+    assert body["model"] == "doubao-seed-2-2-turbo-261215"
+    assert "text" not in body  # planner command lines stay plain text
+    assert body["stream"] and body["store"] is False
+    assert body["reasoning"] == {"effort": "minimal"} and body["max_output_tokens"] == 50
+    assert body["input"][-1]["content"][-1]["image_url"].startswith("data:image/jpeg;base64,")
+
+
+@pytest.mark.parametrize(
+    "done, output, status, clicks",
+    [
+        ("click 64 30", None, "completed", 0),
+        (None, "click 64 30", "completed", 0),
+        ("click 64 30", "click 64 3", "completed", 0),
+        ("click 64 3", "click 64 30", "completed", 0),
+        ("click 64 30", "click 64 30", "completed", 0),
+        ("click 64 3", "click 64 3", "incomplete", 0),
+        ("click 64 3", "click 64 3", "completed", 1),
+        (None, None, "completed", 1),  # Ark can omit the final text for a planner reply
+    ],
+)
+def test_ark_planner_checks_the_unterminated_last_line(mock, monkeypatch, done, output, status, clicks):
+    from test_brain import _clicks, _live
+
+    # A missing last delta still leaves a valid click. Only a normal end of
+    # the provider stream lets the brain flush that line to the fake backend.
+    short = "click 64 3"
+    events = [{"type": "response.output_text.delta", "delta": short}]
+    response = {"status": "completed"}
+    if done is not None:
+        events.append({"type": "response.output_text.done", "text": done})
+    if output is not None:
+        part = {"type": "output_text", "text": output}
+        response["output"] = [{"type": "message", "status": status, "content": [part]}]
+    events.append({"type": "response.completed", "response": response})
+    seen = mock(lambda _: sse(events))
+    brain, _, backend, _ = _live("", max_turns=1)
+    with closing(brain.tasks):
+        brain.provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+        result = asyncio.run(brain.run("click the button"))
+    assert len(seen) == 1
+    assert _clicks(backend) == clicks
+    assert (brain.provider.timing.done_at is not None) == bool(clicks)
+    if not clicks:
+        assert result.status == "error" and short not in result.error
+
+
+def test_ark_planner_streams_multiple_text_parts_once(mock, monkeypatch):
+    chunks = ['say "就绪"\n', 'done "ok"']
+    events, content = [], []
+    for i, text in enumerate(chunks):
+        events.append({"type": "response.output_text.delta", "content_index": i, "delta": text})
+        events.append({"type": "response.output_text.done", "content_index": i, "text": text})
+        content.append({"type": "output_text", "text": text})
+    output = [{"type": "reasoning"}, {"type": "message", "content": content}]
+    events.append({"type": "response.completed", "response": {"status": "completed", "output": output}})
+    mock(lambda _: sse(events))
+    provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    assert collect(provider) == chunks
+
+
+@pytest.mark.parametrize(
+    "bad", [{"item_id": "other"}, {"output_index": 0}, {"content_index": True}, {"text": "\ud800"}]
+)
+def test_ark_rejects_a_conflicting_text_boundary(mock, monkeypatch, bad):
+    events = [
+        {"type": "response.output_text.delta", "item_id": "a", "output_index": 1, "delta": "private"},
+        {"type": "response.output_text.done", "text": "private", **bad},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    mock(lambda _: sse(events))
+    provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError) as exc:
+        collect(provider)
+    assert "private" not in str(exc.value)
+    assert provider.timing.done_at is None
+
+
+def test_ark_text_done_can_omit_the_active_part_indices(mock, monkeypatch):
+    events = [
+        {"type": "response.output_text.delta", "item_id": "a", "output_index": 1, "delta": "done"},
+        {"type": "response.output_text.done", "text": "done"},
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    mock(lambda _: sse(events))
+    assert collect(get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))) == ["done"]
+
+
+def test_ark_transcript_can_be_confirmed_as_a_whole_across_parts(mock, monkeypatch):
+    from freefall.audio.stt import make_stt
+
+    events = ark_transcript(None, "搜索苹果")
+    events[0]["content_index"] = 0
+    events[1]["content_index"] = 1
+    mock(lambda _: sse(events))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    assert asyncio.run(stt.transcribe(bytes(960), 24000)) == "搜索苹果"
+
+
+def test_ark_concurrent_decisions_keep_their_own_timing(monkeypatch):
+    from freefall.commands import parse_line
+    from freefall.providers import ark
+    from freefall.safety.gate import SafetyGate
+
+    gate = SafetyGate(get_decider("structured:ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test")))
+
+    async def run():
+        first_token, second_open, first_done = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def events(*args, **kwargs):
+            first = not first_token.is_set()
+            if not first:
+                second_open.set()
+                await first_done.wait()
+            text = '{"answers":[{"name":"risk","score":4}]}'
+            yield {"type": "response.output_text.delta", "delta": text}
+            if first:
+                first_token.set()
+                await second_open.wait()
+            yield {"type": "response.output_text.done", "text": text}
+            yield {"type": "response.completed", "response": {"status": "completed"}}
+
+        monkeypatch.setattr(ark, "sse_json", events)
+        a = asyncio.create_task(gate.assess(parse_line("click 10 10")))
+        await asyncio.wait_for(first_token.wait(), 1)
+        b = asyncio.create_task(gate.assess(parse_line("click 20 20")))
+        first = await a
+        first_done.set()
+        second = await b
+        assert first.action == second.action == "confirm"
+        assert first.backend == second.backend == "structured:ark:seed"
+
+    asyncio.run(run())
+
+
+def test_ark_never_falls_back_to_openai_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("ARK_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="ARK_API_KEY"):
+        collect(get_provider("ark:seed", cfg_with(monkeypatch, OPENAI_API_KEY="different")))
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    ("status", "retry_after", "delay"), [(401, None, None), (404, None, None), (429, 0, 0), (429, 3, 3), (503, 12, 5)]
+)
+def test_ark_preserves_retry_metadata_without_echoing_the_response(mock, monkeypatch, status, retry_after, delay):
+    from freefall.providers.base import blip_delay
+
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else {}
+    seen = mock(lambda r: httpx.Response(status, headers=headers, json={"error": {"message": "private transcript"}}))
+    with pytest.raises(ProviderError, match=f"^Ark HTTP {status}$") as exc:
+        collect(get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test")))
+    assert (exc.value.status, exc.value.retry_after) == (status, retry_after)
+    assert blip_delay(exc.value) == delay
+    assert len(seen) == 1  # retry policy belongs to the planner
+
+
+def test_ark_transport_errors_hide_echoed_data(mock, monkeypatch):
+    def disconnected(request):
+        raise httpx.ReadError("private transcript")
+
+    mock(disconnected)
+    with pytest.raises(ProviderError, match="^Ark transport failed$"):
+        collect(get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test")))
+
+
+@pytest.mark.parametrize("terminal", [None, "response.failed", "response.incomplete", "response.refusal.done", "error"])
+def test_ark_drops_incomplete_transcripts(mock, monkeypatch, terminal):
+    from freefall.audio.stt import make_stt
+
+    events = [{"type": "response.output_text.delta", "delta": "send"}]
+    if terminal:
+        events.append({"type": terminal})
+    mock(lambda r: sse(events))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError):
+        asyncio.run(stt.transcribe(bytes(960), 24000))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"type": "response.output_text.delta", "delta": None},
+        {"type": "response.completed", "response": ["private"]},
+        {"type": "response.completed", "response": {"status": "completed", "usage": "private"}},
+        {"type": "response.completed", "response": {"status": "completed", "usage": {"input_tokens": "private"}}},
+        {"type": "response.completed", "response": {"status": "incomplete"}},
+    ],
+)
+def test_ark_rejects_malformed_events(mock, monkeypatch, bad):
+    events = [
+        {"type": "response.output_text.delta", "delta": "open Safari"},
+        bad,
+        {"type": "response.completed", "response": {"status": "completed"}},
+    ]
+    mock(lambda r: sse(events))
+    provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError) as exc:
+        collect(provider)
+    assert "Safari" not in str(exc.value) and "private" not in str(exc.value)
+    assert provider.timing.done_at is None
+
+
+def ark_transcript(done, output, *, words=("搜索", "苹果")):
+    events = [{"type": "response.output_text.delta", "delta": word} for word in words]
+    response = {"status": "completed"}
+    if done is not None:
+        events.append({"type": "response.output_text.done", "text": done})
+    if output is not None:
+        response["output"] = [{"type": "message", "content": [{"type": "output_text", "text": output}]}]
+    return [*events, {"type": "response.completed", "response": response}]
+
+
+@pytest.mark.parametrize("done,output", [("", ""), ("", None), (None, "")])
+def test_ark_accepts_explicit_silence(mock, monkeypatch, done, output):
+    from freefall.audio.stt import make_stt
+
+    seen = mock(lambda _: sse(ark_transcript(done, output, words=())))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    assert asyncio.run(stt.transcribe(bytes(960), 24000)) == ""
+    assert len(seen) == 1
+    assert stt.provider.timing.first_token_at is None and stt.provider.timing.done_at is not None
+
+
+@pytest.mark.parametrize(
+    "output",
+    [None, [], [{"type": "reasoning"}], [{"type": "message", "content": []}]],
+)
+def test_ark_missing_text_is_not_silence(mock, monkeypatch, output):
+    from freefall.audio.stt import make_stt
+
+    response = {"status": "completed"}
+    if output is not None:
+        response["output"] = output
+    mock(lambda _: sse([{"type": "response.completed", "response": response}]))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError):
+        asyncio.run(stt.transcribe(bytes(960), 24000))
+
+
+def test_ark_empty_text_still_needs_a_completed_recording(mock, monkeypatch):
+    from freefall.audio.stt import make_stt
+
+    events = ark_transcript("", "", words=())
+    events[-1]["response"]["status"] = "incomplete"
+    mock(lambda _: sse(events))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError):
+        asyncio.run(stt.transcribe(bytes(960), 24000))
+    assert stt.provider.timing.done_at is None
+
+
+def test_ark_empty_text_cannot_complete_a_plan_or_decision(mock, monkeypatch):
+    mock(lambda _: sse(ark_transcript("", "", words=())))
+    provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    for stream in (provider.stream, provider.stream_json):
+        with pytest.raises(ProviderError):
+            asyncio.run(anext(stream(MSGS)))
+
+
+@pytest.mark.parametrize(
+    "done,output", [(None, None), ("不要搜索苹果", "搜索苹果"), ("搜索苹果", "不要搜索苹果"), ("搜索苹果", ["private"])]
+)
+def test_ark_requires_consistent_final_transcript(mock, monkeypatch, done, output):
+    from freefall.audio.stt import make_stt
+
+    mock(lambda r: sse(ark_transcript(done, output)))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError) as exc:
+        asyncio.run(stt.transcribe(bytes(960), 24000))
+    assert "苹果" not in str(exc.value)
+    assert stt.provider.timing.done_at is None
+
+
+@pytest.mark.parametrize("done,output", [("搜索苹果", "搜索苹果"), (None, "搜索苹果"), ("搜索苹果", None)])
+def test_ark_transcribes_wav_separately_from_screen(mock, monkeypatch, done, output):
+    from freefall.audio.stt import make_stt
+
+    seen = mock(lambda r: sse(ark_transcript(done, output)))
+    cfg = cfg_with(monkeypatch, ARK_API_KEY="test")
+    cfg.stt_language = "zh"
+    stt = make_stt("ark:seed", cfg)
+    assert asyncio.run(stt.transcribe(bytes(960), 24000)) == "搜索苹果"
+    inputs = json.loads(seen[0].content)["input"]
+    assert "Chinese" in inputs[0]["content"]
+    parts = inputs[1]["content"]
+    assert len(parts) == 1 and parts[0]["type"] == "input_audio"
+    assert parts[0]["audio_url"].startswith("data:audio/wav;base64,UklGR")
+
+
+def test_ark_structured_decider_uses_screenshot(mock, monkeypatch):
+    from freefall.decide.base import step_done
+
+    text = '{"answers":[{"name":"step_done","type":"predicate","probability":0.94}]}'
+    seen = mock(
+        lambda r: sse(
+            [
+                {"type": "response.output_text.delta", "delta": text},
+                {"type": "response.output_text.done", "text": text},
+                {"type": "response.completed", "response": {"status": "completed"}},
+            ]
+        )
+    )
+    decider = get_decider("structured:ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    result = asyncio.run(decider.decide([step_done()], text="Does the result show up?", images=[FRAME]))
+    assert result[0].probability == 0.94
+    body = json.loads(seen[0].content)
+    assert body["input"][-1]["content"][-1]["type"] == "input_image"
+    assert body["text"]["format"] == {"type": "json_object"}
+
+
+def test_ark_stt_missing_key_is_reported_before_upload(mock, monkeypatch):
+    from freefall.audio.stt import MissingSTTKey, make_stt, missing_key
+
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("ARK_API_KEY", raising=False)
+    stt = make_stt("ark:seed", Config())
+    assert missing_key(stt)
+    with pytest.raises(MissingSTTKey) as exc:
+        asyncio.run(stt.transcribe(bytes(960), 24000))
+    assert exc.value.vendor_label == "Doubao"
+    monkeypatch.setenv("ARK_API_KEY", "test")
+    assert not missing_key(make_stt("ark:seed", Config()))
+    assert not seen
+
+
+@pytest.mark.parametrize("final", [None, "mismatch", "incomplete"])
+def test_ark_does_not_trust_a_valid_but_unconfirmed_decision(mock, monkeypatch, final):
+    from freefall.decide.base import step_done
+
+    text = '{"answers":[{"name":"step_done","type":"predicate","probability":0.94}]}'
+    events = [{"type": "response.output_text.delta", "delta": text}]
+    response = {"status": "completed"}
+    if final == "mismatch":
+        events.append({"type": "response.output_text.done", "text": text.replace("0.94", "0.04")})
+    if final == "incomplete":
+        events.append({"type": "response.output_text.done", "text": text})
+        response["incomplete_details"] = {"reason": "max_output_tokens"}
+    mock(lambda _: sse([*events, {"type": "response.completed", "response": response}]))
+    decider = get_decider("structured:ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    with pytest.raises(ProviderError):
+        asyncio.run(decider.decide([step_done()]))
+
+
+def test_ark_closing_planner_releases_http_stream_immediately(monkeypatch):
+    from freefall.providers import ark
+
+    async def run():
+        closed = asyncio.Event()
+
+        async def events(*a, **kw):
+            try:
+                yield {"type": "response.output_text.delta", "delta": "say hel"}
+                await asyncio.Future()
+            finally:
+                closed.set()
+
+        monkeypatch.setattr(ark, "sse_json", events)
+        stream = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test")).stream(MSGS)
+        assert await asyncio.wait_for(anext(stream), 2) == "say hel"
+        await stream.aclose()
+        assert closed.is_set()
+
+    asyncio.run(run())
+
+
+def test_ark_stt_skips_invalid_clips(mock, monkeypatch):
+    from freefall.audio.stt import make_stt
+
+    seen = mock(lambda _: sse([]))
+    stt = make_stt("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    for pcm, rate in ((b"", 24000), (b"x", 24000), (bytes(20), 0)):
+        assert asyncio.run(stt.transcribe(pcm, rate)) == ""
+    assert not seen
+
+
+def test_ark_planner_uses_its_own_guidance_in_guide_mode(mock, monkeypatch):
+    from test_brain import make
+
+    brain, _, backend, _ = make("", guide=True, verify_done=False, max_turns=1)
+    brain.provider = get_provider("ark:seed", cfg_with(monkeypatch, ARK_API_KEY="test"))
+    seen = mock(
+        lambda _: sse(
+            [
+                {"type": "response.output_text.delta", "delta": 'say "在左边"\ndone "已说明"\n'},
+                {"type": "response.completed", "response": {"status": "completed"}},
+            ]
+        )
+    )
+    with closing(brain.tasks):
+        asyncio.run(brain.run("搜索框在哪里？"))
+    system = json.loads(seen[0].content)["input"][0]["content"]
+    assert "Guide mode" in system and brain.provider.planner_note in system
+    assert not backend.posted

@@ -37,6 +37,7 @@ fn company(vendor: &str) -> Option<&'static str> {
         "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",
         "dashscope" | "qwen" | "qwen-omni" => "Alibaba Cloud",
+        "ark" => "Volcengine Ark (Doubao)",
         "vercel" => "Vercel",
         "groq" => "Groq",
         "jev" | "typesafe" => "TypeSafe",
@@ -236,6 +237,18 @@ mod tests {
             line(&c, &none),
             "hosted services the brain sends screen, text or audio to: Anthropic (planner); \
              OpenAI (safety check, speech-to-text)"
+        );
+    }
+
+    #[test]
+    fn doubao_names_one_recipient_for_all_three_jobs() {
+        let seed = "ark:doubao-seed-2-2-turbo-261215";
+        let c = created(seed, &format!("structured:{seed}"), seed, false);
+        assert_eq!(recipients(&c, &none), ["Volcengine Ark (Doubao)"]);
+        assert_eq!(
+            line(&c, &none),
+            "hosted services the brain sends screen, text or audio to: \
+             Volcengine Ark (Doubao) (planner, safety check, speech-to-text)"
         );
     }
 
