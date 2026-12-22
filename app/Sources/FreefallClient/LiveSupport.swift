@@ -12,6 +12,10 @@ public enum AXSearch {
     static let roles: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union([
         "AXStaticText", "AXCell", "AXRow", "AXImage", "AXLink", "AXDisclosureTriangle",
     ])
+    /// What `collect` reads of every node, and of listed roles only (in this order).
+    static let walkAttributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXChildrenAttribute]
+    static let listedAttributes = [kAXPositionAttribute, kAXSizeAttribute, kAXIdentifierAttribute, "AXPlaceholderValue",
+                                   kAXHelpAttribute, kAXValueAttribute]
 
     /// The app AX may read. With a target set, only that target: the process
     /// instance the capture is bound to (pid plus start time) when there is
@@ -77,18 +81,21 @@ public enum AXSearch {
             // from its window, nor from a dialog window it sits in (a popover
             // or sheet inside a dialog).
             if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
-            let role = n.role, subrole = n.subrole
+            // One round trip per node; a password field's label comes with it, never its value.
+            let walked = n.attrs(walkAttributes)
+            let role = AXNode.text(walked[0]) ?? "", subrole = AXNode.text(walked[1]) ?? ""
             if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
-            let title = n.title, label = n.label
-            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
+            let title = AXNode.text(walked[2]) ?? "", label = AXNode.text(walked[3]) ?? ""
+            let listed = roles.contains(role) ? n.attrs(listedAttributes) : nil
+            if let listed, let f = AXNode.rect(position: listed[0], size: listed[1]), f.width > 1, f.height > 1,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
-                let id = n.identifier
-                let placeholder = n.string("AXPlaceholderValue") ?? ""
-                let help = String((n.string(kAXHelpAttribute) ?? "").prefix(ElementContext.nameLimit))
-                let value = String((n.value ?? "").prefix(120))
+                let id = AXNode.text(listed[2]) ?? ""
+                let placeholder = AXNode.text(listed[3]) ?? ""
+                let help = String((AXNode.text(listed[4]) ?? "").prefix(ElementContext.nameLimit))
+                let value = String((AXNode.text(listed[5]) ?? "").prefix(120))
                 let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
                 if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
                     let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
@@ -104,7 +111,8 @@ public enum AXSearch {
                 let own = title.isEmpty ? label : title
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
                 let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                let children = ((walked[4] as? [AXUIElement]) ?? []).map(AXNode.init)
+                stack.append(contentsOf: children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
             }
         }
         return (a.localizedName, out)

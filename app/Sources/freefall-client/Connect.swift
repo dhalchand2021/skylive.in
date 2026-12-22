@@ -28,6 +28,7 @@ enum Connect {
         cfg.captureMode = capture
         if let c = args.options["confirmations"] { cfg.confirmations = (c != "off") }
         cfg.capture.maxFPS = Double(args.options["fps"] ?? "4") ?? 4
+        cfg.capture.activeFPS = Double(args.options["active-fps"] ?? "15") ?? 15
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.captureEnabled = !args.flags.contains("no-capture")
         if let c = args.options["confirm"] { cfg.autoConfirm = (c == "yes") }

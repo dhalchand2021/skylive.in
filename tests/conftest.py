@@ -80,6 +80,19 @@ GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_c
 
 
 @pytest.fixture(autouse=True)
+def _no_connection_warmup(monkeypatch: pytest.MonkeyPatch):
+    """Sessions open their provider connections ahead of a request
+    (_http.warm). Tests set fake keys, so that would reach the real hosts:
+    off here; tests/test_http_pool.py tests it against a mock transport."""
+    from freefall.providers import _http
+
+    async def no_warm(base_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(_http, "warm", no_warm)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_speech_models(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """Push to talk falls back to a speech model downloaded on this computer:
     tests never see the real models folder, or a developer's downloaded model
