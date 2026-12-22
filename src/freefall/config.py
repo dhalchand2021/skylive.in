@@ -606,6 +606,10 @@ def load_config(
         )
     if cfg.frames_per_turn < 1:
         raise ConfigError("frames_per_turn must be at least 1 (check FREEFALL_FRAMES_PER_TURN or the config file)")
+    # Every frame is scaled to fit max_edge, so a zero or negative value would
+    # turn every screenshot into a single pixel with nothing to report it.
+    if cfg.max_edge < 1:
+        raise ConfigError("max_edge must be at least 1 (check FREEFALL_MAX_EDGE or the config file)")
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):
         raise ConfigError(
