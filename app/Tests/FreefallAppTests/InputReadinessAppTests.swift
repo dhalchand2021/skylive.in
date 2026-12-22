@@ -67,6 +67,25 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     #expect(status?.problems == ["model-key"])
 }
 
+@Test func onlyARecentFrameCanSpareARepeatScreenRecordingPrompt() {
+    let now = Date(timeIntervalSince1970: 1_000)
+    let window = InputReadiness.framesSeenWindow
+    let cases: [(Date?, Bool)] = [(nil, true), (now, false), (now.addingTimeInterval(-window), false),
+                                  (now.addingTimeInterval(-window - 1), true), (now.addingTimeInterval(1), true)]
+    for (lastFrame, needsPrompt) in cases {
+        #expect(PermissionsModel.shouldRequestScreenRecording(preflight: false, lastFrame: lastFrame, now: now) == needsPrompt)
+        #expect(!PermissionsModel.shouldRequestScreenRecording(preflight: true, lastFrame: lastFrame, now: now))
+    }
+}
+
+@MainActor @Test func aRecordedFrameAloneCannotConfirmThePermissionRow() {
+    let (s, _) = readinessState(.init(screenRecording: false, accessibility: true, microphone: .allowed))
+    let now = Date()
+    s.session?.noteScreenFrame(at: now)
+    #expect(s.currentPermissions(now: now).screenFramesSeen)
+    #expect(s.permissionFrame == nil)
+}
+
 @MainActor @Test func anOldFrameIsNoProofOfScreenRecording() {
     let (s, _) = readinessState(.init(screenRecording: false, accessibility: true, microphone: .allowed))
     s.session?.noteScreenFrame(at: Date().addingTimeInterval(-60))
