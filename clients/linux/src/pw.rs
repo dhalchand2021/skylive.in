@@ -26,7 +26,7 @@ use crate::pixels::PixelFormat;
 use crate::portal::{
     FIRST_FRAME_TIMEOUT, Link, RemoteNode, Stream, link_target, publish_frame, stream_failed, wait_for_first_frame,
 };
-use crate::portal_dbus::{FrameSource, RawFrame};
+use crate::portal_dbus::{FrameSize, FrameSource, RawFrame};
 
 type Latest = Arc<Mutex<Option<RawFrame>>>;
 
@@ -53,12 +53,113 @@ impl FrameSource for PipeWireFrames {
     fn latest(&self) -> Option<RawFrame> {
         self.latest.lock().ok()?.clone()
     }
+
+    fn size(&self) -> Option<FrameSize> {
+        self.latest.lock().ok()?.as_ref().map(FrameSize::of)
+    }
 }
 
 impl Drop for PipeWireFrames {
     fn drop(&mut self) {
         let _ = self.stop.send(());
     }
+}
+
+/// A buffer taken from the stream, given back when dropped. The raw one,
+/// because `pw::buffer::Buffer` does not expose the buffer's metadata.
+struct Dequeued<'s> {
+    stream: &'s pw::stream::Stream,
+    raw: std::ptr::NonNull<pw::sys::pw_buffer>,
+}
+
+impl<'s> Dequeued<'s> {
+    fn new(stream: &'s pw::stream::Stream) -> Option<Self> {
+        // SAFETY: a buffer of this stream (or null), queued back in Drop.
+        let raw = std::ptr::NonNull::new(unsafe { stream.dequeue_raw_buffer() })?;
+        Some(Dequeued { stream, raw })
+    }
+
+    fn buffer(&self) -> Option<&spa::sys::spa_buffer> {
+        // SAFETY: the stream keeps the buffer alive while it is dequeued.
+        unsafe { self.raw.as_ref().buffer.as_ref() }
+    }
+
+    fn datas_mut(&mut self) -> &mut [spa::buffer::Data] {
+        match self.buffer() {
+            Some(b) if b.n_datas > 0 && !b.datas.is_null() => {
+                // SAFETY: `n_datas` entries; `Data` is a transparent `spa_data`.
+                unsafe { std::slice::from_raw_parts_mut(b.datas as *mut spa::buffer::Data, b.n_datas as usize) }
+            }
+            _ => &mut [],
+        }
+    }
+
+    /// `[x, y, w, h]` of the producer's video crop, if it set a valid one.
+    fn video_crop(&self) -> Option<[i32; 4]> {
+        let b = self.buffer()?;
+        if b.n_metas == 0 || b.metas.is_null() {
+            return None;
+        }
+        // SAFETY: `n_metas` entries, each with `size` bytes of data.
+        let metas = unsafe { std::slice::from_raw_parts(b.metas, b.n_metas as usize) };
+        let m = metas.iter().find(|m| {
+            m.type_ == spa::sys::SPA_META_VideoCrop
+                && !m.data.is_null()
+                && m.size as usize >= std::mem::size_of::<spa::sys::spa_meta_region>()
+        })?;
+        // SAFETY: checked above: a VideoCrop meta holds one `spa_meta_region`.
+        let r = unsafe { &(*(m.data as *const spa::sys::spa_meta_region)).region };
+        (r.size.width > 0 && r.size.height > 0).then_some([
+            r.position.x,
+            r.position.y,
+            r.size.width as i32,
+            r.size.height as i32,
+        ])
+    }
+}
+
+impl Drop for Dequeued<'_> {
+    fn drop(&mut self) {
+        // SAFETY: dequeued from this stream in `new`, given back once.
+        unsafe { self.stream.queue_raw_buffer(self.raw.as_ptr()) };
+    }
+}
+
+/// Keeps only the `[x, y, w, h]` part of a frame (same stride).
+fn cropped(mut f: RawFrame, [x, y, w, h]: [u32; 4]) -> RawFrame {
+    if [x, y, w, h] != [0, 0, f.width, f.height] {
+        f.data
+            .drain(..(y as usize * f.stride + x as usize * 4).min(f.data.len()));
+        f.width = w;
+        f.height = h;
+    }
+    f
+}
+
+/// Asks the producer for the video-crop metadata on each buffer.
+fn crop_meta_pod() -> Option<Vec<u8>> {
+    let prop = |key: u32, value: spa::pod::Value| spa::pod::Property {
+        key,
+        flags: spa::pod::PropertyFlags::empty(),
+        value,
+    };
+    let obj = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamMeta.as_raw(),
+        id: spa::param::ParamType::Meta.as_raw(),
+        properties: vec![
+            prop(
+                spa::sys::SPA_PARAM_META_type,
+                spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
+            ),
+            prop(
+                spa::sys::SPA_PARAM_META_size,
+                spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
+            ),
+        ],
+    };
+    spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
+        .ok()
+        .map(|v| v.0.into_inner())
 }
 
 fn layout(f: VideoFormat) -> Option<PixelFormat> {
@@ -282,7 +383,7 @@ impl PipeWireFrames {
                             let _ = failed.send(Err(stream_failed(&e)));
                         }
                     })
-                    .param_changed(|_, n, id, param| {
+                    .param_changed(|stream, n, id, param| {
                         let Some(param) = param else { return };
                         if id != spa::param::ParamType::Format.as_raw() {
                             return;
@@ -293,12 +394,20 @@ impl PipeWireFrames {
                             n.size = [info.size().width, info.size().height];
                             n.linear = is_linear(info);
                         }
+                        // With the format fixed, ask for the crop (GNOME marks a
+                        // window inside a monitor-sized buffer with it).
+                        if let Some(meta) = crop_meta_pod()
+                            && let Some(pod) = Pod::from_bytes(&meta)
+                        {
+                            let _ = stream.update_params(&mut [pod]);
+                        }
                     })
                     .process(move |stream, n| {
                         let Some(format) = n.format else { return };
-                        let Some(mut buffer) = stream.dequeue_buffer() else {
+                        let Some(mut buffer) = Dequeued::new(stream) else {
                             return;
                         };
+                        let crop = buffer.video_crop();
                         let datas = buffer.datas_mut();
                         let Some(d) = datas.first_mut() else { return };
                         let (offset, size, stride) = {
@@ -329,10 +438,12 @@ impl PipeWireFrames {
                         let frame = RawFrame {
                             width: w,
                             height: h,
+                            buffer: [w, h],
                             stride,
                             format,
                             data,
                         };
+                        let frame = cropped(frame, crate::portal::crop_region(w, h, crop));
                         publish_frame(&shared, frame, &first_frame);
                     })
                     .register();

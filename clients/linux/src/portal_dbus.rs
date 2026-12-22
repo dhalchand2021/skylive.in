@@ -6,6 +6,7 @@
 //! portal backend (GNOME, KDE, wlroots, Hyprland) and, for frames, the
 //! `pipewire` feature.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
@@ -301,38 +302,102 @@ impl Drop for PortalSession {
 pub struct RawFrame {
     pub width: u32,
     pub height: u32,
+    /// The buffer the frame was cut from (the producer's video crop); the
+    /// frame's own size when nothing was cut.
+    pub buffer: [u32; 2],
     pub stride: usize,
     pub format: PixelFormat,
     pub data: Vec<u8>,
 }
 
+/// The size of a frame in pixels and of the buffer it was cut from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameSize {
+    pub pixels: [u32; 2],
+    pub buffer: [u32; 2],
+}
+
+impl FrameSize {
+    pub fn of(f: &RawFrame) -> FrameSize {
+        FrameSize {
+            pixels: [f.width, f.height],
+            buffer: f.buffer,
+        }
+    }
+}
+
 pub trait FrameSource {
     fn latest(&self) -> Option<RawFrame>;
+
+    /// The latest frame's size. Sources that can should give it without
+    /// copying the pixels.
+    fn size(&self) -> Option<FrameSize> {
+        self.latest().as_ref().map(FrameSize::of)
+    }
 }
 
 /// Capture over a portal stream.
 pub struct PortalCapture {
-    session: Rc<PortalSession>,
+    /// Keeps the portal session open (none in tests).
+    _session: Option<Rc<PortalSession>>,
+    stream: Stream,
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    /// Pixels per logical point, fixed by the first frame seen
+    /// ([`portal::stream_scale`]).
+    scale: Cell<Option<f64>>,
 }
 
 impl PortalCapture {
     pub fn new(session: Rc<PortalSession>, frames: Box<dyn FrameSource>, target: Option<TargetBinding>) -> Self {
+        let stream = session.stream.clone();
+        Self::with_stream(Some(session), stream, frames, target)
+    }
+
+    fn with_stream(
+        session: Option<Rc<PortalSession>>,
+        stream: Stream,
+        frames: Box<dyn FrameSource>,
+        target: Option<TargetBinding>,
+    ) -> Self {
         PortalCapture {
-            session,
+            _session: session,
+            stream,
             frames,
             target,
+            scale: Cell::new(None),
         }
     }
 
-    fn frame_size(&self) -> Option<[u32; 2]> {
-        self.frames.latest().map(|f| [f.width, f.height])
+    fn scale(&self, size: FrameSize) -> f64 {
+        if let Some(k) = self.scale.get() {
+            return k;
+        }
+        let k = portal::stream_scale(self.stream.size, size.buffer);
+        self.scale.set(Some(k));
+        k
     }
 
-    fn bounds(&self) -> Option<[f64; 4]> {
-        let b = self.session.stream.bounds(self.frame_size())?;
+    /// The stream as a frame of `size` shows it. A window stream is as large
+    /// as its (cropped) frames, in logical points: GNOME's size is that of
+    /// the monitor-sized buffer the window is cut from, and a HiDPI frame has
+    /// more pixels than the window has points.
+    fn stream(&self, size: Option<FrameSize>) -> Stream {
+        let mut s = self.stream.clone();
+        if s.source_type == Some(portal::SOURCE_WINDOW)
+            && let Some(f) = size
+        {
+            let k = self.scale(f);
+            let pt = |px: u32| (f64::from(px) / k).round() as i32;
+            s.size = Some([pt(f.pixels[0]), pt(f.pixels[1])]);
+        }
+        s
+    }
+
+    /// `[x, y, w, h]` in logical points for a frame of `size`.
+    fn bounds(&self, size: Option<FrameSize>) -> Option<[f64; 4]> {
+        let b = self.stream(size).bounds(size.map(|f| f.pixels))?;
         // A window stream is its own display: origin at 0,0.
         Some(if self.target.is_some() {
             [0.0, 0.0, b[2], b[3]]
@@ -344,8 +409,9 @@ impl PortalCapture {
 
 impl Capture for PortalCapture {
     fn displays(&self) -> Vec<DisplayInfo> {
-        let Some(b) = self.bounds() else { return Vec::new() };
-        let scale = self.frame_size().map(|f| f[0] as f64 / b[2]).unwrap_or(1.0);
+        let size = self.frames.size();
+        let Some(b) = self.bounds(size) else { return Vec::new() };
+        let scale = size.map(|f| f64::from(f.pixels[0]) / b[2]).unwrap_or(1.0);
         vec![DisplayInfo {
             id: 1,
             width_pt: b[2],
@@ -356,19 +422,22 @@ impl Capture for PortalCapture {
     }
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
-        (display == 1).then(|| self.bounds()).flatten()
+        (display == 1).then(|| self.bounds(self.frames.size())).flatten()
     }
 
     fn windows(&self) -> Vec<WindowInfo> {
         match self.target {
-            Some(t) => portal::private_window(&self.session.stream, t, self.frame_size()),
+            Some(t) => {
+                let size = self.frames.size();
+                portal::private_window(&self.stream(size), t, size.map(|f| f.pixels))
+            }
             None => Vec::new(),
         }
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
-        let bounds = self.bounds().ok_or("unknown stream size")?;
+        let bounds = self.bounds(Some(FrameSize::of(&f))).ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
             width: f.width,
@@ -388,7 +457,7 @@ impl Capture for PortalCapture {
         let owner = match (plan.keep.is_some(), self.target) {
             (false, _) => None,
             // The compositor streams only the picked window.
-            (true, Some(t)) if self.session.stream.source_type == Some(portal::SOURCE_WINDOW) => Some(t),
+            (true, Some(t)) if self.stream.source_type == Some(portal::SOURCE_WINDOW) => Some(t),
             (true, _) => return Err("Private mode without a window stream".into()),
         };
         let canvas = canvas.fit_width(pixels::frame_width());
@@ -549,6 +618,8 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freefall_client_core::plan::Mapping;
+    use freefall_client_core::privacy::{self, CaptureScope};
 
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
         parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))
@@ -578,5 +649,87 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(streams(props), vec![want]);
+    }
+
+    /// Frames of a fixed size.
+    pub(crate) struct Fixed(pub [u32; 2]);
+
+    impl FrameSource for Fixed {
+        fn latest(&self) -> Option<RawFrame> {
+            let [width, height] = self.0;
+            Some(RawFrame {
+                width,
+                height,
+                buffer: self.0,
+                stride: width as usize * 4,
+                format: PixelFormat::BGRX,
+                data: vec![0; width as usize * height as usize * 4],
+            })
+        }
+    }
+
+    #[test]
+    fn hidpi_window_streams_map_points_to_pixels() {
+        let target = TargetBinding { pid: 5, start_time: 6 };
+        let stream = Stream {
+            node: 41,
+            position: None,
+            size: Some([400, 300]),
+            source_type: Some(portal::SOURCE_WINDOW),
+            serial: None,
+        };
+        let mut c = PortalCapture::with_stream(None, stream, Box::new(Fixed([800, 600])), Some(target));
+        let d = &c.displays()[0];
+        assert_eq!([d.width_pt, d.height_pt, d.scale], [400.0, 300.0, 2.0]);
+        let bounds = c.display_bounds(1).unwrap();
+        assert_eq!(bounds, [0.0, 0.0, 400.0, 300.0]);
+        let windows = c.windows();
+        assert_eq!(windows[0].rect, [0.0, 0.0, 400.0, 300.0]);
+        let scope = CaptureScope::Private {
+            display: 1,
+            binding: target,
+            name: "Mail".into(),
+        };
+        let plan = privacy::plan_capture(&scope, bounds, &windows).unwrap();
+        let frame = c.grab(1, &plan).unwrap();
+        assert_eq!([frame.width, frame.height], [800, 600]);
+        // The click at the frame's center lands at the window's center, in
+        // the logical points RemoteInput sends.
+        let m = Mapping {
+            region: plan.region,
+            frame: [frame.width, frame.height],
+        };
+        let (x, y) = m.to_global(400, 300).unwrap();
+        assert_eq!([x.floor(), y.floor()], [200.0, 150.0]);
+        // AT-SPI rects (points) scale onto the frame's pixels.
+        assert_eq!(
+            crate::atspi::to_frame([100, 75, 200, 150], plan.region, [frame.width, frame.height]),
+            [200, 150, 400, 300]
+        );
+    }
+
+    #[test]
+    fn cropped_window_streams_keep_the_buffer_scale() {
+        // GNOME: the window cut from a 2560 x 1600 buffer of a 1280 x 800
+        // (logical) monitor at scale 2.
+        struct Cropped;
+        impl FrameSource for Cropped {
+            fn latest(&self) -> Option<RawFrame> {
+                let mut f = Fixed([640, 474]).latest()?;
+                f.buffer = [2560, 1600];
+                Some(f)
+            }
+        }
+        let stream = Stream {
+            node: 41,
+            position: None,
+            size: Some([1280, 800]),
+            source_type: Some(portal::SOURCE_WINDOW),
+            serial: None,
+        };
+        let target = TargetBinding { pid: 5, start_time: 6 };
+        let c = PortalCapture::with_stream(None, stream, Box::new(Cropped), Some(target));
+        assert_eq!(c.display_bounds(1), Some([0.0, 0.0, 320.0, 237.0]));
+        assert_eq!(c.displays()[0].scale, 2.0);
     }
 }
