@@ -3,12 +3,26 @@
 One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
 sizes and timestamps. Typed text is stored, so treat runs/ as private.
+
+The newest `KEEP_RUNS` session logs are kept and older ones are removed when a
+new log starts, so a folder that grows one file per session does not grow for
+ever. Only files this module named are removed: anything else a user pointed
+`runs_dir` at stays, and a log that cannot be removed is left alone.
+
+The log a session is writing is never one of the ones removed, and it counts
+toward `KEEP_RUNS`, so reopening an old session cannot delete the file that
+session has open. That protection is per process: a log another process is
+still writing can be the oldest one and go, and the writer keeps writing into
+the file it holds open while its name is gone. The limit is therefore best
+effort while logs are active, not a promise that every open log stays
+reachable by name.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from codecs import BOM_UTF8
@@ -17,6 +31,50 @@ from pathlib import Path
 from typing import Any
 
 from .clock import SessionClock
+
+# Session logs kept. They are diagnostic history: `freefall replay` reads one at
+# a time, and the newest are the ones anyone looks at.
+KEEP_RUNS = 50
+# Exactly what this module names a log, so a prune cannot touch anything else.
+LOG_NAME = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}\.jsonl")
+
+
+def prune_runs(runs_dir: str | Path, keep: int = KEEP_RUNS, keep_path: str | Path | None = None) -> list[Path]:
+    """Remove the oldest session logs past `keep`; return what was removed.
+
+    `keep_path` is the log the caller is writing: it is never removed and it
+    counts toward `keep`, so a session that reopens an old log keeps the file
+    it has open even when every other log is newer.
+
+    Never raises: a folder that cannot be read, or a log that cannot be
+    removed, leaves the run it was called for untouched."""
+    try:
+        logs = [p for p in Path(runs_dir).iterdir() if p.is_file() and LOG_NAME.fullmatch(p.name)]
+    except OSError:
+        return []
+    held = 0
+    if keep_path is not None:
+        keep_path = Path(keep_path)
+        if keep_path in logs:
+            logs.remove(keep_path)
+            held = 1
+    if len(logs) + held <= keep:
+        return []
+
+    def age(path: Path) -> tuple[int, str]:
+        try:
+            return (path.stat().st_mtime_ns, path.name)
+        except OSError:
+            return (0, path.name)  # unreadable metadata: treat it as the oldest
+
+    removed = []
+    for path in sorted(logs, key=age)[: len(logs) + held - keep]:
+        try:
+            path.unlink()
+        except OSError:
+            continue
+        removed.append(path)
+    return removed
 
 
 class Telemetry:
@@ -34,6 +92,7 @@ class Telemetry:
             self.path = d / f"{self.session_id}.jsonl"
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
+            prune_runs(d, keep_path=self.path)  # the log this session writes is never pruned
 
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:
