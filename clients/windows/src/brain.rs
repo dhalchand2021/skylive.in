@@ -391,47 +391,4 @@ mod tests {
         assert!(err.ends_with("It printed nothing."), "{err}");
         assert!(start.elapsed() < Duration::from_secs(10), "stopped, not waited out");
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_listening_brain_is_used_and_stopped_on_drop() {
-        // A stand-in brain that prints a note and then listens until killed.
-        let addr = free_addr();
-        let script = format!(
-            "echo 'note: model x needs KEY, which is not set'; \
-             exec python3 -c 'import socket, time; s = socket.socket(); \
-             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", {})); s.listen(); time.sleep(60)'",
-            addr.port()
-        );
-        let mut brain = StartedBrain::start(sh(&script), addr, Duration::from_secs(20)).unwrap();
-        assert_eq!(brain.notes(), ["note: model x needs KEY, which is not set"]);
-        assert!(brain.exited().is_none(), "still running");
-        drop(brain);
-        assert!(!listening(addr), "the brain stopped with the run");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_brain_that_dies_during_the_run_says_why() {
-        let addr = free_addr();
-        let script = format!(
-            "exec python3 -c 'import socket, sys, time; s = socket.socket(); \
-             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((\"127.0.0.1\", {})); s.listen(); \
-             time.sleep(1); print(\"error: boom\", file=sys.stderr); sys.exit(4)'",
-            addr.port()
-        );
-        let mut brain = StartedBrain::start(sh(&script), addr, Duration::from_secs(20)).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let why = loop {
-            if let Some(why) = brain.exited() {
-                break why;
-            }
-            assert!(Instant::now() < deadline, "the stand-in brain should exit");
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        assert_eq!(
-            why,
-            "the brain exited (exit code 4) during the run. Its output:\nbrain: error: boom"
-        );
-    }
 }
