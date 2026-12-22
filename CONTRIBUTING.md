@@ -80,6 +80,13 @@ changes, so every change goes through the same steps:
   cannot tell what it would press. Quitting an app or closing a window or
   tab asks even with confirmations off. Details: [SECURITY.md](SECURITY.md).
 
+## Benchmark and release checks
+
+When changing a benchmark or preparing a release, run `make bench-check` on
+the checkout. It checks recorded trial counts and regenerates the published
+page in memory. See the [regression guide](scripts/bench_regressions.md)
+for speech endpoint controls and comparisons of saved reports.
+
 ## Rules
 
 1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.

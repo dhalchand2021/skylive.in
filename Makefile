@@ -18,6 +18,7 @@ help:
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
 	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
 	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
+	@echo "make bench-check   check archived trials and the published page offline"
 	@echo "make test        Python tests and Swift tests"
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
@@ -313,3 +314,7 @@ bench-speed: venv
 bench-report: venv
 	$(PY) scripts/bench_report.py
 
+# A release check reads artifacts only. No recorded command is executed.
+.PHONY: bench-check
+bench-check: venv
+	@$(PY) scripts/bench_regressions.py $(if $(SPEECH_CONTROLS),--speech-controls "$(SPEECH_CONTROLS)")
