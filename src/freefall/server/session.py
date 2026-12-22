@@ -1359,6 +1359,10 @@ class Session:
                 # Frames held by the app: the newest is from before the hold.
                 if (why := await b._wait_frames()) is not None:
                     raise instant.InstantError(f"Nothing was done: the app stopped sending the screen ({why}).")
+                # Guide refuses this named open before acting. No table can change that
+                # decision. Leave the session's table available to later commands.
+                if b.cfg.guide and self.private_capture and t.id in self.user_tasks and intent.kind == "open":
+                    b.elements = None
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
