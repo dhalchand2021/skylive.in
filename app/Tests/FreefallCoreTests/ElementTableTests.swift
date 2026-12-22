@@ -76,6 +76,31 @@ import Testing
         #expect(!ElementOrdering.sameTable(all, few))
     }
 
+    @Test func tiedElementsKeepTheirOriginalReferencesAcrossTheCut() {
+        var items = [
+            entry("AXButton", 1, 0, actionable: true, ref: 1),
+            entry("AXButton", 8, 15, actionable: true, ref: 2),
+            entry("AXButton", 8, 8, actionable: true, ref: 3),
+            entry("AXButton", 8, 9, actionable: true, ref: 4),
+        ]
+        // The last three are in the same 8-point row on top of the first.
+        for i in 1...3 { items[i].info.layer = "menu" }
+        let (table, cut) = ElementOrdering.numbered(items, limit: 2)
+        #expect(cut && table.map(\.ref) == [2, 3])
+        #expect(table.map { $0.info.title } == ["t2", "t3"])
+        #expect(table.map { $0.info.n } == [1, 2])
+        #expect(items.allSatisfy { $0.info.n == nil })
+    }
+
+    @Test func nonPositiveLimitsOnlyReportACutForNonemptyTables() {
+        let items = [entry("AXButton", 0, 0, actionable: true, ref: 1)]
+        for limit in [0, -1] {
+            let (table, cut) = ElementOrdering.numbered(items, limit: limit)
+            #expect(table.isEmpty && cut)
+            #expect(!ElementOrdering.numbered([ElementEntry<Int>](), limit: limit).1)
+        }
+    }
+
     @Test func storeKeepsTheLastTables() {
         var s = ElementTableStore<Int>(capacity: 2)
         let (t, _) = ElementOrdering.numbered([entry("AXButton", 0, 0, actionable: true, ref: 9)])

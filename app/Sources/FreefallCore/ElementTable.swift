@@ -74,12 +74,15 @@ public enum ElementOrdering {
         func group(_ e: ElementEntry<Ref>) -> Int {
             (e.info.layer == nil ? 3 : 0) + (e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2)
         }
-        let sorted = items.enumerated().sorted { a, b in
-            let ka = (group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)
-            let kb = (group(b.element), b.element.info.y / 8, b.element.info.x, b.offset)
-            return ka < kb
-        }.map(\.element)
-        var out = Array(sorted.prefix(max(0, limit)))
+        guard limit > 0 else { return ([], !items.isEmpty) }
+        // Sort small keys, keeping the original index to break ties. Only
+        // copy snapshots and accessibility references for the retained rows.
+        var keys = items.indices.map { index in
+            let entry = items[index]
+            return (group(entry), entry.info.y / 8, entry.info.x, index: index)
+        }
+        keys.sort(by: <)
+        var out = keys.prefix(limit).map { items[$0.index] }
         for i in out.indices {
             out[i].info.n = i + 1
             out[i].info.enabled = out[i].snapshot.enabled ? nil : false
