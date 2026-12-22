@@ -111,6 +111,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "grounder",
         # Session logs and run records: a cloned repo must not turn logging on
         # or point it into a folder it controls, where it could be committed.
+        # Fallback planners receive the same frames: a cloned repo must not
+        # add an attacker-chosen recipient the user never picked.
+        "fallback",
         "data_dir",
         "runs_dir",
         "log_sessions",
@@ -206,6 +209,13 @@ class Config:
     max_turns: int = 0
     max_seconds: float = 120.0
     max_tokens: int = 600
+    # Backup planners for retryable provider failures (#137): specs like
+    # "openrouter:<model>". On HTTP 429/5xx before any token streamed, the
+    # brain retries the same turn on the next fallback (once per model)
+    # and logs the switch. Empty (default): behavior unchanged. Each
+    # fallback receives the same frames, so the privacy disclosure in
+    # Settings lists every configured fallback.
+    fallback: list[str] = field(default_factory=list)
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000

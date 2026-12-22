@@ -145,11 +145,13 @@ async def sse_json(
             text = f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}"
             if resp.status_code == 404 and model_spec:
                 text += model_not_found_hint(model_spec)
-            raise ProviderError(
+            err = ProviderError(
                 text,
                 status=resp.status_code,
                 retry_after=parse_retry_after(resp.headers.get("retry-after")),
             )
+            err.retryable = resp.status_code == 429 or resp.status_code >= 500
+            raise err
         pending: list[str] = []
         async for data in _sse_data(resp):
             if data is None:
@@ -180,9 +182,11 @@ async def post_json(
     c = client(base_url or _origin(url))
     resp = await c.post(url, headers=headers, json=payload, timeout=timeout or timeout_for(url))
     if resp.status_code >= 400:
-        raise ProviderError(
+        err = ProviderError(
             f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(resp.content)}",
             status=resp.status_code,
             retry_after=parse_retry_after(resp.headers.get("retry-after")),
         )
+        err.retryable = resp.status_code == 429 or resp.status_code >= 500
+        raise err
     return resp.json()

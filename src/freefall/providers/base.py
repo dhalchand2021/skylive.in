@@ -61,7 +61,13 @@ class Delta(str):
 class ProviderError(RuntimeError):
     """Raised for HTTP or protocol errors. The message is scrubbed of
     configured keys and token shapes (`freefall.redact`) as a backstop;
-    adapters should still never put a key in it."""
+    adapters should still never put a key in it.
+
+    `retryable` marks failures where retrying the same turn on another
+    provider is safe (#137): HTTP 429/5xx before any token streamed.
+    Auth/400/protocol errors are never retryable."""
+
+    retryable: bool = False
 
     def __init__(self, *args: object, status: int | None = None, retry_after: float | None = None) -> None:
         from ..redact import redact
