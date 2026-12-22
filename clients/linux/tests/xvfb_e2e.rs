@@ -27,6 +27,13 @@ use freefall_linux::proc::ProcProbe;
 use freefall_linux::x11::{X11, X11Capture, XTestInput, start_monitor};
 use serde_json::Value;
 
+/// The tests share one X server (one keyboard, one pointer): one at a time.
+static X_SERVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    X_SERVER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn enabled() -> bool {
     if std::env::var("FREEFALL_LINUX_E2E").as_deref() == Ok("1") {
         return true;
@@ -65,6 +72,7 @@ fn is_red(p: &[u8]) -> bool {
 
 #[test]
 fn xvfb_end_to_end() {
+    let _x = serial();
     if !enabled() {
         return;
     }
@@ -240,4 +248,278 @@ fn xvfb_end_to_end() {
         assert!(out[0].starts_with("session "), "{out:?}");
         assert!(!out.iter().any(|l| l.contains("timed out")), "{out:?}");
     }
+}
+
+// ---------------------------------------------------------------- Drive mode
+
+use freefall_client_core::media;
+use freefall_client_core::safety::UserEvent;
+use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+use freefall_client_core::{Client, ClientConfig};
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::ConnectionExt;
+
+/// A scripted brain on an in-memory transport (as the core's session tests).
+struct Brain(MemTransport);
+
+impl Brain {
+    fn say(&mut self, kind: &str, data: Value) {
+        let env = json!({"type": kind, "id": "evt_b", "session": "s_1", "ts": 1.0, "data": data});
+        self.0.send_text(env.to_string()).unwrap();
+    }
+    fn next(&mut self) -> (String, Value) {
+        match self
+            .0
+            .recv(Duration::from_millis(500))
+            .unwrap()
+            .expect("client sent nothing")
+        {
+            Incoming::Text(t) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                (v["type"].as_str().unwrap().to_string(), v["data"].clone())
+            }
+            Incoming::Binary(b) => {
+                let (kind, ..) = media::decode(&b).unwrap();
+                ("media".into(), json!({ "kind": kind as u8 }))
+            }
+            Incoming::Closed => panic!("closed"),
+        }
+    }
+    /// Skip frames and metadata until `kind`.
+    fn expect(&mut self, kind: &str) -> Value {
+        for _ in 0..20 {
+            let (k, d) = self.next();
+            if k == kind {
+                return d;
+            }
+        }
+        panic!("never saw {kind}");
+    }
+}
+
+/// Is the Shift key down on the X server right now?
+fn shift_is_down() -> bool {
+    let (conn, _) = x11rb::connect(None).unwrap();
+    let setup = conn.setup();
+    let (min, max) = (setup.min_keycode, setup.max_keycode);
+    let map = conn.get_keyboard_mapping(min, max - min + 1).unwrap().reply().unwrap();
+    let per = map.keysyms_per_keycode as usize;
+    let codes: Vec<u8> = (0..=(max - min) as usize)
+        .filter(|i| map.keysyms[i * per..(i + 1) * per].contains(&0xffe1))
+        .map(|i| min + i as u8)
+        .collect();
+    let keys = conn.query_keymap().unwrap().reply().unwrap().keys;
+    codes.iter().any(|c| keys[(*c / 8) as usize] & (1 << (*c % 8)) != 0)
+}
+
+struct DriveSession {
+    client: Client<MemTransport>,
+    brain: Brain,
+    /// Set to feed the session a user takeover or Esc twice.
+    user: Arc<AtomicBool>,
+    user_events: Arc<std::sync::Mutex<Vec<UserEvent>>>,
+    button: (i64, i64),
+}
+
+fn drive_session(consent: bool) -> DriveSession {
+    let target = binding("FREEFALL_FIXTURE_STATUS");
+    let real = freefall_linux::real_backends(Mode::Drive, None).expect("the real Linux backends");
+    let bounds = real.backends.capture.display_bounds(1).unwrap();
+    let size = [bounds[2] as u32, bounds[3] as u32];
+    // The button's place in the frame, from the accessibility tree.
+    let mut ax = AtspiAx::new(DbusSource::connect().unwrap(), Box::new(ProcProbe));
+    let tree = ax.tree(target, bounds, size).unwrap();
+    fn find<'a>(
+        nodes: &'a [freefall_client_core::privacy::AxNode],
+        title: &str,
+    ) -> Option<&'a freefall_client_core::privacy::AxNode> {
+        nodes.iter().find_map(|n| {
+            if n.title.as_deref() == Some(title) {
+                Some(n)
+            } else {
+                find(&n.children, title)
+            }
+        })
+    }
+    let node = find(&tree, "Press me").unwrap_or_else(|| panic!("the fixture's button in {tree:#?}"));
+    // The other fixture window is stacked over part of the target: click the
+    // left edge of the button, which it does not cover.
+    eprintln!("button rect {:?}", node.rect);
+    let button = (node.rect[0] + 6, node.rect[1] + node.rect[3] / 2);
+
+    let (client_end, brain_end) = mem_pair();
+    let mut cfg = ClientConfig::new(freefall_linux::CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = consent;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut client = Client::new(cfg, client_end, real.backends);
+    // The real XInput2 monitor, plus scripted user input: XTest events (which
+    // is how any test can make input here) are always tagged as the agent's.
+    let monitor = freefall_linux::require_monitor(Mode::Drive, real.monitor).expect("a stop monitor");
+    let mut real_monitor = freefall_linux::user_monitor(monitor);
+    let user = Arc::new(AtomicBool::new(false));
+    let user_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let queued = user_events.clone();
+    client.set_user_monitor(Box::new(move || {
+        let mut v = real_monitor();
+        v.append(&mut queued.lock().unwrap());
+        v
+    }));
+    client.start(Duration::from_secs(2)).unwrap();
+    assert!(client.capture_once().unwrap(), "a real frame of the display");
+    brain.expect("session.create");
+    DriveSession {
+        client,
+        brain,
+        user,
+        user_events,
+        button,
+    }
+}
+
+fn pump(c: &mut Client<MemTransport>) {
+    c.pump(Duration::from_millis(200)).unwrap();
+}
+
+#[test]
+fn xvfb_drive_clicks_the_real_button_only_with_consent() {
+    let _x = serial();
+    if !enabled() {
+        return;
+    }
+    let before = status("FREEFALL_FIXTURE_STATUS")["pressed"].as_i64().unwrap();
+    let mut s = drive_session(true);
+    let (bx, by) = s.button;
+    s.brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c1", "line": format!("click {bx} {by}"), "frame_seq": 1, "mode": "drive"}]}),
+    );
+    pump(&mut s.client);
+    let r = s.brain.expect("computer.command.results");
+    assert_eq!(r["results"][0]["ok"], json!(true), "{r}");
+    assert_eq!(r["results"][0]["observed"]["via"], json!("hid-events"));
+    wait_for("the real click", || {
+        status("FREEFALL_FIXTURE_STATUS")["pressed"].as_i64().unwrap() == before + 1
+    });
+    assert_eq!(
+        status("FREEFALL_OTHER_STATUS")["pressed"],
+        0,
+        "the other app was not touched"
+    );
+
+    // No consent: the client itself refuses, and nothing moves.
+    let mut s = drive_session(false);
+    let (bx, by) = s.button;
+    s.brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c1", "line": format!("click {bx} {by}"), "frame_seq": 1, "mode": "drive"}]}),
+    );
+    pump(&mut s.client);
+    let r = s.brain.expect("computer.command.results");
+    assert_eq!(r["results"][0]["ok"], json!(false), "{r}");
+    assert!(
+        r["results"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("drive needs consent"),
+        "{r}"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        status("FREEFALL_FIXTURE_STATUS")["pressed"].as_i64().unwrap(),
+        before + 1,
+        "no second click"
+    );
+}
+
+fn move_events() -> Vec<UserEvent> {
+    (0..4)
+        .map(|i| UserEvent {
+            kind: UserEventKind::MouseMove,
+            tag: 0,
+            t: i as f64 * 0.02,
+        })
+        .collect()
+}
+
+#[test]
+fn xvfb_drive_takeover_lets_go_of_a_held_key_and_drops_the_rest() {
+    let _x = serial();
+    if !enabled() {
+        return;
+    }
+    let before = status("FREEFALL_FIXTURE_STATUS")["pressed"].as_i64().unwrap();
+    let mut s = drive_session(true);
+    let (bx, by) = s.button;
+    s.brain.say(
+        "computer.commands",
+        json!({"cmds": [
+            {"cmd_id": "h1", "line": "hold shift", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "w1", "line": "wait 5000", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c1", "line": format!("click {bx} {by}"), "frame_seq": 1, "mode": "drive"}
+        ]}),
+    );
+    pump(&mut s.client);
+    let r = s.brain.expect("computer.command.results");
+    assert_eq!(r["results"][0]["cmd_id"], json!("h1"));
+    assert!(shift_is_down(), "the agent holds Shift on the X server");
+    // The user moves the pointer: the takeover rule.
+    s.user_events.lock().unwrap().extend(move_events());
+    s.user.store(true, Ordering::SeqCst);
+    pump(&mut s.client);
+    let nack = s.brain.expect("computer.input.nack");
+    assert_eq!(nack["scope"], json!("user-input"), "{nack}");
+    assert_eq!(nack["released"], json!(["shift"]), "{nack}");
+    assert!(!shift_is_down(), "Shift is up on the X server after the takeover");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        status("FREEFALL_FIXTURE_STATUS")["pressed"].as_i64().unwrap(),
+        before,
+        "the queued click never ran"
+    );
+}
+
+#[test]
+fn xvfb_drive_esc_twice_stops_everything_and_releases() {
+    let _x = serial();
+    if !enabled() {
+        return;
+    }
+    let mut s = drive_session(true);
+    s.brain.say(
+        "computer.commands",
+        json!({"cmds": [
+            {"cmd_id": "h1", "line": "hold shift", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "w1", "line": "wait 5000", "frame_seq": 1, "mode": "drive"}
+        ]}),
+    );
+    pump(&mut s.client);
+    assert!(shift_is_down());
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    s.user_events.lock().unwrap().extend([esc(0.0), esc(0.2)]);
+    pump(&mut s.client);
+    // The first Esc while the agent is busy is a takeover; the second is the stop.
+    let first = s.brain.expect("computer.input.nack");
+    assert_eq!(first["scope"], json!("user-input"), "{first}");
+    let nack = s.brain.expect("computer.input.nack");
+    assert_eq!(nack["scope"], json!("escape"), "{nack}");
+    assert!(!shift_is_down(), "Shift is up on the X server after Esc twice");
+    assert!(s.client.stopped());
+    // Stopped for good: a later click is refused.
+    let (bx, by) = s.button;
+    s.brain.say(
+        "computer.commands",
+        json!({"cmds": [{"cmd_id": "c2", "line": format!("click {bx} {by}"), "frame_seq": 1, "mode": "drive"}]}),
+    );
+    pump(&mut s.client);
+    let r = s.brain.expect("computer.command.results");
+    assert_eq!(r["results"][0]["ok"], json!(false), "{r}");
 }

@@ -1042,3 +1042,51 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn drawings_never_cover_a_password_field() {
+    use freefall_client_core::ui::UiEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    h.tree.borrow_mut().extend([
+        button("Search", [100, 100, 80, 30], true),
+        AxNode {
+            role: "field".into(),
+            title: Some("Password".into()),
+            secure: true,
+            enabled: true,
+            owner: Some(APP),
+            rect: [600, 300, 80, 30],
+            ..Default::default()
+        },
+    ]);
+    let seen: Rc<RefCell<Vec<UiEvent>>> = Rc::default();
+    let sink = seen.clone();
+    c.set_observer(Box::new(move |e| sink.borrow_mut().push(e)));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    brain.expect("ax.elements");
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "d1", "line": "circle 640 315 40", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d2", "line": "highlight 590 290 20 20", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d3", "line": "point 300 300", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "d4", "line": "arrow 10 10 200 50", "frame_seq": 1, "mode": "guide"}
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(false), "{r:?}");
+    assert!(r[0]["error"].as_str().unwrap().contains("password field"), "{r:?}");
+    assert_eq!(r[1]["ok"], json!(false), "touching the field's corner is over it");
+    assert_eq!(r[2]["ok"], json!(true));
+    assert_eq!(r[3]["ok"], json!(true));
+    let drawn = seen
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, UiEvent::Draw { .. }))
+        .count();
+    assert_eq!(drawn, 2, "only the two clear of the password field were drawn");
+}

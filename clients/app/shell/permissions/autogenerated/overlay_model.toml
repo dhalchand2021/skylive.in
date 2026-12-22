@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-overlay-model"
+description = "Enables the overlay_model command without any pre-configured scope."
+commands.allow = ["overlay_model"]
+
+[[permission]]
+identifier = "deny-overlay-model"
+description = "Denies the overlay_model command without any pre-configured scope."
+commands.deny = ["overlay_model"]

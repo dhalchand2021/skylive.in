@@ -86,11 +86,47 @@ pub enum Line {
     Open {
         target: String,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    /// say, done, note, task, inspect, `point #N`: nothing is posted.
     NoInput {
         verb: String,
     },
+    /// The v1 ink lines and `point X Y`: drawn by the UI, never posted.
+    Draw(Draw),
 }
+
+/// A drawing in frame pixels (see `ui::DrawOp` for the points the UI gets).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Draw {
+    Circle {
+        x: i64,
+        y: i64,
+        r: i64,
+        label: Option<String>,
+    },
+    Arrow {
+        x1: i64,
+        y1: i64,
+        x2: i64,
+        y2: i64,
+        label: Option<String>,
+    },
+    Highlight {
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+        label: Option<String>,
+    },
+    Point {
+        x: i64,
+        y: i64,
+        label: Option<String>,
+    },
+    Clear,
+}
+
+const MAX_LABEL_CHARS: usize = 80;
+const MAX_DRAW_SIZE: i64 = 20_000;
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
@@ -114,7 +150,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Draw(_))
     }
 }
 
@@ -335,10 +371,87 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
+        "point" if !rest.starts_with('#') => {
+            let (nums, label) = split_label(rest)?;
+            let mut t = tokens(nums);
+            let d = Draw::Point {
+                x: int(t.next())?,
+                y: int(t.next())?,
+                label,
+            };
+            no_more(t)?;
+            Line::Draw(d)
+        }
+        "circle" | "arrow" | "highlight" | "clear" => Line::Draw(draw(verb, rest)?),
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })
+}
+
+/// `X Y R ["label"]`: the numbers, and an optional quoted label after them.
+fn split_label(rest: &str) -> Result<(&str, Option<String>), String> {
+    match rest.find('"') {
+        None => Ok((rest, None)),
+        Some(i) => {
+            let label = unquote(rest[i..].trim())?;
+            if label.chars().count() > MAX_LABEL_CHARS || label.chars().any(char::is_control) {
+                return Err("label too long or has control characters".into());
+            }
+            Ok((&rest[..i], Some(label)))
+        }
+    }
+}
+
+fn no_more<'a>(mut t: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    match t.next() {
+        None => Ok(()),
+        Some(extra) => Err(format!("unexpected {extra}")),
+    }
+}
+
+fn size(v: i64) -> Result<i64, String> {
+    if (1..=MAX_DRAW_SIZE).contains(&v) {
+        Ok(v)
+    } else {
+        Err("drawing size out of range".into())
+    }
+}
+
+fn draw(verb: &str, rest: &str) -> Result<Draw, String> {
+    if verb == "clear" {
+        return if rest.is_empty() {
+            Ok(Draw::Clear)
+        } else {
+            Err("clear takes no arguments".into())
+        };
+    }
+    let (nums, label) = split_label(rest)?;
+    let mut t = tokens(nums);
+    let d = match verb {
+        "circle" => Draw::Circle {
+            x: int(t.next())?,
+            y: int(t.next())?,
+            r: size(int(t.next())?)?,
+            label,
+        },
+        "arrow" => Draw::Arrow {
+            x1: int(t.next())?,
+            y1: int(t.next())?,
+            x2: int(t.next())?,
+            y2: int(t.next())?,
+            label,
+        },
+        _ => Draw::Highlight {
+            x: int(t.next())?,
+            y: int(t.next())?,
+            w: size(int(t.next())?)?,
+            h: size(int(t.next())?)?,
+            label,
+        },
+    };
+    no_more(t)?;
+    Ok(d)
 }
 
 /// `press #N`, `click #N`, `type #N "text"`, `focus #N`.
@@ -507,5 +620,72 @@ mod tests {
         }
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));
         assert!(parse(&long).is_err());
+    }
+}
+
+#[cfg(test)]
+mod draw_tests {
+    use super::*;
+
+    #[test]
+    fn the_v1_ink_lines_and_point_parse_and_post_nothing() {
+        assert_eq!(
+            parse("circle 10 20 5 \"here\"").unwrap(),
+            Line::Draw(Draw::Circle {
+                x: 10,
+                y: 20,
+                r: 5,
+                label: Some("here".into())
+            })
+        );
+        assert_eq!(
+            parse("arrow 1, 2, 3, 4").unwrap(),
+            Line::Draw(Draw::Arrow {
+                x1: 1,
+                y1: 2,
+                x2: 3,
+                y2: 4,
+                label: None
+            })
+        );
+        assert_eq!(
+            parse("highlight 1 2 30 40").unwrap(),
+            Line::Draw(Draw::Highlight {
+                x: 1,
+                y: 2,
+                w: 30,
+                h: 40,
+                label: None
+            })
+        );
+        assert_eq!(
+            parse("point 7 8").unwrap(),
+            Line::Draw(Draw::Point {
+                x: 7,
+                y: 8,
+                label: None
+            })
+        );
+        assert_eq!(parse("clear").unwrap(), Line::Draw(Draw::Clear));
+        assert!(!parse("circle 1 2 3").unwrap().posts_input());
+        // An element point stays a no-input line the UI cannot place.
+        assert!(matches!(parse("point #3").unwrap(), Line::NoInput { .. }));
+    }
+
+    #[test]
+    fn bad_drawings_are_errors() {
+        for bad in [
+            "circle 1 2",
+            "circle 1 2 0",
+            "circle 1 2 99999",
+            "arrow 1 2 3",
+            "arrow 1 2 3 4 5",
+            "highlight 1 2 0 5",
+            "clear now",
+            "point 1",
+            "circle 1 2 3 \"unterminated",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 }
