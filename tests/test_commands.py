@@ -64,6 +64,29 @@ def test_prose_is_ignored():
     assert parse_line("# comment") is None
 
 
+def test_a_second_command_on_the_same_line_is_rejected():
+    """A model that drops the newline between commands writes both on one
+    line. The parser used to keep the first command and throw the rest away,
+    so the second command never ran and the model was never told."""
+    for line in (
+        "move 10 20 click 30 40",
+        "double 10 20 click 30 40",
+        "drag 1 2 3 4 click 5 6",
+        "scroll 10 20 0 -5 click 30 40",
+        "wait 500 click 10 20",
+        "scroll 100 200 0 300 extra",
+    ):
+        out = parse_line(line, width=1280, height=800)
+        assert isinstance(out, Rejected), line
+        assert "one command per line" in out.reason
+    # The same lines with nothing after them still parse.
+    assert cmd("move 10 20").verb == "move"
+    assert cmd("scroll 100 200 0 300").args["dy"] == 300
+    assert cmd("wait 500").args == {"ms": 500}
+    # Commas between numbers are spacing, not a second command.
+    assert cmd("scroll 100, 200, 0, 300").args == {"x": 100, "y": 200, "dx": 0, "dy": 300}
+
+
 def test_rejections():
     assert isinstance(parse_line("click 10"), Rejected)
     assert isinstance(parse_line("press cmd+notakey"), Rejected)

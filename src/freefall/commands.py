@@ -267,6 +267,19 @@ def _clean(line: str) -> str:
     return s
 
 
+def _trailing_command(tokens: list[str]) -> bool:
+    """True when the tokens past a complete command are another command the
+    model wrote on the same line ("scroll 10 20 0 -5 click 30 40"), so the
+    line is rejected instead of that tail being silently dropped. A bracket
+    annotation the brain appends to its own lines ("move 10 72  [release where
+    pressed]") is not a command and is left alone.
+    """
+    text = " ".join(tokens)
+    # A balanced bracket or parenthesis pair is one annotation, not words.
+    text = re.sub(r"\[[^\[\]]*\]|\([^()]*\)", " ", text)
+    return any(t[:1].isalpha() for t in text.split())
+
+
 def _nums(tokens: list[str], n: int) -> list[int] | None:
     if len(tokens) < n:
         return None
@@ -444,6 +457,12 @@ def parse_line(
             return bad(f"{verb} needs X Y") if tokens and re.match(_NUM, tokens[0]) else None
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
+        # Anything after the coordinates is another command the model wrote on
+        # this line ("move 10 20 click 30 40"). Taking the coordinates and
+        # dropping the rest would run the first and never tell the model the
+        # second was lost. Ask for one command per line instead.
+        if _trailing_command(tokens[2:]):
+            return bad(f"{verb} takes X Y and nothing after it: send one command per line")
         return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
 
     if verb == "click":
@@ -472,6 +491,8 @@ def parse_line(
             return bad("drag needs X1 Y1 X2 Y2")
         if not (in_bounds(v[0], v[1]) and in_bounds(v[2], v[3])):
             return bad("drag point outside screenshot")
+        if _trailing_command(tokens[4:]):
+            return bad("drag takes X1 Y1 X2 Y2 and nothing after it: send one command per line")
         return Command("drag", {"x1": v[0], "y1": v[1], "x2": v[2], "y2": v[3]}, raw, index)
 
     if verb == "scroll":
@@ -480,6 +501,8 @@ def parse_line(
             return bad("scroll needs X Y DX DY")
         if not in_bounds(v[0], v[1]):
             return bad("scroll point outside screenshot")
+        if _trailing_command(tokens[4:]):
+            return bad("scroll takes X Y DX DY and nothing after it: send one command per line")
         return Command("scroll", {"x": v[0], "y": v[1], "dx": v[2], "dy": v[3]}, raw, index)
 
     if verb == "inspect":
@@ -531,6 +554,8 @@ def parse_line(
             return bad("wait needs MS")
         if not 0 <= v[0] <= MAX_WAIT_MS:
             return bad(f"wait must be 0-{MAX_WAIT_MS} ms")
+        if _trailing_command(tokens[1:]):
+            return bad("wait takes MS and nothing after it: send one command per line")
         return Command("wait", {"ms": v[0]}, raw, index)
 
     if verb == "task":
