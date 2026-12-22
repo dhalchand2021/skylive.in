@@ -141,9 +141,34 @@ def next_step(exc: BaseException) -> str | None:
             return "Wait a minute or pick another model."
         if status in BLIP_STATUS:
             return "Try again in a minute or pick another model."
+        if _refused_on_this_computer(e):
+            return (
+                "Start your local model server (for Ollama: open the Ollama app or run `ollama serve`), then try again."
+            )
         if _network(e):
             return "Check your connection or proxy, then try again."
     return None
+
+
+def _refused_on_this_computer(e: BaseException) -> bool:
+    # Nothing listens at a loopback model server (Ollama, LM Studio, vLLM):
+    # the network and any proxy are not the cause.
+    import ipaddress
+
+    import httpx
+
+    if not isinstance(e, httpx.ConnectError):
+        return False
+    try:
+        host = e.request.url.host
+    except RuntimeError:  # raised without a request
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def unreadable_reply(exc: BaseException) -> bool:
