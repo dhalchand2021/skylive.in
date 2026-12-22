@@ -1,5 +1,6 @@
 """Windows doctor probes the input format used by --voice without opening the mic."""
 
+import builtins
 import sys
 import threading
 import time
@@ -59,6 +60,34 @@ def test_portaudio_load_failure_is_reported_not_raised(monkeypatch, error):
     _, status, hint = microphone()
     assert status == "unavailable"
     assert "PortAudio" in hint and "--voice" in hint
+
+
+def test_microphone_deadline_includes_portaudio_initialization(monkeypatch):
+    release = threading.Event()
+    check = Mock()
+    real_import = builtins.__import__
+    worker = None
+
+    def slow_import(name, *args, **kwargs):
+        nonlocal worker
+        if name != "sounddevice":
+            return real_import(name, *args, **kwargs)
+        worker = threading.current_thread()
+        release.wait(2)
+        return SimpleNamespace(check_input_settings=check)
+
+    monkeypatch.setattr(builtins, "__import__", slow_import)
+    monkeypatch.setattr(cli, "_MIC_QUERY_TIMEOUT_S", 0.05)
+    try:
+        rows = _perm_checks_windows()
+        assert rows[-1][:2] == ("Microphone", "unverified")
+        check.assert_not_called()
+    finally:
+        release.set()
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(2)
+    assert worker is not None and not worker.is_alive()
+    assert len(rows) == 3 and rows[-1][1] == "unverified"
 
 
 def test_a_hanging_format_query_times_out_and_doctor_carries_on(monkeypatch):

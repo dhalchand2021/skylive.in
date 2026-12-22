@@ -180,62 +180,54 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
         )
     )
     try:
-        import sounddevice
-    except ImportError:
-        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
-    except Exception:  # PortAudio missing or broken; doctor must still finish.
-        rows.append(("Microphone", "unavailable", "--voice could not load PortAudio"))
-    else:
-        try:
-            # Query the same format as mic_chunks without starting a recording.
-            _call_with_timeout(
-                lambda: sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16"),
-                _MIC_QUERY_TIMEOUT_S,
-            )
-        except TimeoutError:
-            rows.append(
-                (
-                    "Microphone",
-                    "unverified",
-                    f"--voice: the default input did not answer the 16 kHz mono PCM16 query"
-                    f" within {_MIC_QUERY_TIMEOUT_S:g} s (audio driver stuck?)",
-                )
-            )
-        except Exception:
-            rows.append(("Microphone", "unavailable", "--voice needs a default input supporting 16 kHz mono PCM16"))
-        else:
-            rows.append(("Microphone", "ok", "--voice (default input supports 16 kHz mono PCM16)"))
+        status, hint = _call_with_timeout(_windows_mic_check, _MIC_QUERY_TIMEOUT_S)
+    except TimeoutError:
+        status = "unverified"
+        hint = (
+            f"--voice: the 16 kHz mono PCM16 check did not finish"
+            f" within {_MIC_QUERY_TIMEOUT_S:g} s (audio driver stuck?)"
+        )
+    rows.append(("Microphone", status, hint))
     return rows
 
 
-# A stuck audio driver can block PortAudio's format query forever; doctor gives up after this.
 _MIC_QUERY_TIMEOUT_S = 5.0
 
 
-def _call_with_timeout(fn, timeout_s: float) -> None:
-    """Run fn on a daemon thread; raise TimeoutError if it has not returned in time.
+def _windows_mic_check() -> tuple[str, str]:
+    # Importing sounddevice initializes PortAudio, so even the import needs the deadline.
+    try:
+        import sounddevice
+    except ImportError:
+        return "not checked", "--voice needs pip install 'freefall[voice]'"
+    except Exception:
+        return "unavailable", "--voice could not load PortAudio"
 
-    A hung C call cannot be cancelled, so the thread is left behind; being a daemon,
-    it does not keep the process alive. An exception raised by fn is re-raised here.
-    """
+    try:
+        # Query the same format as mic_chunks without starting a recording.
+        sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16")
+    except TimeoutError:
+        raise
+    except Exception:
+        return "unavailable", "--voice needs a default input supporting 16 kHz mono PCM16"
+    return "ok", "--voice (default input supports 16 kHz mono PCM16)"
+
+
+def _call_with_timeout(fn, timeout_s: float) -> tuple[str, str]:
+    """A stuck driver cannot be cancelled. A daemon lets doctor exit without waiting for it."""
     import threading
+    from concurrent.futures import Future
 
-    done = threading.Event()
-    failure: list[BaseException] = []
+    result: Future[tuple[str, str]] = Future()
 
     def run() -> None:
         try:
-            fn()
+            result.set_result(fn())
         except BaseException as exc:  # noqa: BLE001 - handed back to the caller
-            failure.append(exc)
-        finally:
-            done.set()
+            result.set_exception(exc)
 
     threading.Thread(target=run, name="doctor-mic-query", daemon=True).start()
-    if not done.wait(timeout_s):
-        raise TimeoutError(f"no answer within {timeout_s:g} s")
-    if failure:
-        raise failure[0]
+    return result.result(timeout=timeout_s)
 
 
 def _perm_checks_macos() -> list[tuple[str, str, str]]:
