@@ -202,8 +202,33 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_session(client_name, a, backends, hooks, output, false)
+}
+
+/// A graphical launcher with its own brain and a per-run consent dialog.
+pub fn run_desktop(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    if hooks.owner_token.is_none() || hooks.consent.is_none() || a.fake || a.yes {
+        return Err("desktop requires a verified brain and interactive consent".into());
+    }
+    run_session(client_name, a, backends, hooks, output, true)
+}
+
+fn run_session(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
     mut output: impl FnMut(String),
+    desktop: bool,
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
     if a.text.is_some() && a.seconds == 0 {
@@ -215,6 +240,7 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    cfg.drive_consent = desktop && a.mode == Mode::Drive;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -748,6 +774,22 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn desktop_refuses_missing_owner_and_automatic_consent() {
+        let mut a = parse_args(&s(&["--text", "hi"])).unwrap();
+        a.mode = Mode::Drive;
+        for (owner, dialog, yes) in [(false, true, false), (true, false, false), (true, true, true)] {
+            let hooks = RunHooks {
+                owner_token: owner.then(|| "x".repeat(64)),
+                consent: dialog.then(|| consent::Gate::new(None, false, Box::new(|_| panic!("unexpected prompt")))),
+                ..RunHooks::fake()
+            };
+            a.yes = yes;
+            let result = run_desktop("test", &a, fakes::backends(None).0, hooks, |_| {});
+            assert!(result.unwrap_err().starts_with("desktop requires"));
+        }
     }
 
     #[test]

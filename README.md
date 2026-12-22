@@ -118,6 +118,29 @@ text provider and defaults for the others. To test just one model, use
 `freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
 20 tokens is inconclusive about model access and appears as a failed check.
 
+## Windows desktop
+
+From a prepared checkout, double-click **Freefall.cmd**. The desktop preview uses Qt, the Python brain and the native Rust Windows client. It starts a private local connection for each task. The standalone Windows MSI still uses the terminal client.
+
+For a fresh checkout, install Python 3.11 or later, uv, Rust with the MSVC toolchain and the Visual Studio C++ build tools. From the project directory in PowerShell, run
+
+```powershell
+uv venv --python 3.13
+uv pip install -e ".[desktop]"
+cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-windows
+.\Freefall.cmd
+```
+
+Click **Run demo** to preview a scripted task on a simulated screen. The gear opens the menu. Choose **Setup tour** to start from the beginning or **Pick a model** to go straight to model selection. You can also use **Settings → Models** to enter a supported planner, choose the matching vendor under **Key for**, click **Store key**, then **Save**. Stored keys use Windows Credential Manager. Environment variables and local vision models such as `ollama:gemma3` also work.
+
+With a real model selected, use **Share** in the gear menu to pick a running app or the entire first display. **Dry-run** previews steps, **Background** acts in the selected app, and **Drive** uses the real keyboard and mouse. **Guide** in the menu points and annotates. Type a task and press **Enter**. Windows asks before sharing a real screen. When an action needs approval, **Now** approves it and **Cancel** declines. Letting the timer expire declines the action. Click the task card for full activity. Choose **Stop** or press **Esc twice** to interrupt a task. Elevated windows can block global hooks.
+
+Drag the companion to park it or drag the panel by its top bar. Click the companion to hide or restore the panel, or right-click for controls. **Appearance** switches between System, Light and Dark. Closing the panel keeps Freefall in the notification area. **Quit Freefall** exits.
+
+Click the microphone or press **Ctrl+Space** to record and again to transcribe. Review the text and click **Run task**. In Voice settings you can enable spoken replies and hold Ctrl+Alt+Space for dictation. Whisper local requires a loopback server on port 8178. **Live voice** streams audio and screen frames to the selected Live provider with your consent. Local-only transcription keeps Live disabled.
+
+Recent tasks last until you clear them or exit. **Settings → Memory** saves preferences, and **App notes** adds instructions for one app. When a private task produces reusable steps, choose **Routines → Save last routine**. Load it from the same menu to review and run it.
+
 ## How it works
 
 <p align="center">

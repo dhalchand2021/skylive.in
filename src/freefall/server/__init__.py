@@ -87,6 +87,8 @@ def _task_id_start() -> int:
 
 
 class Hub:
+    session_factory = Session
+
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
@@ -130,7 +132,7 @@ class Hub:
         if ws.request.path != "/v1/session":
             await ws.close(1008, "expected /v1/session")
             return
-        s = Session(self.cfg, ws, task_ids=self.task_ids)
+        s = self.session_factory(self.cfg, ws, task_ids=self.task_ids)
         try:
             async with asyncio.timeout(10):
                 raw = await ws.recv()
