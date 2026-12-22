@@ -144,14 +144,16 @@ struct PopoverView: View {
 
     var header: some View {
         HStack(spacing: 8) {
-            DropMark(size: 16)
-            Text("Freefall").font(T.headline).foregroundStyle(P.ink)
+            RavenMark(size: 16)
+            Text("KOREV Vox").font(T.headline).foregroundStyle(P.ink)
             Spacer()
             HStack(spacing: 5) {
                 Circle().fill(statusText.1).frame(width: 6, height: 6)
                 Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
+            Button("MIMIC") { Mimic.shared.show() }
+                .font(.caption.bold()).help("Observer et reproduire une procédure")
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
@@ -174,7 +176,7 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
             .help("Talk: hold \(state.companion.talk.display)")
-            TextField("Ask Freefall to do something", text: $state.draft)
+            TextField("What should Vox do?", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
                 .foregroundStyle(P.ink)

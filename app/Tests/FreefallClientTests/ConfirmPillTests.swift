@@ -41,7 +41,7 @@ import FreefallCore
     }
 
     @Test func inputFreefallPostedNeverApproves() {
-        for reason in ["the event was posted by Freefall", "Freefall was posting input"] {
+        for reason in ["the event was posted by KOREV Vox", "KOREV Vox was posting input"] {
             let (m, b) = model()
             b.t = 105
             b.injected = reason

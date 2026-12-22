@@ -195,11 +195,12 @@ struct OnboardingView: View {
         }
     }
 
-    /// "Freefall" and the three steps, as pills. The step in progress is
+    /// "KOREV Vox" and the three steps, as pills. The step in progress is
     /// filled; finished ones carry a check (never colour alone).
     var topBar: some View {
         HStack(spacing: 12) {
-            Text("Freefall").font(.system(.title3, weight: .bold)).foregroundStyle(OB.ink)
+            RavenMark(size: 24)
+            Text("KOREV Vox").font(.system(.title3, weight: .bold)).foregroundStyle(OB.ink)
                 .accessibilityHidden(true)
             Spacer()
             HStack(spacing: 2) {
@@ -300,8 +301,8 @@ struct OnboardingView: View {
         case .share: return Copy(title: "What is sent, and to whom", subtitle: "Nothing leaves your Mac until you agree.")
         case .permissions:
             return grantedCount == 3
-                ? Copy(title: "All allowed", subtitle: "Freefall can see, hear and act. Nothing more to do here.")
-                : Copy(title: "Let Freefall see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
+                ? Copy(title: "All allowed", subtitle: "KOREV Vox can see, hear and act. Nothing more to do here.")
+                : Copy(title: "Let KOREV Vox see, hear and act", subtitle: "Allowed ones fold away. Each button opens the right page in System Settings.")
         case .voice: return Copy(title: "Talk to it", subtitle: "Pick a speech model to keep your voice on this Mac. Answers appear written on screen.")
         case .practice: return Copy(title: "Try it safely", subtitle: "Optional. A practice app, right here; nothing on your Mac is touched.")
         }
@@ -461,7 +462,7 @@ struct OnboardingView: View {
             .buttonStyle(current ? AnyButtonStyle(OBPrimaryButton()) : AnyButtonStyle(OBSecondaryButton()))
             .disabled(isMic && mic.requesting)
             .obControl(button == "Allow" ? "Allow \(p.name)" : "Open System Settings for \(p.name)",
-                       hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.name). Turn on Freefall there.")
+                       hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.name). Turn on KOREV Vox there.")
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(current ? OB.cardOn : OB.card))
@@ -470,7 +471,7 @@ struct OnboardingView: View {
 
     var micNote: String? {
         switch mic.status {
-        case .denied: return "Turn on Freefall in Privacy & Security > Microphone."
+        case .denied: return "Turn on KOREV Vox in Privacy & Security > Microphone."
         case .restricted: return "Your Mac restricts microphone access."
         default: return nil
         }
@@ -487,7 +488,7 @@ struct OnboardingView: View {
                 .buttonStyle(OBSecondaryButton())
                 .disabled(guide.running)
                 .obControl(guide == .idle ? "Show me" : "Run again",
-                           hint: "Freefall searches a practice directory in the picture above. Nothing on your Mac is touched.")
+                           hint: "KOREV Vox searches a practice directory in the picture above. Nothing on your Mac is touched.")
                 Text(guide.caption).font(.system(.body, weight: .medium)).foregroundStyle(OB.ink2)
                     .obLabel("Practice: \(guide.caption)")
             }
@@ -498,7 +499,7 @@ struct OnboardingView: View {
                 .buttonStyle(OBTextButton(accent: true))
                 .disabled(!flow.maySend(facts) || state.demo == .running)
                 .obControl(hasKey ? "Try a dry run on your own screen" : "Try \(AppState.instantDemoText) on your screen",
-                           hint: "Dry run: Freefall looks and plans on your real screen, and clicks nothing. Uses the model you picked.")
+                           hint: "Dry run: KOREV Vox looks and plans on your real screen, and clicks nothing. Uses the model you picked.")
                 if let line = demoLine { Text(line).font(.callout).foregroundStyle(OB.ink2).lineLimit(2) }
             }
             HStack(spacing: 12) {
@@ -517,12 +518,12 @@ struct OnboardingView: View {
                             : "Asking first is off. Turn it on in Settings > Safety.")
             }
             VStack(spacing: 10) {
-                OBSwitch(title: "Open Freefall at login", detail: launchNote,
+                OBSwitch(title: "Open KOREV Vox at login", detail: launchNote,
                          isOn: Binding(get: { launchAtLogin }, set: { on in
                              state.loginItem.set(on)
                              launchAtLogin = state.loginItem.isOn
                              launchNote = state.loginItem.note
-                         }), hint: "Starts Freefall when you log in")
+                         }), hint: "Starts KOREV Vox when you log in")
                 OBSwitch(title: "Remember my recent tasks", detail: "Kept on this Mac. A short summary goes with each request.",
                          isOn: $state.companion.memoryEnabled, hint: "Memory of your recent tasks and stated preferences")
             }
@@ -547,11 +548,11 @@ struct OnboardingView: View {
     /// Only a shortcut that works on this Mac is offered; a clash is said plainly.
     var openLine: some View {
         let open = state.workingOpenShortcut
-        let fallback = "Open Freefall any time from its menu-bar icon, or open the app again from Finder."
+        let fallback = "Open KOREV Vox any time from its menu-bar icon, or open the app again from Finder."
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 if let open { OBKeycap(text: open.display) }
-                Text(open == nil ? fallback : "opens Freefall from any app, even when its menu-bar icon is hidden.")
+                Text(open == nil ? fallback : "opens KOREV Vox from any app, even when its menu-bar icon is hidden.")
                     .font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -562,7 +563,7 @@ struct OnboardingView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .obLabel((open.map { "Press \($0.words) to open Freefall from any app, even when its menu-bar icon is hidden." }
+        .obLabel((open.map { "Press \($0.words) to open KOREV Vox from any app, even when its menu-bar icon is hidden." }
                   ?? fallback) + (state.openShortcutNote.map { " " + $0 } ?? ""))
     }
 

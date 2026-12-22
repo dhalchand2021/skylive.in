@@ -13,10 +13,10 @@ public enum Theme {
     }
 
     public enum Palette {
-        public static let canopy = dynamic(0xFF6233, 0xFF7246)
-        public static let canopyHi = dynamic(0xFF8F61, 0xFF9C73)
-        public static let canopyDeep = dynamic(0xE34A1C, 0xF0582B)
-        public static let canopySoft = dynamic(0xFF6233, 0xFF7246, la: 0.12, da: 0.16)
+        public static let canopy = dynamic(0x936B10, 0xD4AF37)
+        public static let canopyHi = dynamic(0xDDB951, 0xF1D584)
+        public static let canopyDeep = dynamic(0x76510A, 0xAE8521)
+        public static let canopySoft = dynamic(0x936B10, 0xD4AF37, la: 0.12, da: 0.16)
         public static let sky = dynamic(0x5E9BFF, 0x7EAFFF)
         public static let hold = dynamic(0xF2A600, 0xFFBB2E)
         public static let holdDeep = dynamic(0xD48A00, 0xE8A010)
@@ -27,9 +27,9 @@ public enum Theme {
         public static let ink3 = dynamic(0x8C919C, 0x6D7380)
         public static let hairline = dynamic(0x15171C, 0xFFFFFF, la: 0.10, da: 0.09)
         public static let hairlineStrong = dynamic(0x15171C, 0xFFFFFF, la: 0.16, da: 0.16)
-        public static let surface = dynamic(0xFFFFFF, 0x1D1F26)
+        public static let surface = dynamic(0xFFFFFF, 0x15181C)
         public static let surfaceSunken = dynamic(0xF2F3F5, 0x15171C)
-        public static let materialTint = dynamic(0xFFFFFF, 0x1E2028, la: 0.72, da: 0.78)
+        public static let materialTint = dynamic(0xFFFFFF, 0x191B20, la: 0.72, da: 0.78)
         public static let stratos = Color(nsColor: NSColor(hex: 0x0E1222))
     }
 

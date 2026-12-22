@@ -11,14 +11,14 @@ enum OB {
     // Text and surfaces
     static let inkHex = Pair(light: 0x15171C, dark: 0xF3F4F7)
     static let ink2Hex = Pair(light: 0x50555F, dark: 0xB4B9C4)
-    static let surfaceHex = Pair(light: 0xFFFFFF, dark: 0x17191F)
-    static let cardHex = Pair(light: 0xF6F7F9, dark: 0x22252D)
-    static let cardOnHex = Pair(light: 0xFFF3EE, dark: 0x3A2620)
+    static let surfaceHex = Pair(light: 0xFFFFFF, dark: 0x111316)
+    static let cardHex = Pair(light: 0xF6F7F9, dark: 0x1D2024)
+    static let cardOnHex = Pair(light: 0xFFF5DA, dark: 0x382E19)
     /// Buttons and the selected border. White text on it passes AA in both modes.
-    static let actionHex = Pair(light: 0xC93C12, dark: 0xC93C12)
+    static let actionHex = Pair(light: 0x795606, dark: 0x795606)
     static let actionTextHex = Pair(light: 0xFFFFFF, dark: 0xFFFFFF)
     /// Accent text (links, "Selected"): on surface and card.
-    static let accentTextHex = Pair(light: 0xB33A10, dark: 0xFF9A78)
+    static let accentTextHex = Pair(light: 0x785407, dark: 0xE6C568)
     /// Granted.
     static let okHex = Pair(light: 0x137A50, dark: 0x4FD39A)
     static let lineHex = Pair(light: 0xD5D8DE, dark: 0x3A3E48)
@@ -57,8 +57,8 @@ enum OB {
 
     /// The sky band: day in light mode, dusk in dark mode. Hero text sits on
     /// its lightest (light) or darkest (dark) stop; both are checked.
-    static let skyLight: [UInt32] = [0xA9C6F2, 0xD3DCEF, 0xF8D9C2, 0xF6BE9E]
-    static let skyDark: [UInt32] = [0x121A33, 0x1E2747, 0x3B2E4A, 0x5A3542]
+    static let skyLight: [UInt32] = [0xFFF9E9, 0xF6EEDB, 0xF1E2BF, 0xE6CD94]
+    static let skyDark: [UInt32] = [0x0D1015, 0x171B20, 0x2E2921, 0x49391F]
 
     static func sky(_ scheme: ColorScheme) -> LinearGradient {
         LinearGradient(colors: (scheme == .dark ? skyDark : skyLight).map { Color(nsColor: NSColor(hex: $0)) },

@@ -114,7 +114,7 @@ public final class BrainProcess {
         tokenLock.lock()
         defer { tokenLock.unlock() }
         guard running, let o = owner, o.port != o.requested else { return nil }
-        return "Port \(o.requested) is used by another program (not a Freefall brain), so Freefall's brain "
+        return "Port \(o.requested) is used by another program (not a KOREV Vox brain), so KOREV Vox's brain "
             + "listens on \(o.port) this time."
     }
 
