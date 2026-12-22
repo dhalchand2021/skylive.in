@@ -503,6 +503,9 @@ def parse_line(
     if verb == "press":
         if not tokens:
             return bad("press needs KEY[+KEY]")
+        # Check before removing spaces: "ctrl+f 4" must not become Ctrl+F4.
+        if "+" in rest and any(re.search(r" [0-9]", part.strip()) for part in rest.split("+")):
+            return bad("write function keys without spaces, for example F4")
         combo = parse_combo(rest.replace(" ", "")) if "+" in rest else parse_combo(tokens[0])
         if combo is None:
             return bad(f"unknown key in {rest!r}")

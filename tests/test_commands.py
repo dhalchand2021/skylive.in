@@ -7,6 +7,15 @@ def cmd(line, **kw):
     return p
 
 
+def test_press_does_not_join_a_separate_number_into_a_function_key():
+    for line in ("press ctrl+f 4", "press cmd + F 1", "press alt+f1 2", "press ctrl+f 4+shift"):
+        assert isinstance(parse_line(line), Rejected)
+    assert cmd("press ctrl + f4").args["keys"] == ["control", "f4"]
+    assert cmd("press ctrl + 4").args["keys"] == ["control", "4"]
+    assert cmd("press ctrl + page down").args["keys"] == ["control", "pagedown"]
+    assert cmd("press ctrl++").args["keys"] == ["control", "+"]
+
+
 def test_numeric_bounds():
     for prefix in ("wait ", "click 0 0 x", "task activate ", "scroll 0 0 0 "):
         assert isinstance(parse_line(prefix + "9" * 5000), Rejected)

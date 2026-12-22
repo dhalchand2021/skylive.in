@@ -660,6 +660,15 @@ pub fn parse_line(
                 return bad("press needs KEY[+KEY]".into());
             }
             let combo = if rest.contains('+') {
+                // Check before removing spaces: "ctrl+f 4" must not become Ctrl+F4.
+                if rest.split('+').any(|part| {
+                    strip(part)
+                        .as_bytes()
+                        .windows(2)
+                        .any(|w| w[0] == b' ' && w[1].is_ascii_digit())
+                }) {
+                    return bad("write function keys without spaces, for example F4".into());
+                }
                 parse_combo(&rest.replace(' ', ""), windows_keys)
             } else {
                 parse_combo(tokens[0], windows_keys)

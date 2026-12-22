@@ -457,6 +457,8 @@ Details for other products as of December 2026.
 
 ## Command grammar
 
+Write function keys as one token. `press ctrl + F4` is valid. Freefall rejects `press ctrl+f 4` to avoid turning a stray number into a different shortcut.
+
 ```
 move X Y            click X Y [left|right|middle] [xN]     double X Y
 drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"

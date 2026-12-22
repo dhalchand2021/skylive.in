@@ -302,3 +302,24 @@ fn tables_come_from_the_fixture_python() {
     let f = fixture();
     assert_eq!(f["unidata"], freefall_pycompat::pyclass::UNIDATA);
 }
+
+#[test]
+fn a_separate_number_does_not_turn_a_letter_into_a_function_key() {
+    let parse = |line| parse_line(line, None, None, 0, None, false);
+    for line in [
+        "press ctrl+f 4",
+        "press cmd + F 1",
+        "press alt+f1 2",
+        "press ctrl+f 4+shift",
+    ] {
+        assert!(matches!(parse(line), Some(Parsed::Rejected(_))), "{line}");
+    }
+    for line in [
+        "press ctrl + f4",
+        "press ctrl + 4",
+        "press ctrl + page down",
+        "press ctrl++",
+    ] {
+        assert!(matches!(parse(line), Some(Parsed::Command(_))), "{line}");
+    }
+}
