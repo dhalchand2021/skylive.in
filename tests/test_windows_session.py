@@ -528,18 +528,19 @@ def test_missing_element_table_is_stale_instead_of_bad_command(tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("mode,target,expected_no_activate", [
-    ("dry-run", None, None),
-    ("drive", None, False),
-    ("background", 37, True),
+@pytest.mark.parametrize("mode,target,expected_no_activate,open_kind", [
+    ("dry-run", None, None, "folder"),
+    ("drive", None, False, "folder"),
+    ("background", 37, True, "folder"),
+    ("background", 37, True, "app"),
 ])
 def test_open_uses_windows_session_route_for_each_mode(
-    tmp_path, monkeypatch, mode, target, expected_no_activate
+    tmp_path, monkeypatch, mode, target, expected_no_activate, open_kind
 ):
     from freefall.act import open_win
     from freefall.act.open_win import OpenTarget
 
-    resolved = OpenTarget("folder", r"C:\Users\Test\Downloads", "fixture")
+    resolved = OpenTarget(open_kind, "C:/Users/Test/Downloads", "fixture")
     launches = []
     monkeypatch.setattr(open_win, "resolve_open_target", lambda _text: resolved)
     monkeypatch.setattr(
@@ -563,6 +564,7 @@ def test_open_uses_windows_session_route_for_each_mode(
                 assert reply["observed"]["planned_open"] == resolved.as_dict()
             else:
                 assert reply["observed"]["opened_app"] == "Downloads"
+                assert reply["observed"]["open"] == open_kind
         finally:
             await client.close()
 

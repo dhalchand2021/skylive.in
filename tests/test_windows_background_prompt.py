@@ -22,6 +22,9 @@ def test_background_without_elements_still_describes_windows_input_limits():
     assert "foreground" in prompt
     assert 'type "text" ' not in prompt
     assert "press KEY[+KEY]" not in prompt
+    assert 'open "Name"' in prompt
+    assert "currently bound target" in prompt
+    assert "Do not repeat" in prompt
 
 
 def test_drive_and_other_platforms_keep_their_existing_element_semantics():

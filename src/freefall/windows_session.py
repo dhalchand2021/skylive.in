@@ -740,7 +740,10 @@ class WindowsSession:
                 if mode == "dry-run":
                     reply["observed"] = {"planned_open": target.as_dict()}
                 else:
-                    reply["observed"] = {"opened_app": cmd.args.get("text", target.path)}
+                    reply["observed"] = {
+                        "open": target.kind,
+                        "opened_app": cmd.args.get("text", target.path),
+                    }
             except Exception as exc:
                 return deny(str(exc) or type(exc).__name__)
         elif mode == "dry-run":

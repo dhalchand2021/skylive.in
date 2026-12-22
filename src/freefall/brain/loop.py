@@ -109,6 +109,12 @@ BACKGROUND_OPENED = (
     "may still show another app in front: that is expected. Keys and typing now go to it. Do not open it "
     "again to bring it forward; carry on with the task, or write done if opening it was the task."
 )
+WINDOWS_BACKGROUND_OPENED = (
+    "{line} ran. Windows Background started the app without activating it, so it stays behind and the screenshot "
+    "may still show the previous window. This session can interact only with the currently bound target through "
+    "UI Automation; it cannot focus fields or send keyboard shortcuts. Do not reopen the app or claim you have "
+    "interacted with it. If the task needs a different target, ask the user to select that app or switch to Drive."
+)
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -1512,7 +1518,12 @@ class Brain:
                 # screenshot still shows the old app in front. Without this a
                 # model opened the app again and again ("switch to safari"
                 # repeated for 23 s, public benchmark).
-                self.feedback.append(BACKGROUND_OPENED.format(line=cmd.as_written))
+                note = (
+                    WINDOWS_BACKGROUND_OPENED
+                    if resolve_platform(self.cfg.platform) == "windows"
+                    else BACKGROUND_OPENED
+                )
+                self.feedback.append(note.format(line=cmd.as_written))
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
