@@ -18,9 +18,16 @@ import msgpack
 
 PROTOCOL_VERSION = 106
 STATE_WIDTH = ROW_WIDTH = 5  # x, y (0..1 of the capture), left, right, scroll
+ROW_FIELDS = ("x", "y", "left", "right", "scroll")
+# The scroll field is signed: a negative level is one wheel line the other way,
+# which is how the classifier reads it. The rest are 0..1 of the capture.
+ROW_FLOORS = {"scroll": -1.0}
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 STEP_STATUSES = {"none", "complete", "impossible"}
 MAX_ROWS = 64
+# A step's scroll is a level times the gain. Past this one step stops being a
+# gesture: the client posts the count as Int32 wheel lines.
+MAX_SCROLL_GAIN = 100.0
 
 
 class WireError(ValueError):
@@ -136,6 +143,27 @@ def _num(raw: Any, name: str) -> float:
     return float(value)
 
 
+def _level(value: Any, name: str, low: float = 0.0) -> float:
+    """A level: a place in the capture, a button level or a scroll level. `low`
+    is -1 for the scroll row field, which carries its direction in its sign."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise WireError(f"field {name!r} must be a finite number")
+    if not low <= float(value) <= 1.0:
+        raise WireError(f"field {name!r} must be {low:g}..1 of the capture, not {value!r}")
+    return float(value)
+
+
+def _unit(raw: Any, name: str) -> float:
+    return _level(_num(raw, name), name)
+
+
+def _gain(raw: Any, name: str) -> float:
+    value = _num(raw, name)
+    if not 0.0 <= value <= MAX_SCROLL_GAIN:
+        raise WireError(f"field {name!r} must be 0..{MAX_SCROLL_GAIN:g}, not {value!r}")
+    return value
+
+
 def _rect(raw: Any) -> Rect:
     r = Rect(*(_int(raw, k, -(2**20), 2**20) for k in ("x", "y", "w", "h")))
     if r.w < 1 or r.h < 1:
@@ -170,10 +198,10 @@ def decode(data: Any) -> tuple[str, Any]:
             images_per_request=_int(sched, "images_per_request", 1, 1000),
             image_stride=_int(sched, "image_stride", 1, 1000),
             image_on_every_capture=_field(sched, "image_on_every_capture", bool),
-            button_threshold=_num(play, "button_threshold"),
-            cursor_deadzone=_num(play, "cursor_deadzone"),
-            scroll_threshold=_num(play, "scroll_threshold"),
-            scroll_gain=_num(play, "scroll_gain"),
+            button_threshold=_unit(play, "button_threshold"),
+            cursor_deadzone=_unit(play, "cursor_deadzone"),
+            scroll_threshold=_unit(play, "scroll_threshold"),
+            scroll_gain=_gain(play, "scroll_gain"),
             combine=_field(combine, "name", str),
             model=model if isinstance(model, str) else None,
         )
@@ -195,7 +223,9 @@ def decode(data: Any) -> tuple[str, Any]:
         for row in rows:
             if not isinstance(row, list) or len(row) != ROW_WIDTH:
                 raise WireError("an action row needs 5 values")
-            parsed.append(tuple(_num({"v": v}, "v") for v in row))
+            parsed.append(
+                tuple(_level(v, name, ROW_FLOORS.get(name, 0.0)) for v, name in zip(row, ROW_FIELDS, strict=True))
+            )
         status = raw.get("step_status")
         # A non-string status (list, map, ...) is unhashable and would raise
         # TypeError; check the type so every malformed message stays a WireError.
