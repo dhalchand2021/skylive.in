@@ -88,6 +88,22 @@ def test_vision_model_prefers_the_local_default_then_a_vision_name():
     assert first_model.vision_model(["llama3:8b", " "]) is None
 
 
+def test_the_text_only_gemma3_sizes_cannot_see_the_screen():
+    assert first_model.vision_model(["gemma3:1b", "gemma3:4b"]) == "gemma3:4b"
+    assert first_model.vision_model(["gemma3:270m"]) is None
+    assert first_model.vision_model(["gemma3:270m", "llama3:8b"]) is None
+    assert first_model.vision_model(["gemma3:1b-it-q4_K_M", "gemma3:4b-it-q4_K_M"]) == "gemma3:4b-it-q4_K_M"
+    assert first_model.vision_model(["gemma3"]) == "gemma3", "the bare gemma3 tag is the 4b"
+    assert first_model.vision_model(["gemma3:latest"]) == "gemma3:latest"
+    assert first_model.vision_model(["gemma3:12b", "qwen3-vl:4b-instruct"]) == "qwen3-vl:4b-instruct"
+
+
+def test_pick_prefers_a_vision_capable_ollama_model():
+    assert first_model.pick(keys(), lambda: False, lambda: ["gemma3:1b", "gemma3:4b"]) == "ollama:gemma3:4b"
+    assert first_model.pick(keys(), lambda: False, lambda: ["gemma3:270m"]) == "fake:demo"
+    assert first_model.pick(keys(), lambda: False, lambda: ["gemma3:1b-it-q4_K_M"]) == "fake:demo"
+
+
 def test_the_app_uses_the_same_static_defaults_and_hints():
     launch = BRAIN_LAUNCH.read_text()
     for vendor, model in first_model.STATIC_DEFAULTS:

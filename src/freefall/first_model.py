@@ -66,6 +66,26 @@ VISION_HINTS = (
     "vision",
 )
 
+# gemma3 tags whose size can take images: Ollama's 270m and 1b are text-only.
+VISION_GEMMA3_SIZES = ("4b", "12b", "27b", "e4b")
+
+
+def _gemma3_takes_images(low: str) -> bool:
+    """Whether this gemma3 tag can see: Ollama's 270m and 1b are text-only."""
+    parts = low.split(":")
+    if len(parts) < 2:
+        return True  # the bare gemma3 tag: Ollama's default is the 4b
+    size = parts[-1]
+    return size == "" or size == "latest" or size.startswith(VISION_GEMMA3_SIZES)
+
+
+def _takes_images(name: str) -> bool:
+    """Whether a pulled Ollama name can see: only gemma3 sizes that take images qualify."""
+    low = name.lower()
+    if "gemma3" in low and not _gemma3_takes_images(low):
+        return False
+    return any(h in low for h in VISION_HINTS)
+
 
 @lru_cache(maxsize=1)
 def picks() -> dict:
@@ -121,12 +141,12 @@ def measured_safe_order(data: dict | None = None) -> list[str]:
 
 
 def vision_model(pulled: list[str]) -> str | None:
-    """The Local default when pulled, else the first pulled name that looks like a vision model."""
+    """The Local default when pulled, else the first pulled name that can see the screen."""
     names = [n.strip() for n in pulled if n and n.strip()]
     if LOCAL_DEFAULT in names:
         return LOCAL_DEFAULT
     for name in names:
-        if any(h in name.lower() for h in VISION_HINTS):
+        if _takes_images(name):
             return name
     return None
 
