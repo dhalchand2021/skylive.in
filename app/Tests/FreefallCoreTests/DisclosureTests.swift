@@ -209,6 +209,11 @@ import Testing
             == "http://10.0.0.5/v1")
         #expect(Disclosure.ollamaBaseURL(env: [:], configText: "base_urls.ollama = 'http://h/v1'\n") == "http://h/v1")
         #expect(Disclosure.ollamaBaseURL(env: [:], configText: "[base_urls]\nopenai = \"x\"\n") == nil)
+        // A config saved with Windows line endings is read the same (tomllib accepts CRLF).
+        let crlf = "provider = \"ollama:x\"\r\n[base_urls]\r\nollama = \"http://gpu-box.lan:11434\"\r\n"
+        #expect(Disclosure.ollamaBaseURL(env: [:], configText: crlf) == "http://gpu-box.lan:11434")
+        #expect(Disclosure.localServer(baseURL: Disclosure.ollamaBaseURL(env: [:], configText: crlf))
+            == "the Ollama server at gpu-box.lan")
         #expect(Disclosure.ollamaBaseURL(env: [:], configText: nil) == nil)
     }
 

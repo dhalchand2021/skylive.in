@@ -107,7 +107,9 @@ public enum DiagnosticReport {
         var kept: [String] = []
         var left = 0
         var inTraceback = false
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
+        // "\r\n" is one Character in Swift: split on it too, or a CRLF log is one
+        // line and an allowed first line would carry every line after it.
+        for raw in text.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" }).map(String.init) {
             let line = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
             if line.hasPrefix("Traceback (most recent call last)") {
                 inTraceback = true
