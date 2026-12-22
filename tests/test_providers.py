@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from freefall.config import Config, load_config, split_spec
+from freefall.config import Config, ConfigError, load_config, split_spec
 from freefall.decide import get_decider
 from freefall.providers import _http, get_provider
 from freefall.providers.base import Message, ProviderError
@@ -67,6 +67,74 @@ def test_anthropic_stream(mock, monkeypatch):
     assert body["system"] == "sys" and body["stream"] is True
     assert body["messages"][0]["content"][0]["type"] == "image"
     assert p.timing.input_tokens == 12 and p.timing.first_token_at is not None
+    # Nothing in [anthropic]: no speed, effort or fallbacks is sent.
+    assert not {"speed", "output_config", "fallbacks"} & set(body)
+
+
+def claude_reply(text="done\n", *, speed=None, stop="end_turn"):
+    usage = {"input_tokens": 1, **({"speed": speed} if speed else {})}
+    return [
+        {"type": "message_start", "message": {"usage": usage}},
+        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}},
+        {"type": "message_delta", "delta": {"stop_reason": stop}, "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+
+
+def test_anthropic_fast_mode_and_effort_go_only_to_the_models_named(mock, monkeypatch):
+    seen = mock(lambda r: sse(claude_reply(speed="fast")))
+    cfg = cfg_with(monkeypatch, ANTHROPIC_API_KEY="k")
+    named = ["claude-opus-5-5"]
+    cfg.anthropic.update({"fast": named, "effort": {"claude-opus-5-5": "low"}, "fallbacks": named})
+    opus = get_provider("anthropic:claude-opus-5-5", cfg)
+    assert "".join(collect(opus)) == "done\n"
+    assert "".join(collect(get_provider("anthropic:claude-haiku-5-5", cfg))) == "done\n"
+    opus_request, haiku_request = seen
+    sent, plain = json.loads(opus_request.content), json.loads(haiku_request.content)
+    assert sent["speed"] == "fast" and sent["output_config"] == {"effort": "low"} and sent["fallbacks"] == "default"
+    assert opus_request.headers["anthropic-beta"] == "server-side-fallback-2026-07-01"
+    assert not {"speed", "output_config", "fallbacks"} & set(plain) and "anthropic-beta" not in haiku_request.headers
+    # The speed the API reports goes into the step's timing (and the session log).
+    assert opus.timing.speed == "fast"
+
+
+def test_anthropic_fast_mode_limit_runs_the_step_at_standard_speed(mock, monkeypatch):
+    limited = [httpx.Response(429, headers={"retry-after": "30"}, json={"type": "error", "error": {"type": "x"}})]
+    seen = mock(lambda r: limited.pop() if limited else sse(claude_reply(speed="standard")))
+    cfg = cfg_with(monkeypatch, ANTHROPIC_API_KEY="k")
+    cfg.anthropic.update({"fast": True})
+    p = get_provider("anthropic:claude-opus-5-5", cfg)
+    assert "".join(collect(p)) == "done\n" and p.timing.speed == "standard"
+    # The next step stays at standard speed while the limit's Retry-After lasts.
+    assert "".join(collect(p)) == "done\n"
+    assert [json.loads(r.content).get("speed") for r in seen] == ["fast", None, None]
+    # At standard speed a rate limit is the loop's to retry, as before.
+    mock(lambda r: httpx.Response(429, json={"type": "error", "error": {"type": "x"}}))
+    with pytest.raises(ProviderError) as err:
+        collect(get_provider("anthropic:claude-haiku-5-5", cfg))
+    assert err.value.status == 429
+
+
+def test_anthropic_refusal_stops_the_step(mock, monkeypatch):
+    events = claude_reply("click 1 2\nclick 3", stop="refusal")
+    events[2]["delta"]["stop_details"] = {"type": "refusal", "category": "cyber", "explanation": "Declined."}
+    mock(lambda r: sse(events))
+    p = get_provider("anthropic:claude-opus-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
+    with pytest.raises(ProviderError, match=r"declined this step \(refusal, category cyber\): Declined\."):
+        collect(p)
+
+
+def test_anthropic_config_table_is_checked(tmp_path):
+    toml = tmp_path / "c.toml"
+    toml.write_text('[anthropic]\nfast = ["claude-opus-5-5"]\neffort = "low"\nfallbacks = true\n', encoding="utf-8")
+    cfg = load_config(toml)
+    assert cfg.anthropic_fast("claude-opus-5-5") and not cfg.anthropic_fast("claude-haiku-5-5")
+    assert cfg.anthropic_effort("claude-haiku-5-5") == "low" and cfg.anthropic_fallbacks("claude-haiku-5-5")
+    bad_tables = ('effort = "turbo"', "fast = 1", 'effort = { "claude-opus-5-5" = "fastest" }', 'speed = "fast"')
+    for bad in (*bad_tables, 'fallbacks = "default"'):
+        toml.write_text(f"[anthropic]\n{bad}\n", encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_config(toml)
 
 
 def test_gemini_stream(mock, monkeypatch):

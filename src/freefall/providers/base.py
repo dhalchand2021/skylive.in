@@ -173,6 +173,9 @@ class StreamTiming:
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
+    # The speed the provider reports the reply ran at ("fast" or "standard"),
+    # when it reports one (Claude fast mode).
+    speed: str | None = None
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

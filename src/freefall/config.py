@@ -123,6 +123,9 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Sent as-is to OpenAI-compatible servers: on a paid endpoint a higher
         # effort bills more reasoning tokens, so a cloned repo may not raise it.
         "reasoning_effort",
+        # Claude fast mode bills a higher price per token and a higher effort
+        # bills more thinking, so a cloned repo may not turn either on.
+        "anthropic",
     }
 )
 
@@ -279,6 +282,16 @@ class Config:
     # answer with command lines fast. [ollama] think = true keeps it on for
     # every model; think = ["qwen3-vl:8b"] keeps it on for those models only.
     ollama: dict[str, Any] = field(default_factory=dict)
+    # Claude (anthropic:). [anthropic] fast = true, or a list of model names,
+    # sends speed "fast": up to 2.5x faster output at a higher price, on the
+    # models that offer it (others return an error). effort = "low" for every
+    # model, or a table of model = level, sends output_config.effort (low,
+    # medium, high, xhigh, max): how much the model thinks before it answers.
+    # Thinking counts against max_tokens. Not set = the model's own default.
+    # fallbacks = true, or a list of model names: when Claude's safety
+    # classifiers decline a step, the API runs it on the model Anthropic
+    # recommends instead (server-side fallback, beta).
+    anthropic: dict[str, Any] = field(default_factory=dict)
     # OpenAI-compatible servers (openai-compatible, lmstudio, vllm, and
     # ollama with thinking kept on): sent as `reasoning_effort` when set, e.g.
     # "none" to turn thinking off on a server that thinks by default. "" =
@@ -341,6 +354,21 @@ class Config:
         if isinstance(think, list):
             return model in think
         return think is True
+
+    def anthropic_fast(self, model: str) -> bool:
+        """True when config asks for fast mode on Claude `model`."""
+        return _on_for(self.anthropic.get("fast", False), model)
+
+    def anthropic_fallbacks(self, model: str) -> bool:
+        """True when config asks for server-side fallback on Claude `model`."""
+        return _on_for(self.anthropic.get("fallbacks", False), model)
+
+    def anthropic_effort(self, model: str) -> str:
+        """The effort config sets for Claude `model`; "" keeps the model's default."""
+        effort = self.anthropic.get("effort", "")
+        if isinstance(effort, dict):
+            return effort.get(model, "")
+        return effort
 
     def set_key_env(self, vendor: str, env_name: str) -> None:
         from .redact import remember_env
@@ -412,6 +440,38 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
+ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def _on_for(value: Any, model: str) -> bool:
+    """A setting that is true, false, or the list of model names it is on for."""
+    if isinstance(value, list):
+        return model in value
+    return value is True
+
+
+def _checked_anthropic(value: Any) -> dict[str, Any]:
+    """[anthropic] table: fast, fallbacks = true | false | ["model", ...];
+    effort = "level" | {"model" = "level", ...}."""
+    if not isinstance(value, dict):
+        raise ValueError(f"config 'anthropic' must be a table, got {value!r}")
+    for key in ("fast", "fallbacks"):
+        on = value.get(key, False)
+        if not (isinstance(on, bool) or (isinstance(on, list) and all(isinstance(m, str) for m in on))):
+            raise ValueError(f"config 'anthropic.{key}' must be true, false or a list of model names, got {on!r}")
+    effort = value.get("effort", "")
+    levels = list(effort.values()) if isinstance(effort, dict) else [effort]
+    if not all(isinstance(e, str) and (e == "" or e in ANTHROPIC_EFFORTS) for e in levels):
+        raise ValueError(
+            f"config 'anthropic.effort' must be one of {', '.join(ANTHROPIC_EFFORTS)}"
+            f" or a table of model = level, got {effort!r}"
+        )
+    unknown = sorted(set(value) - {"fast", "effort", "fallbacks"})
+    if unknown:
+        raise ValueError(f"config 'anthropic' has unknown keys: {', '.join(unknown)}")
+    return dict(value)
+
+
 INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note"})
 
 
@@ -433,6 +493,8 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
                 cfg.base_urls.update(value)
         elif key == "ollama":
             cfg.ollama.update(_checked_ollama(value))
+        elif key == "anthropic":
+            cfg.anthropic.update(_checked_anthropic(value))
         elif key in names:
             setattr(cfg, key, _checked(key, getattr(cfg, key), value))
     return applied
