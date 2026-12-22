@@ -49,6 +49,12 @@ class Frame:
     diff: float = 0.0  # change score vs previous kept frame (0..255)
     label: str = ""  # e.g. "screen 1 of 2 (cursor here)"
     meta: dict[str, Any] = field(default_factory=dict)
+    # Session clock when the capture loop last saw these pixels still match the
+    # screen, so an unchanged screen is a fresh observation of the same pixels.
+    # A field, not a key in `meta`: capture writes it from its own thread while
+    # the event loop copies and serializes `meta`, and a key added during that
+    # copy raises "dictionary changed size during iteration".
+    verified_t: float | None = None
 
     @property
     def mime(self) -> str:

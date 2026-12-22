@@ -57,10 +57,12 @@ class Capturer:
         keep, changed, score = self.gate.check(img, t)
         if not keep:
             # The screen still matches the newest kept frame: record that so the
-            # observation clock measures real staleness, not gate hold time.
+            # observation clock measures real staleness, not gate hold time. On
+            # the frame itself, never in its `meta` dict: this runs on the
+            # capture thread, and the event loop copies and serializes that dict.
             newest = self.ring.newest()
             if newest is not None:
-                newest.meta["verified_t"] = t
+                newest.verified_t = t
             return None
         jpeg = encode_jpeg(img, self.jpeg_quality)
         self.stats["encode_ms"] = round((time.monotonic() - t1) * 1000, 1)

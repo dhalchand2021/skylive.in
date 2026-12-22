@@ -1737,7 +1737,7 @@ class Brain:
         self._plan_app = await self.front_bundle()
         table = self.table
         request_t = self.clock.now()
-        obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
+        obs_t = max(frame.t, frame.verified_t if frame.verified_t is not None else frame.t)
         # feedback clock: this request includes the frames that showed earlier effects
         for t in self.timings:
             if (
