@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 from io import BytesIO
+from itertools import permutations
 from unittest.mock import AsyncMock
 
 import pytest
@@ -305,6 +306,25 @@ def test_a_drained_stream_reattaches_to_the_same_interaction():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("terminal", ["interaction.completed", "interaction.cancelled"])
+def test_usage_matches_each_counter_high_water_mark_after_every_event(terminal):
+    snapshots = [(100, 10), (None, 17), (80, 13), (125, None), (100, 10)]
+    for order in set(permutations(snapshots)):
+        b, _ = backend(FakeSocket())
+        inputs = outputs = 0
+        for i, (inp, out) in enumerate(order, 1):
+            kind = terminal if i == len(order) else "interaction.status_update"
+            counters = {"input_tokens": inp, "output_tokens": out}
+            usage = {k: v for k, v in counters.items() if v is not None}
+            for event in b._map({"event_type": kind, "usage": usage}, {}):
+                if event.kind == "usage":
+                    inputs += event.usage.in_text
+                    outputs += event.usage.out_text
+            prefix = order[:i]
+            assert inputs == max(x or 0 for x, _ in prefix), prefix
+            assert outputs == max(y or 0 for _, y in prefix), prefix
+
+
 def test_cumulative_usage_becomes_deltas():
     async def run():
         sock = FakeSocket(
@@ -329,6 +349,142 @@ def test_cumulative_usage_becomes_deltas():
         return [(e.usage.in_text, e.usage.out_text) for e in evs]
 
     assert asyncio.run(run()) == [(100, 10), (50, 20)]
+
+
+@pytest.mark.parametrize("kind", ["interaction.completed", "interaction.cancelled", "interaction.canceled"])
+@pytest.mark.parametrize("extra", [{}, {"input_tokens": "unknown"}])
+def test_terminal_usage_is_counted_before_close(kind, extra):
+    sock = FakeSocket(
+        [
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 100, "output_tokens": 10}},
+            {"event_type": kind, "usage": {**extra, "total_output_tokens": 20}},
+        ]
+    )
+    b, _ = backend(sock)
+
+    async def run():
+        await b.connect("", TOOLS)
+        try:
+            return [e async for e in b.events()]
+        finally:
+            await b.close()
+
+    events = asyncio.run(run())
+    assert [e.kind for e in events] == ["usage", "usage", "closed"]
+    assert [(e.usage.in_text, e.usage.out_text) for e in events[:-1]] == [(100, 10), (0, 10)]
+
+
+async def _usage_deltas(b):
+    await b.connect("", TOOLS)
+    try:
+        return [(e.usage.in_text, e.usage.out_text) async for e in b.events() if e.kind == "usage"]
+    finally:
+        await b.close()
+
+
+@pytest.mark.parametrize("bad", ["unknown", {"count": 9}, [9], True, 9.5, -1])
+def test_bad_counter_does_not_hide_other_usage(bad):
+    sock = FakeSocket(
+        [
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": bad, "output_tokens": "10"}},
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 12, "output_tokens": bad}},
+            {"event_type": "interaction.cancelled", "usage": {"output_tokens": bad, "total_output_tokens": 15}},
+        ]
+    )
+    b, _ = backend(sock)
+
+    assert asyncio.run(_usage_deltas(b)) == [(0, 10), (12, 0), (0, 5)]
+
+
+def test_partial_and_replayed_usage_across_a_reconnect():
+    first = FakeSocket(
+        [
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 100, "output_tokens": 10}},
+            {"event_type": "interaction.status_update", "usage": {"output_tokens": 15}},
+        ],
+        close_after=True,
+    )
+    second = FakeSocket(
+        [
+            {"event_type": "interaction.connected"},
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 100, "output_tokens": 15}},
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 100, "output_tokens": 15}},
+            {"event_type": "interaction.status_update", "usage": {"input_tokens": 80, "output_tokens": 8}},
+            {"event_type": "interaction.completed", "usage": {"total_input_tokens": 150, "total_output_tokens": 20}},
+        ],
+        created=False,
+    )
+    b, _ = backend(first, second)
+    assert asyncio.run(_usage_deltas(b)) == [(100, 10), (0, 5), (0, 0), (0, 0), (0, 0), (50, 5)]
+    assert b.reconnects == 1
+
+
+def test_new_interaction_on_the_same_backend_counts_from_zero():
+    def interaction(tid, tokens):
+        return FakeSocket(
+            [
+                {"event_type": "interaction.created", "interaction_id": tid},
+                {"event_type": "interaction.completed", "usage": {"input_tokens": tokens}},
+            ],
+            created=False,
+        )
+
+    async def run():
+        b, _ = backend(interaction("int_1", 100), interaction("int_2", 12))
+        assert await _usage_deltas(b) == [(100, 0)]
+        assert await _usage_deltas(b) == [(12, 0)]
+
+    asyncio.run(run())
+
+
+def test_new_interaction_discards_unread_usage_but_keeps_its_own_early_report():
+    def interaction(tid, tokens):
+        return FakeSocket(
+            [
+                {"event_type": "interaction.status_update", "usage": {"input_tokens": tokens}},
+                {"event_type": "interaction.created", "interaction_id": tid},
+                {"event_type": "interaction.completed", "usage": {"input_tokens": tokens + 2}},
+            ],
+            created=False,
+        )
+
+    async def run():
+        b, _ = backend(interaction("old", 100), interaction("new", 10))
+        await b.connect("", TOOLS)
+        await b.close()  # No consumer started before the first session ended.
+        assert await _usage_deltas(b) == [(10, 0), (2, 0)]
+
+    asyncio.run(run())
+
+
+def test_new_interaction_starts_without_the_previous_id_or_unfinished_transcript():
+    def transcript(text):
+        return {"event_type": "output.transcript.delta", "transcript_id": "1", "source": "user", "text": text}
+
+    first = FakeSocket([transcript("old "), {"event_type": "interaction.completed"}])
+    second = FakeSocket(
+        [
+            {"event_type": "interaction.created"},
+            transcript("new"),
+            {"event_type": "output.transcript.stop", "transcript_id": "1", "source": "user"},
+            {"event_type": "interaction.completed"},
+        ],
+        created=False,
+    )
+
+    async def run():
+        b, _ = backend(first, second)
+        await b.connect("", TOOLS)
+        assert [e.text async for e in b.events() if e.kind == "transcript_in"] == ["old "]
+        await b.close()
+        await b.connect("", TOOLS)
+        try:
+            assert [e.text async for e in b.events() if e.kind == "transcript_in" and e.final] == ["new"]
+            assert b.interaction_id is None  # Do not resume the old interaction if the new ID is missing.
+        finally:
+            await b.close()
+
+    asyncio.run(run())
 
 
 def _session(owner=True, **cfg):
