@@ -1330,25 +1330,39 @@ def cmd_replay(args) -> int:
         emit(f"cannot replay {path}: {exc.strerror}", file=sys.stderr)
         return 1
     timings = []
+    malformed = False
     emit(f"replay {path}")
     for ev in events:
         kind = ev["type"]
-        if kind == "session":
-            emit(f"session: provider={ev.get('provider')} decider={ev.get('decider')} live={ev.get('live')}")
-        elif kind == "turn":
-            emit(f"[{ev['t']:7.3f}] turn {ev['turn']} frame #{ev['frame_seq']}")
-        elif kind == "turn_done":
-            for line in (ev.get("text") or "").splitlines():
-                if line.strip():
-                    emit(f"           | {line}")
-        elif kind == "timing":
-            fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
-            timings.append(ActionTiming(**fields))
-        elif kind == "run_done":
-            emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
+        # Valid JSON can still lack a field or hold the wrong type: report that
+        # record and keep printing the rest of the run.
+        try:
+            if kind == "session":
+                emit(f"session: provider={ev.get('provider')} decider={ev.get('decider')} live={ev.get('live')}")
+            elif kind == "turn":
+                emit(f"[{ev['t']:7.3f}] turn {ev['turn']} frame #{ev['frame_seq']}")
+            elif kind == "turn_done":
+                text = ev.get("text") or ""
+                if not isinstance(text, str):
+                    raise TypeError
+                for line in text.splitlines():
+                    if line.strip():
+                        emit(f"           | {line}")
+            elif kind == "timing":
+                fields = {k: ev.get(k) for k in ActionTiming.__dataclass_fields__}
+                timing = ActionTiming(**fields)
+                if not isinstance(timing.command, str):
+                    raise TypeError
+                timing_table([timing])  # fails here, not after the loop, on bad clocks
+                timings.append(timing)
+            elif kind == "run_done":
+                emit(f"[{ev['t']:7.3f}] {ev['status']}: {ev.get('summary', '')}")
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            malformed = True
+            emit(f"warning: {path}: skipping malformed {kind} record", file=sys.stderr)
     if timings:
         emit("\n" + timing_table(timings))
-    return 1 if incomplete else 0
+    return 1 if incomplete or malformed else 0
 
 
 # ----------------------------------------------------------------------- bench
