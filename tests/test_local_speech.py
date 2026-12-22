@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import subprocess
+import threading
 import tomllib
 from pathlib import Path
 
@@ -261,3 +262,70 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+@pytest.mark.parametrize("cancel,expected", [(True, [b"first"]), (False, [b"first", b"second"])])
+def test_a_transcription_cancelled_while_waiting_for_the_model_does_not_run(monkeypatch, cancel, expected):
+    """Cancelling the task cannot stop its worker thread, but a thread that is
+    still waiting for the model has done nothing yet: it must not transcribe
+    once the model is free. Without a cancel it runs as usual."""
+    running, release, queued, second_left = (threading.Event() for _ in range(4))
+    calls = []
+
+    class Model:
+        spec = SPEC
+
+        def transcribe(self, pcm, rate, language_hint=""):
+            calls.append(pcm)
+            if pcm == b"first":
+                running.set()
+                assert release.wait(5)
+            return pcm.decode()
+
+    class Lock:
+        """The model lock, reporting when the second worker reaches and leaves it."""
+
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.second = None
+
+        def __enter__(self):
+            if running.is_set():
+                self.second = threading.get_ident()
+                queued.set()
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+            if threading.get_ident() == self.second:
+                second_left.set()
+
+    monkeypatch.setattr(local_speech, "_model", Model())
+    monkeypatch.setattr(local_speech, "_lock", Lock())
+
+    async def run():
+        stt = local_speech.LocalTranscription(SPEC)
+        first = asyncio.create_task(stt.transcribe(b"first", 16_000))
+        second = None
+        try:
+            async with asyncio.timeout(5):
+                while not running.is_set():
+                    await asyncio.sleep(0.005)
+                second = asyncio.create_task(stt.transcribe(b"second", 16_000))
+                while not queued.is_set():
+                    await asyncio.sleep(0.005)
+            if cancel:
+                second.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await second
+        finally:
+            release.set()
+        assert await first == "first"
+        if not cancel:
+            assert await second == "second"
+        async with asyncio.timeout(5):
+            while not second_left.is_set():
+                await asyncio.sleep(0.005)
+
+    asyncio.run(run())
+    assert calls == expected
