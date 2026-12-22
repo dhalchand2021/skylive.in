@@ -87,22 +87,30 @@ class OpenAIResponses:
                         self.timing.mark_token()
                         yield event["delta"]
                     elif kind == "response.completed":
-                        self.timing.mark_done()
-                        usage = event["response"].get("usage") or {}
-                        self.timing.input_tokens = usage.get("input_tokens")
-                        self.timing.output_tokens = usage.get("output_tokens")
+                        self._finish(event)
                         return
-                    elif kind in (
-                        "error",
-                        "response.failed",
-                        "response.incomplete",
-                        "response.refusal.done",
-                    ):
+                    elif kind == "response.incomplete":
+                        resp = event.get("response")
+                        details = resp.get("incomplete_details") if isinstance(resp, dict) else None
+                        if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
+                            self.timing.truncated = True
+                            self._finish(event)
+                            return
+                        raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
+                    elif kind in ("error", "response.failed", "response.refusal.done"):
                         raise ProviderError(f"OpenAI Responses: {kind}" + _event_reason(event))
                 if not saw_event:
                     kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
                     raise ProviderError(f"{host} sent no stream events (reply type {kind})")
                 raise ProviderError("Responses stream ended prematurely")
+
+    def _finish(self, event: dict) -> None:
+        self.timing.mark_done()
+        resp = event.get("response")
+        usage = resp.get("usage") if isinstance(resp, dict) else None
+        if isinstance(usage, dict):
+            self.timing.input_tokens = usage.get("input_tokens")
+            self.timing.output_tokens = usage.get("output_tokens")
 
 
 def _event_reason(event: dict) -> str:

@@ -3,10 +3,13 @@ line (public #1483): `click 640 300` cut to `click 640 3` is a valid command
 the model never meant. The finished lines before the cut still run."""
 
 import asyncio
+import json
 
+import httpx
 import pytest
 
 from freefall.providers import get_provider
+from freefall.providers.base import ProviderError
 from freefall.providers.fake import FakeProvider
 from test_brain import _clicks, _live
 import test_providers
@@ -109,3 +112,131 @@ def _fill(value, stop):
     if isinstance(value, list):
         return [_fill(v, stop) for v in value]
     return stop if value == "{stop}" else value
+
+
+def _mock_responses(monkeypatch, handler):
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: real_client(transport=httpx.MockTransport(handler)))
+
+
+@pytest.mark.parametrize("at_limit", [True, False])
+def test_openai_responses_marks_max_output_tokens_as_truncated(monkeypatch, at_limit):
+    end = (
+        {
+            "type": "response.incomplete",
+            "response": {
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 12, "output_tokens": 50},
+            },
+        }
+        if at_limit
+        else {
+            "type": "response.completed",
+            "response": {"usage": {"input_tokens": 12, "output_tokens": 50}},
+        }
+    )
+    _mock_responses(
+        monkeypatch,
+        lambda r: sse([{"type": "response.output_text.delta", "delta": "click 1 2\nclick 6"}, end]),
+    )
+    p = get_provider("openai:gpt-6-luna", cfg_with(monkeypatch, OPENAI_API_KEY="k"))
+    assert "".join(collect(p)) == "click 1 2\nclick 6"
+    assert p.timing.truncated is at_limit
+    assert p.timing.done_at is not None
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (12, 50)
+
+
+@pytest.mark.parametrize(
+    "response_obj",
+    [
+        {"incomplete_details": {"reason": "max_output_tokens"}},
+        {"incomplete_details": {"reason": "max_output_tokens"}, "usage": None},
+        {"incomplete_details": {"reason": "max_output_tokens"}, "usage": "bad"},
+    ],
+)
+def test_openai_responses_max_output_tokens_without_usage(monkeypatch, response_obj):
+    _mock_responses(
+        monkeypatch,
+        lambda r: sse(
+            [
+                {"type": "response.output_text.delta", "delta": "click 1 2\n"},
+                {"type": "response.incomplete", "response": response_obj},
+            ]
+        ),
+    )
+    p = get_provider("openai:gpt-6-luna", cfg_with(monkeypatch, OPENAI_API_KEY="k"))
+    assert "".join(collect(p)) == "click 1 2\n"
+    assert p.timing.truncated is True
+    assert p.timing.done_at is not None
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "end_event, match",
+    [
+        (
+            {"type": "response.incomplete", "response": {"incomplete_details": {"reason": "content_filter"}}},
+            "content_filter",
+        ),
+        (
+            {"type": "response.incomplete", "response": {"incomplete_details": {"reason": "other"}}},
+            "response.incomplete",
+        ),
+        ({"type": "response.incomplete", "response": {"incomplete_details": None}}, "response.incomplete"),
+        (
+            {"type": "response.incomplete", "response": {"incomplete_details": "max_output_tokens"}},
+            "response.incomplete",
+        ),
+        ({"type": "response.incomplete", "response": {}}, "response.incomplete"),
+        ({"type": "response.incomplete", "response": None}, "response.incomplete"),
+        ({"type": "response.incomplete", "response": "bad"}, "response.incomplete"),
+        ({"type": "response.incomplete"}, "response.incomplete"),
+    ],
+)
+def test_openai_responses_incomplete_for_other_reasons_still_raises(monkeypatch, end_event, match):
+    _mock_responses(
+        monkeypatch,
+        lambda r: sse([{"type": "response.output_text.delta", "delta": "click 1 2\n"}, end_event]),
+    )
+    p = get_provider("openai:gpt-6-luna", cfg_with(monkeypatch, OPENAI_API_KEY="k"))
+    with pytest.raises(ProviderError, match=match):
+        collect(p)
+    assert p.timing.truncated is False
+
+
+def test_openai_responses_cut_reply_runs_finished_lines_in_brain_turn(monkeypatch):
+    seen = []
+    replies = [
+        [
+            {"type": "response.output_text.delta", "delta": "click 640 300\nclick 640 3"},
+            {
+                "type": "response.incomplete",
+                "response": {
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                    "usage": {"input_tokens": 20, "output_tokens": 800},
+                },
+            },
+        ],
+        [
+            {"type": "response.output_text.delta", "delta": 'done "ok"\n'},
+            {"type": "response.completed", "response": {"usage": {"input_tokens": 30, "output_tokens": 5}}},
+        ],
+    ]
+
+    def handle(request):
+        idx = len(seen)
+        seen.append(json.loads(request.content))
+        return sse(replies[idx])
+
+    _mock_responses(monkeypatch, handle)
+    brain, _, backend, _ = _live("click 640 300\n", max_turns=2)
+    brain.provider = get_provider("openai:gpt-6-luna", cfg_with(monkeypatch, OPENAI_API_KEY="k"))
+    logged = []
+    log = brain._log
+    brain._log = lambda kind, **kw: (logged.append((kind, kw)), log(kind, **kw))
+    asyncio.run(brain.run("click the button"))
+    assert len(seen) == 2
+    assert _clicks(backend) == 1
+    assert ("reply_cut", {"turn": 1, "raw": "click 640 3"}) in logged
+    turn2_text = str(seen[1]["input"])
+    assert "cut off at the token limit" in turn2_text and "'click 640 3' did not run" in turn2_text
