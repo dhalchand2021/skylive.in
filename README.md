@@ -381,6 +381,13 @@ Tools:
 
 Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
 
+**Using a custom brain port?** If you start your own local brain with `freefall serve --port 9000`, turn off **Start the brain automatically** in the Mac app’s settings and connect to `ws://127.0.0.1:9000/v1/session`. Set `FREEFALL_PORT=9000` for the `freefall mcp` process.
+
+- **stdio** — In the Codex example above, add `env = { FREEFALL_PORT = "9000" }` under `[mcp_servers.freefall]`.
+- **HTTP** — With `FREEFALL_MCP_TOKEN` set as above, run `FREEFALL_PORT=9000 freefall mcp --http 127.0.0.1:8766`. The client still connects to `http://127.0.0.1:8766/mcp`.
+
+If the tools appear but `freefall_tasks` is missing a task from the current app session, check that `FREEFALL_PORT` matches the app's brain port. Without it, MCP looks for a brain on port 8765 and may fall back to a separate dry-run session.
+
 ## Use any model
 
 | Provider string | Uses |
