@@ -588,6 +588,9 @@ impl Capture for X11Capture {
 /// the focused window. Refuses while the user holds a modifier.
 pub struct XTestInput {
     x: X11,
+    /// Keycodes borrowed for keysyms that are not on the keyboard:
+    /// keysym -> (keycode, keysyms_per_keycode). Cleared on release.
+    spares: RefCell<HashMap<u32, (u8, u8)>>,
 }
 
 impl XTestInput {
@@ -596,7 +599,10 @@ impl XTestInput {
             .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
             .map_err(e)?
             .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
+        Ok(XTestInput {
+            x,
+            spares: RefCell::new(HashMap::new()),
+        })
     }
 
     fn user_holds_modifier(&self) -> Result<bool, String> {
@@ -619,12 +625,35 @@ impl XTestInput {
         Ok(())
     }
 
+    fn map_spare(&self, spare: u8, per: u8, sym: u32) -> Result<(), String> {
+        self.x
+            .conn
+            .change_keyboard_mapping(1, spare, per.max(1), &vec![sym; per.max(1) as usize])
+            .map_err(e)?
+            .check()
+            .map_err(e)
+    }
+
     fn key(&self, keysym: u32, press: bool) -> Result<(), String> {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
         } else {
             xproto::KEY_RELEASE_EVENT
         };
+        // A borrowed keycode is now in the keyboard map, so lookup would find
+        // it as an ordinary key and never restore the free keycode. Release
+        // the exact spare and clear its mapping instead.
+        if !press
+            && let Some((spare, per)) = self.spares.borrow_mut().remove(&keysym)
+        {
+            let release = self.fake(kind, spare, 0, 0);
+            let sync = self.x.conn.sync().map_err(e);
+            let restore = self.map_spare(spare, per, 0);
+            release?;
+            sync?;
+            restore?;
+            return Ok(());
+        }
         if let Some((code, shift)) = self.x.keycodes_for(keysym)?.into_iter().min_by_key(|(_, s)| *s) {
             let shift_code = if shift {
                 self.x.keycodes_for(0xffe1)?.first().map(|(c, _)| *c)
@@ -640,6 +669,9 @@ impl XTestInput {
             }
             return Ok(());
         }
+        if !press {
+            return Ok(());
+        }
         // Not on the keyboard: borrow an unused keycode for this keysym, as
         // xdotool does, and give it back after the release.
         let (min, per, syms) = self.x.keyboard_map()?;
@@ -651,23 +683,16 @@ impl XTestInput {
             .find(|(_, c)| c.iter().all(|s| *s == 0))
             .map(|(i, _)| min + i as u8)
             .ok_or("bad_command: no free keycode for this character")?;
-        let set = |sym: u32| -> Result<(), String> {
-            self.x
-                .conn
-                .change_keyboard_mapping(1, spare, per, &vec![sym; per_n])
-                .map_err(e)?
-                .check()
-                .map_err(e)
-        };
-        if press {
-            set(keysym)?;
-            self.x.conn.sync().map_err(e)?;
-            self.fake(kind, spare, 0, 0)?;
-        } else {
-            self.fake(kind, spare, 0, 0)?;
-            self.x.conn.sync().map_err(e)?;
-            set(0)?;
+        self.map_spare(spare, per, keysym)?;
+        if let Err(err) = self.x.conn.sync().map_err(e) {
+            let _ = self.map_spare(spare, per, 0);
+            return Err(err);
         }
+        if let Err(err) = self.fake(kind, spare, 0, 0) {
+            let _ = self.map_spare(spare, per, 0);
+            return Err(err);
+        }
+        self.spares.borrow_mut().insert(keysym, (spare, per));
         Ok(())
     }
 }

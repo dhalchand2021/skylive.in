@@ -191,6 +191,15 @@ fn xvfb_end_to_end() {
         "XTest input is tagged as the agent's: {seen:?}"
     );
 
+    // Borrowed keycodes for characters not on the keyboard are cleared on
+    // release; 40 distinct characters exceed the free keycodes in the map.
+    let emoji: String = (0..40u32).map(|i| char::from_u32(0x1F600 + i).unwrap()).collect();
+    for round in 0..2 {
+        xtest
+            .post(&[PlannedEvent::Unicode { text: emoji.clone() }], Mode::Drive, None)
+            .unwrap_or_else(|err| panic!("temporary keycodes, round {round}: {err}"));
+    }
+
     // 7. The whole client against the real brain (fake model), Private mode.
     if let Ok(python) = std::env::var("FREEFALL_PYTHON") {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
