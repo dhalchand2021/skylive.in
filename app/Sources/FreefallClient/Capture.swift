@@ -68,6 +68,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     let clock: SessionClock
     let onFrame: (CapturedFrame) -> Void
     public var onError: ((String) -> Void)?
+    /// The system stopped the stream (its display slept, was unplugged or
+    /// replaced). Not called for `stop()`.
+    public var onStop: ((Error) -> Void)?
     /// Diagnostics (target window changes, region switches), logged only,
     /// never sent to the brain.
     public var onLog: ((String) -> Void)?
@@ -455,10 +458,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         stopLock.lock()
         _stopped = true
         stopLock.unlock()
-        queue.async { [self] in
-            watchdog?.cancel()
-            watchdog = nil
-        }
+        stopWatchdog()
         let s = stream
         stream = nil
         Task { try? await s?.stopCapture() }
@@ -513,8 +513,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    public func stream(_ stream: SCStream, didStopWithError error: Error) {
+    public func stream(_ stream: SCStream, didStopWithError error: Error) { streamStopped(error) }
+
+    /// The system stopped the stream. The session starts a new capture; until
+    /// then the watchdog must not take the dead stream's silence for a quiet
+    /// screen and send pictures of its old display.
+    func streamStopped(_ error: Error) {
+        stopWatchdog()
         onError?("capture stopped: \(error.localizedDescription)")
+        onStop?(error)
     }
 
     public func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -578,6 +585,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         t.setEventHandler { [weak self] in self?.quietTick() }
         t.resume()
         watchdog = t
+    }
+
+    func stopWatchdog() {
+        queue.async { [self] in
+            watchdog?.cancel()
+            watchdog = nil
+        }
     }
 
     /// One picture from the stream or a quiet-stream snapshot. `status` nil:
