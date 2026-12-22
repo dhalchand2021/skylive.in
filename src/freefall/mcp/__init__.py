@@ -123,6 +123,37 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     # Resolve the SDK lifespan forward reference before settings validation.
     Settings.model_rebuild()
+
+    # Allow extra Host header values, for clients that reach this server
+    # through a tunnel or a reverse proxy.
+    #
+    # The MCP SDK switches DNS-rebinding protection on when the host is a
+    # loopback address, with the allow-list fixed to 127.0.0.1 / localhost /
+    # [::1]. Such a client sends its own Host header, so the request is
+    # refused with 421 Misdirected Request before it reaches the tools.
+    #
+    # FREEFALL_MCP_ALLOWED_HOSTS adds host names to that allow-list
+    # (comma separated, "host" or "host:port"; "host:*" matches any port).
+    # Unset — the default — leaves the SDK's own list unchanged.
+    extra_hosts = [
+        item.strip()
+        for item in os.environ.get("FREEFALL_MCP_ALLOWED_HOSTS", "").split(",")
+        if item.strip()
+    ]
+    transport_security = None
+    if extra_hosts:
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        transport_security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"] + extra_hosts,
+            allowed_origins=[
+                "http://127.0.0.1:*",
+                "http://localhost:*",
+                "http://[::1]:*",
+            ] + [f"https://{host}" for host in extra_hosts],
+        )
+
     server = LocalHTTP if http else FastMCP
     m = server(
         "freefall",
@@ -130,6 +161,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         port=port,
         stateless_http=http,
         lifespan=None if http else lifespan,
+        transport_security=transport_security,
     )
 
     @m.tool()
