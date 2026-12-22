@@ -25,7 +25,7 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from .. import draw
+from .. import draw, open_windows
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
@@ -43,6 +43,8 @@ Tools:
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
+  To bring an app forward (also from minimized or another desktop): open "AppName" with the exact app name from windows().
+- windows(): the real windows open on this Mac: app name, title, visible or not, side (left/right/center/full width) and display. Call it when the user asks what is open or names an app or window ("go to Rex", "the left one"); never guess app names from the picture.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
@@ -78,6 +80,11 @@ TOOLS = [
             },
             "required": ["lines"],
         },
+    ),
+    ToolSpec(
+        "windows",
+        "List the windows open on this Mac with their real app names, titles, visible or minimized, and side of the screen.",
+        {"type": "object", "properties": {}},
     ),
     ToolSpec(
         "find",
@@ -567,6 +574,7 @@ class LiveAgent:
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
+            "windows": self.tool_windows,
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -757,6 +765,11 @@ class LiveAgent:
         if p is None:
             return {"ok": False, "error": "no answer"}
         return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
+
+    async def tool_windows(self) -> dict:
+        if self.s.target_app:  # Private mode shares one app only: never list the others
+            return {"ok": False, "error": "Private mode shares only one app"}
+        return await asyncio.to_thread(open_windows.list_windows)
 
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])
