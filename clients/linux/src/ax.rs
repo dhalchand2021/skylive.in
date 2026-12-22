@@ -109,4 +109,28 @@ mod tests {
             Err("stale_target".into())
         );
     }
+
+    #[test]
+    fn identical_buttons_on_different_paths_are_ambiguous() {
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let mut bus = FakeBus::fixture();
+        let other = obj(":1.5", "/other");
+        bus.nodes.insert(other.clone(), bus.nodes[&obj(":1.5", "/go")].clone());
+        bus.nodes.get_mut(&obj(":1.5", "/w")).unwrap().1.push(other);
+        let mut ax = AtspiAx::new(bus, Box::new(Alive(HashMap::from([(10, 7)]))));
+        let roots = ax.tree(target, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (table, _) = element_table(&roots, target, [400, 300]);
+        let buttons: Vec<_> = table.iter().filter(|e| e.title.as_deref() == Some("Go")).collect();
+        assert_eq!(buttons.len(), 2);
+        for action in [AxAction::Press, AxAction::Focus, AxAction::Insert("text".into())] {
+            assert_eq!(ax.act(target, buttons[1], &action), Err("stale_target".into()));
+        }
+        assert!(ax.src.acted.is_empty());
+
+        // The same object reachable twice is still one target.
+        *ax.src.nodes.get_mut(&obj(":1.5", "/w")).unwrap().1.last_mut().unwrap() = obj(":1.5", "/go");
+        ax.tree(target, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        assert_eq!(ax.act(target, buttons[1], &AxAction::Press), Ok("ax-press"));
+        assert_eq!(ax.src.acted, vec![("press".into(), obj(":1.5", "/go"))]);
+    }
 }

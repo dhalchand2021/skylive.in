@@ -373,9 +373,13 @@ pub fn find<'a>(
     label: Option<&String>,
     rect: [i64; 4],
 ) -> Option<&'a Listed> {
-    listed
+    // The table has no bus or object path. Two controls can have the same
+    // description and bounds, especially when the toolkit omits extents.
+    let mut matches = listed
         .iter()
-        .find(|l| l.role == role && l.title.as_ref() == title && l.label.as_ref() == label && l.rect == rect)
+        .filter(|l| l.role == role && l.title.as_ref() == title && l.label.as_ref() == label && l.rect == rect);
+    let first = matches.next()?;
+    matches.all(|l| l.obj == first.obj).then_some(first)
 }
 
 #[cfg(test)]
