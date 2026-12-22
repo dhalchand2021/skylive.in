@@ -176,9 +176,7 @@ class VoicePipeline:
                 for ev in vad.feed(pcm, emit_speech=partial_due):
                     if ev.kind == "start":
                         if self.early:
-                            # Starts from the floor the VAD has learned, so a
-                            # fan heard before the request is not taken for voice.
-                            early = EarlyTranscriber(self.stt, rate, noise_db=vad.noise_db)
+                            early = EarlyTranscriber.from_vad(self.stt, vad)
                         fed = True  # this chunk is the VAD's pre-roll, not the pause
                         accept_partials = True
                         last_partial = time.monotonic()

@@ -281,6 +281,38 @@ def test_voice_pipeline_transcribes_the_final_during_the_hangover():
     assert len(stt.calls) == 1, stt.calls
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_short_request_can_transcribe_during_the_pause_but_waits_for_the_endpoint(resume):
+    # Three 30 ms chunks open the VAD. There may be no more speech after that.
+    speech, silence = voiced(30), quiet(30)
+    first = [speech] * 3 + [silence] * 9
+    rest = [speech] + [silence] * 17 if resume else [silence] * 8
+    calls = []
+
+    class ShortSTT:
+        async def transcribe(self, pcm, rate):
+            calls.append(pcm)
+            return "scroll down" if silence + speech in pcm else "scroll"
+
+    intents, finals = [], []
+    pipe = VoicePipeline(
+        ShortSTT(), None, partial_every_s=60, on_intent=intents.append, on_final=finals.append, early=True
+    )
+
+    async def chunks():
+        for chunk in first:
+            yield chunk, RATE
+        await asyncio.sleep(0)  # let the early recognition task start
+        assert calls == [b"".join(first)]
+        assert not intents and not finals
+        for chunk in rest:
+            yield chunk, RATE
+
+    asyncio.run(pipe.run(chunks()))
+    assert len(calls) == (2 if resume else 1)
+    assert intents == finals == (["scroll down"] if resume else ["scroll"])
+
+
 def test_nothing_is_planned_or_run_before_push_to_talk_is_released(monkeypatch):
     """The early transcript is ready while the talk keys are still held, but
     it only waits: no task, no plan, no command and no confirmation reaches

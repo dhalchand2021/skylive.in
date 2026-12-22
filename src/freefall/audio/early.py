@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 
 from .stt import STT, voice_stays_local
 from .utterance import SILENCE_DBFS
-from .vad import rms_dbfs
+from .vad import EnergyVAD, rms_dbfs
 
 MODES = ("auto", "on", "off")
 WINDOW_MS = 30
@@ -97,6 +97,12 @@ class EarlyTranscriber:
     _valid: bool = False  # only quiet audio arrived after the snapshot
     _task: asyncio.Task | None = None
     _rest: bytes = b""  # an incomplete window carried to the next chunk
+
+    @classmethod
+    def from_vad(cls, stt: STT, vad: EnergyVAD) -> EarlyTranscriber:
+        """The VAD's start event already confirms speech, even if the
+        entire request is in its pre-roll and only silence follows."""
+        return cls(stt, vad.rate, noise_db=vad.noise_db, _heard=True)
 
     @property
     def _window_bytes(self) -> int:
