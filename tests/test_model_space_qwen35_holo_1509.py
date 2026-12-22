@@ -58,3 +58,12 @@ def test_pixel_models_are_unchanged(spec):
 def test_config_override_still_wins():
     provider = get_provider("ollama:qwen3.5:4b", Config())
     assert coordinate_space(provider, "pixels") == PIXELS
+
+
+def test_nemotron_35_vl_points_on_norm1000_grid():
+    space = coordinate_space(get_provider("openai-compatible:nvidia/nemotron-3.5-super-vl-120b-a12b", Config()), "auto")
+    assert space == NORM1000
+    [cmd] = parse_all("click 544 976", width=1280, height=720, space=space)
+    assert isinstance(cmd, Command)
+    assert 0 <= cmd.args["x"] < 1280
+    assert 0 <= cmd.args["y"] < 720
