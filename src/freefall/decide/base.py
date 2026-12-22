@@ -30,6 +30,7 @@ __all__ = [
     "risk",
     "needs_replan",
     "MalformedDecision",
+    "target_match",
 ]
 
 
@@ -61,6 +62,7 @@ class Answer:
     latency_ms: float = 0.0
     backend: str = ""
     confidence: float | None = None  # choice confidence when the backend reports it (Decisions API)
+    evidence: str | None = None  # short reason for a choice, e.g. what the visible target showed
 
 
 @runtime_checkable
@@ -77,7 +79,7 @@ class Decider(Protocol):
     ) -> list[Answer]: ...
 
 
-# The five standard questions. Builders keep wording in one place
+# The standard questions. Builders keep wording in one place
 # so every backend sees identical instructions.
 
 
@@ -138,4 +140,20 @@ def needs_replan() -> Question:
             "(the screen changed in a way that makes the remaining steps wrong, e.g. a "
             "dialog, error, login wall or a different app appeared)?"
         ),
+    )
+
+
+def target_match(entity: str) -> Question:
+    return Question(
+        name="target_match",
+        kind="choice",
+        instructions=(
+            f"Expected entity: {entity}\n"
+            "Does the visible target (window title, chat or record header, recipient "
+            "field, and accessibility app state) match that entity named in the task? "
+            "Answer match if it clearly is that target, mismatch if the visible target "
+            "names someone or something else, and unsure if there is no visible target "
+            "header to verify."
+        ),
+        options=["match", "mismatch", "unsure"],
     )

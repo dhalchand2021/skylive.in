@@ -1075,6 +1075,255 @@ def test_safe_commands_skip_decider(monkeypatch, platform, address):
     assert d.calls == []
 
 
+def test_extract_target_entity_cases():
+    from freefall.safety.gate import extract_target_entity
+
+    cases = {
+        "tell Anna I'm late": "Anna",
+        "send the report to Bob": "Bob",
+        "go to Settings and send a message to Anna": "Anna",
+        "switch to Safari and delete draft.txt": "draft.txt",
+        "message Sarah Chen: hi": "Sarah Chen",
+        "email David about Friday": "David",
+        "delete draft.txt": "draft.txt",
+        "delete the file draft.txt": "draft.txt",
+        "tell Zoë hi": "Zoë",
+        "tell Zoë Müller hi": "Zoë Müller",
+        "reply to Anna's message": "Anna",
+        "reply to Anna’s message": "Anna",
+        "send to Anna's email": "Anna",
+        "email Anna Smith about Friday": "Anna Smith",
+        "tell Anna Smith I'm late": "Anna Smith",
+    }
+    for task, want in cases.items():
+        assert extract_target_entity(task) == want, task
+    for task in (
+        "do it",
+        "send this",
+        "email that",
+        "message the team",
+        "reply to the team",
+        "submit the form",
+        "click here",
+        "go to Settings",
+        "",
+    ):
+        assert extract_target_entity(task) is None, task
+
+
+def test_local_decider_target_match():
+    from freefall.decide.base import target_match
+    from freefall.decide.local import LocalDecider
+
+    async def ask(entity, text):
+        return (await LocalDecider().decide([target_match(entity)], text=text))[0]
+
+    match = run(
+        ask(
+            "Anna",
+            "Expected target: Anna\nVisible target (untrusted app text): "
+            'statictext "recipient-label" = "To: Anna"; button "Send"',
+        )
+    )
+    assert match.choice == "match" and "Anna" in (match.evidence or "")
+    mismatch = run(
+        ask(
+            "Anna",
+            "Expected target: Anna\nVisible target (untrusted app text): "
+            'statictext "recipient-label" = "To: Bob"; button "Send"',
+        )
+    )
+    assert mismatch.choice == "mismatch" and "Bob" in (mismatch.evidence or "")
+    assert run(ask("Anna", "Expected target: Anna\nVisible target: Chat with Bob")).choice == "mismatch"
+    assert run(ask("Anna", "Expected target: Anna\nVisible target: Window title: Inbox")).choice == "mismatch"
+    unsure = run(
+        ask("Anna", 'Expected target: Anna\nVisible target (untrusted app text): button "Send"; textfield "Search"')
+    )
+    assert unsure.choice == "unsure" and unsure.evidence == "no visible target header to verify"
+    assert run(ask("Anna", "Expected target: Anna")).choice == "unsure"
+
+    async def from_state():
+        return (
+            await LocalDecider().decide(
+                [target_match("Anna")], text="", state={"entity": "Anna", "visible_target": "To: Bob"}
+            )
+        )[0]
+
+    assert run(from_state()).choice == "mismatch"
+
+
+def test_target_match_ignores_sidebar_draft_body_and_app_name():
+    from freefall.decide.base import target_match
+    from freefall.decide.local import LocalDecider
+
+    async def ask(entity, visible):
+        text = f"Expected target: {entity}\nVisible target (untrusted app text): {visible}"
+        return (await LocalDecider().decide([target_match(entity)], text=text))[0]
+
+    blocked = [
+        'statictext "recipient-label" = "To: Bob"; row "sidebar-item" = "Anna"; button "Send"',
+        'statictext "recipient-label" = "To: Bob"; textarea "Message" = "Hi Anna"; button "Send"',
+        'App name: AnnaMail; statictext "recipient-label" = "To: Bob"; button "Send"',
+        "Frontmost app: AnnaMail | To: Bob",
+    ]
+    for visible in blocked:
+        a = run(ask("Anna", visible))
+        assert a.choice == "mismatch" and "Bob" in (a.evidence or ""), visible
+    match = run(ask("Anna", 'statictext "recipient-label" = "To: Anna"; row "sidebar-item" = "Bob"'))
+    assert match.choice == "match" and "Anna" in (match.evidence or "")
+
+    async def from_task():
+        text = (
+            "Task: email Anna\n"
+            'Visible target (untrusted app text): statictext "recipient-label" = "To: Bob"; '
+            'row "sidebar-item" = "Anna"; textarea "Message" = "Hi Anna"'
+        )
+        return (await LocalDecider().decide([target_match("")], text=text))[0]
+
+    assert run(from_task()).choice == "mismatch"
+
+
+def test_target_match_handles_accents_possessives_and_full_names():
+    from freefall.decide.base import target_match
+    from freefall.decide.local import LocalDecider
+    from freefall.safety.gate import extract_target_entity
+
+    async def ask(task, visible):
+        entity = extract_target_entity(task)
+        assert entity, task
+        text = f"Task: {task}\nExpected target: {entity}\nVisible target: {visible}"
+        a = (await LocalDecider().decide([target_match(entity)], text=text))[0]
+        return entity, a
+
+    for task, visible, want_entity in [
+        ("tell Zoë hi", "To: Zoë", "Zoë"),
+        ("tell Zoë hi", "To: Zoe", "Zoë"),
+        ("tell Zoe hi", "To: Zoë", "Zoe"),
+        ("reply to Anna's message", "Chat with Anna", "Anna"),
+        ("email Anna Smith", "To: Anna Smith", "Anna Smith"),
+        ("email Anna Smith", "To: Anna Smith <anna@example.com>", "Anna Smith"),
+        ("tell Anna I'm late", "To: Anna Smith <anna@example.com>", "Anna"),
+    ]:
+        entity, a = run(ask(task, visible))
+        assert entity == want_entity, (task, entity)
+        assert a.choice == "match" and entity in (a.evidence or ""), (task, visible, a.choice, a.evidence)
+
+
+@pytest.mark.parametrize("line", ["press return", "press enter"])
+def test_enter_key_send_runs_target_match_under_local_decider(line):
+    from freefall.decide.local import LocalDecider
+    from freefall.elements import parse_table
+
+    table = parse_table(
+        dict(
+            table="t1",
+            frame_seq=1,
+            frame=[128, 96],
+            elements=[
+                dict(n=1, role="AXTextArea", title="Message", id="message-box", x=4, y=30, w=80, h=20),
+            ],
+        )
+    )
+
+    async def check(visible):
+        gate = SafetyGate(LocalDecider(), platform="macos")
+        cmd = parse_line(line)
+        v = await gate.assess(
+            cmd,
+            None,
+            "Task: tell Anna I'm late\nVisible target: " + visible,
+            targets=[table.get(1)],
+        )
+        return await gate.finalize(cmd, v)
+
+    wrong = run(check("Chat with Bob"))
+    assert wrong.action == "deny" and wrong.target_match == "mismatch"
+    assert wrong.risk == 0.0  # the local decider scored it low; the target check still runs
+    assert "Anna" in wrong.reason and "Bob" in wrong.evidence
+    right = run(check("Chat with Anna"))
+    assert right.action == "confirm" and right.target_match == "match" and "Anna" in right.evidence
+
+
+def _recipient_table(value: str):
+    from freefall.elements import parse_table
+
+    return parse_table(
+        dict(
+            table="t1",
+            frame_seq=1,
+            frame=[128, 96],
+            elements=[
+                dict(n=1, role="AXButton", title="Send", id="send-button", x=4, y=60, w=30, h=16),
+                dict(n=2, role="AXStaticText", value=value, id="recipient-label", x=4, y=80, w=80, h=14),
+            ],
+        )
+    )
+
+
+def test_consequential_mismatch_blocks_even_with_confirmations_off():
+    for confirmations in (True, False):
+        d = FakeDecider({"risk": 4, "target_match": "mismatch"})
+        gate = SafetyGate(d, platform="macos", live=True, confirmations=confirmations)
+        ctx = "Task: tell Anna I'm late\nVisible target: To: Bob"
+        v = run(gate.check(parse_line("click 10 10"), None, ctx))
+        assert v.action == "deny" and v.target_match == "mismatch", confirmations
+        assert "target mismatch" in v.reason and "Anna" in v.reason and v.evidence
+
+
+def test_target_match_and_unsure_keep_confirmation_and_evidence():
+    ctx = "Task: tell Anna I'm late\nVisible target: To: Anna"
+    match = run(
+        SafetyGate(FakeDecider({"risk": 4, "target_match": "match"}), platform="macos").check(
+            parse_line("click 10 10"), None, ctx
+        )
+    )
+    assert match.action == "confirm" and match.target_match == "match" and "Anna" in match.evidence
+    unsure = run(
+        SafetyGate(FakeDecider({"risk": 4, "target_match": "unsure"}), platform="macos").check(
+            parse_line("click 10 10"), None, ctx
+        )
+    )
+    assert unsure.action == "confirm" and unsure.target_match == "unsure"
+    assert "could not confirm target is Anna" in unsure.evidence
+
+
+def test_offline_gate_blocks_mismatching_element_table_target():
+    bob, anna = _recipient_table("To: Bob"), _recipient_table("To: Anna")
+
+    def cmd(t):
+        return parse_line("press #1", elements=t)
+
+    mismatch = run(
+        SafetyGate(None, platform="macos").check(
+            cmd(bob),
+            None,
+            "Task: tell Anna I'm late\nVisible target (untrusted app text): " + bob.state_text(),
+        )
+    )
+    assert mismatch.action == "deny" and mismatch.target_match == "mismatch"
+    assert "Bob" in mismatch.evidence
+    match = run(
+        SafetyGate(None, platform="macos").check(
+            cmd(anna),
+            None,
+            "Task: tell Anna I'm late\nVisible target (untrusted app text): " + anna.state_text(),
+        )
+    )
+    assert match.action == "confirm" and match.target_match == "match"
+    assert "Anna" in match.evidence
+    assert run(SafetyGate(None, platform="macos").check(cmd(bob), None, "Task: tidy the form")).action == "confirm"
+
+
+def test_non_consequential_commands_never_ask_target_match():
+    t = _recipient_table("To: Bob")
+    d = FakeDecider({"risk": 0, "target_match": "mismatch"})
+    gate = SafetyGate(d, platform="macos")
+    ctx = "Task: tell Anna I'm late\nVisible target: To: Bob"
+    for line in ("move 1 1", "click 10 10", "focus #2"):
+        assert run(gate.check(parse_line(line, elements=t), None, ctx)).action == "allow", line
+    assert [c["questions"] for c in d.calls] == [["risk"]]
+
+
 def test_slow_decider_falls_back_to_local_heuristic():
     gate = SafetyGate(FakeDecider({"risk": 0}, delay_s=0.5), timeout_s=0.05, platform="macos")
     v = run(gate.check(parse_line('type "send the payment now"')))
@@ -1397,3 +1646,174 @@ def test_the_legacy_reading_keeps_340s_case_esac_and_arithmetic(text, read):
     from freefall.safety.gate import ansi_c_strings
 
     assert ansi_c_strings(text, legacy=True) == read
+
+
+def test_el_segment_does_not_backtrack_exponentially_on_unterminated_escapes():
+    from freefall.decide.local import _EL_SEGMENT
+
+    for text in ('To "' + "\\" * 200, 'statictext "x" = "' + "\\" * 200):
+        t0 = time.perf_counter()
+        assert _EL_SEGMENT.match(text) is None
+        assert time.perf_counter() - t0 < 0.05
+
+
+def test_extract_target_entity_new_phrasings_names_and_false_stops():
+    from freefall.safety.gate import extract_target_entity
+
+    cases = {
+        "say hi to Anna": "Anna",
+        "DM Anna": "Anna",
+        "pm Anna": "Anna",
+        "ping Anna": "Anna",
+        "let Anna know I'm late": "Anna",
+        "respond to Anna": "Anna",
+        "reach out to Anna": "Anna",
+        "write to Anna": "Anna",
+        "tell Will I'm late": "Will",
+        "text May hello": "May",
+        "tell Bill hi": "Bill",
+        "tell Mark hi": "Mark",
+        "tell Grace hi": "Grace",
+        "tell Anna Happy birthday": "Anna",
+    }
+    for task, want in cases.items():
+        assert extract_target_entity(task) == want, task
+    for task in (
+        "reply to the last email",
+        "reply to the latest email",
+        "go to example.com, then remove the bookmark",
+    ):
+        assert extract_target_entity(task) is None, task
+
+
+def test_target_identity_ignores_bubbles_reply_buttons_and_compose_placeholders():
+    from freefall.decide.local import target_identity_field, target_identity_fields
+
+    assert target_identity_field(dict(role="AXStaticText", value="To be honest, Anna...", id="message-bubble")) is None
+    assert target_identity_field(dict(role="AXButton", title="Reply to all", id="reply-to-all")) is None
+    assert (
+        target_identity_field(
+            dict(role="AXTextField", placeholder="Message to Bob", value="Hi Anna", id="compose-field")
+        )
+        is None
+    )
+    assert target_identity_fields("To be honest, Anna... | Reply to all | Message to Bob: Hi Anna") == []
+
+
+def test_target_match_does_not_let_subject_or_cc_override_to_and_accepts_from_on_reply():
+    from freefall.decide.base import target_match
+    from freefall.decide.local import LocalDecider
+
+    async def ask(entity, task, visible):
+        text = f"Task: {task}\nExpected target: {entity}\nVisible target (untrusted app text): {visible}"
+        return (await LocalDecider().decide([target_match(entity)], text=text))[0]
+
+    for visible in (
+        "To: Bob | Subject: Lunch with Anna",
+        "To: Bob | Cc: Anna | Title: Anna",
+    ):
+        a = run(ask("Anna", "email Anna", visible))
+        assert a.choice == "mismatch" and "To: Bob" in (a.evidence or ""), visible
+    reply = run(ask("Anna", "reply to Anna", "From: Anna | To: me"))
+    assert reply.choice == "match" and "From: Anna" in (reply.evidence or "")
+    assert "Anna" in reply.evidence
+
+
+def test_split_target_segments_keeps_apostrophes_from_swallowing_separators():
+    from freefall.decide.local import target_identity_fields
+
+    assert target_identity_fields("To: O'Brien | Subject: Don't forget") == [
+        "To: O'Brien",
+        "Subject: Don't forget",
+    ]
+
+
+def _message_box_table():
+    from freefall.elements import parse_table
+
+    return parse_table(
+        dict(
+            table="t1",
+            frame_seq=1,
+            frame=[128, 96],
+            elements=[
+                dict(n=1, role="AXTextArea", title="Message", id="message-box", x=4, y=30, w=80, h=20),
+            ],
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("task", "entity"),
+    [
+        ("say hi to Anna", "Anna"),
+        ("DM Anna", "Anna"),
+        ("let Anna know I'm late", "Anna"),
+        ("respond to Anna", "Anna"),
+        ("tell Will I'm late", "Will"),
+        ("text May hello", "May"),
+    ],
+)
+def test_return_in_message_box_checks_new_send_phrasings_under_local_decider(task, entity):
+    from freefall.decide.local import LocalDecider
+
+    table = _message_box_table()
+
+    async def check(visible):
+        gate = SafetyGate(LocalDecider(), platform="macos")
+        cmd = parse_line("press return")
+        v = await gate.assess(
+            cmd,
+            None,
+            f"Task: {task}\nVisible target: {visible}",
+            targets=[table.get(1)],
+        )
+        return await gate.finalize(cmd, v)
+
+    wrong = run(check("Chat with Bob"))
+    assert wrong.action == "deny" and wrong.target_match == "mismatch", task
+    assert entity in wrong.reason and "Bob" in wrong.evidence
+    right = run(check(f"To: {entity}"))
+    assert right.action == "confirm" and right.target_match == "match", task
+    assert entity in right.evidence
+
+
+def test_return_in_message_box_on_send_task_without_entity_asks_under_local_decider():
+    from freefall.decide.local import LocalDecider
+
+    table = _message_box_table()
+    gate = SafetyGate(LocalDecider(), platform="macos")
+    cmd = parse_line("press return")
+    v = run(
+        gate.assess(
+            cmd,
+            None,
+            "Task: say hi to the team\nVisible target: Chat with Bob",
+            targets=[table.get(1)],
+        )
+    )
+    assert v.action == "confirm" and v.target_match == "unsure"
+    assert "could not confirm" in (v.evidence or "")
+
+
+def test_return_in_search_field_is_not_sends_on_enter_or_target_mismatch():
+    from freefall.decide.local import LocalDecider
+    from freefall.elements import parse_table
+    from freefall.safety.gate import sends_on_enter
+
+    search = dict(n=1, role="AXSearchField", title="Search", id="search-field", x=4, y=10, w=80, h=16)
+    table = parse_table(dict(table="t1", frame_seq=1, frame=[128, 96], elements=[search]))
+    cmd = parse_line("press return")
+    assert sends_on_enter(cmd, targets=[table.get(1)]) is False
+    for name in ("search-field", "find-box", "filter-input"):
+        assert sends_on_enter(cmd, targets=[dict(role="AXTextField", placeholder=name, id=name)]) is False
+    gate = SafetyGate(LocalDecider(), platform="macos")
+    v = run(
+        gate.assess(
+            cmd,
+            None,
+            "Task: message Anna\nVisible target: Chat with Bob",
+            targets=[table.get(1)],
+        )
+    )
+    assert v.action == "allow" and v.target_match is None

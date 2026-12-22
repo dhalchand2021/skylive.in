@@ -481,6 +481,64 @@ def test_confirmation_approval_and_task_events(monkeypatch):
     asyncio.run(run())
 
 
+def test_target_mismatch_replans_and_confirmation_shows_match_evidence(monkeypatch):
+    from freefall.decide.base import Answer
+
+    class SequenceDecider(FakeDecider):
+        def __init__(self):
+            super().__init__({"risk": 4, "step_done": 0.9})
+            self.choices = ["mismatch", "match"]
+
+        async def decide(self, questions, **kwargs):
+            if questions and questions[0].name == "target_match":
+                self.calls.append({"questions": ["target_match"], "text": kwargs.get("text", ""), "images": 0})
+                return [Answer("target_match", "choice", choice=self.choices.pop(0), backend="fake")]
+            return await super().decide(questions, **kwargs)
+
+    decider = SequenceDecider()
+    planner = FakeProvider(script=['press return\ndone "ok"\n', 'press return\ndone "sent"\n'], chunk=5)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: decider)
+
+    async def run():
+        async with client("background") as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="tell Anna I'm late")
+            await until(ws, "computer.safety.finished", outcome="block")
+            q = await until(ws, "confirm.request")
+            assert "press return" in q["summary"] and "Anna" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=True)
+            for want in ("press return", 'done "sent"'):
+                c = (await until(ws, "computer.commands"))["cmds"][0]
+                assert c["line"] == want
+                await ack(ws, c)
+                if want == "press return":
+                    # The send changed the screen: done is accepted.
+                    await ws.send(frame(18, "red"))
+                    await send(ws, "media.frame.meta", seq=18, display=7)
+            await until(ws, "task.updated", state="done")
+            assert [c["questions"] for c in decider.calls].count(["target_match"]) == 2
+            ctx2 = planner.calls[1]["messages"][1].content
+            assert "target mismatch" in ctx2 and "Anna" in ctx2
+            assert "Switch to the right target" in ctx2
+
+    asyncio.run(run())
+
+
+def test_target_context_caps_untrusted_ax_focus_title_length():
+    from types import SimpleNamespace
+
+    from freefall.server.dispatch import SessionBrain
+
+    b = SessionBrain.__new__(SessionBrain)
+    long_title = "Chat with " + "A" * 10_000
+    b.executor = SimpleNamespace(s=SimpleNamespace(state={"ax_focus": {"title": long_title}}))
+    ctx = b.target_context()
+    assert ctx and len(ctx) <= 200
+    assert "A" * 500 not in ctx
+
+
 def test_malformed_media_does_not_end_session():
     async def run():
         async with client() as (ws, s):

@@ -15,6 +15,7 @@ from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..decide.local import target_identity_fields
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -178,13 +179,16 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        summary = what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else "")
+        if verdict.evidence:
+            summary = f"{summary} ({verdict.evidence})"
         approved = await s.request(
             key,
             "confirm.request",
             60,
             confirm_id=key,
             cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+            summary=summary,
             countdown_s=60,
         )
         await s.label("Working")
@@ -502,6 +506,25 @@ class SessionBrain(Brain):
             el["dialog"] = context
         return el
 
+    def target_context(self):
+        """Visible target-identity fields reported in client state: the
+        window title and a focused header/recipient text that carries a
+        target name. The app name itself is never a target field."""
+        state = self.executor.s.state
+        parts = []
+        title = state.get("window_title") or state.get("window")
+        if isinstance(title, str) and title.strip():
+            parts.append(f"Window title: {title.strip()[:200]}")
+        focus = state.get("ax_focus")
+        if isinstance(focus, dict):
+            title = focus.get("title")
+            if isinstance(title, str) and title.strip():
+                # Untrusted app text: bound it before parsing target fields.
+                for field in target_identity_fields(title.strip()[:200]):
+                    if field not in parts:
+                        parts.append(field)
+        return " | ".join(parts)
+
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each
@@ -560,10 +583,16 @@ class SessionBrain(Brain):
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
-            self.interrupt("command rejected")
+            mismatch = bool(timing.extra.get("target_mismatch"))
+            if not mismatch:
+                self.interrupt("command rejected")
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif mismatch:
+                # The mismatch already asked the brain to replan on the next
+                # frame; keep the session alive for it.
+                pass
             elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.

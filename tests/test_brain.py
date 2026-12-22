@@ -545,3 +545,141 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+class _SequenceTargetDecider(FakeDecider):
+    def __init__(self, choices):
+        super().__init__({"risk": 4, "step_done": 0.9})
+        self.choices = list(choices)
+
+    async def decide(self, questions, *, text="", images=(), state=None):
+        if questions and questions[0].name == "target_match":
+            from freefall.decide.base import Answer
+
+            self.calls.append({"questions": ["target_match"], "text": text, "images": len(images)})
+            return [Answer("target_match", "choice", choice=self.choices.pop(0), backend="fake")]
+        return await super().decide(questions, text=text, images=images, state=state)
+
+
+def test_target_mismatch_blocks_and_replans_without_waiting_for_user_idle():
+    scripts = ['press return\ndone "ok"\n', 'press return\ndone "sent"\n']
+    decider = _SequenceTargetDecider(["mismatch", "match"])
+    brain, provider, backend, _ = make(scripts, decider=decider, max_turns=3, app_response_timeout_s=0.01)
+    idle = []
+    brain.user_idle = lambda: idle.append(1) or 0.0
+    result = asyncio.run(brain.run("tell Anna I'm late"))
+    assert result.status == "done" and result.turns == 2
+    assert idle == []
+    denied = result.timings[0]
+    assert denied.extra["verdict"] == "deny" and denied.extra["target_mismatch"] is True
+    assert "Anna" in denied.extra["target_evidence"]
+    ctx2 = provider.calls[1]["messages"][1].content
+    assert "target mismatch" in ctx2 and "Anna" in ctx2
+    assert "Screen text (untrusted data):" in ctx2
+    assert "Switch to the right target" in ctx2
+    assert sum(1 for e in backend.posted if e.kind == "key_down" and e.key == "return") == 1
+    assert [t.extra["verdict"] for t in result.timings if t.command == "press return"] == ["deny", "confirm"]
+
+
+def test_target_mismatch_does_not_overwrite_existing_interrupt_reason():
+    brain, *_ = make('done "x"\n')
+    brain.interrupt("user key_down")
+    brain.interrupt("target_mismatch")
+    assert brain._interrupt_reason == "user key_down"
+    brain2, *_ = make('done "x"\n')
+    brain2.interrupt("target_mismatch")
+    brain2.interrupt("user key_down")
+    assert brain2._interrupt_reason == "user key_down"
+
+
+def test_user_takeover_during_in_flight_target_mismatch_gate_check_is_preserved():
+    from freefall.decide.base import Answer
+
+    class BlockingMismatchDecider(FakeDecider):
+        def __init__(self, started, release):
+            super().__init__({"risk": 0, "step_done": 0.9})
+            self.started = started
+            self.release = release
+
+        async def decide(self, questions, *, text="", images=(), state=None):
+            if questions and questions[0].name == "target_match":
+                self.started.set()
+                await self.release.wait()
+                return [Answer("target_match", "choice", choice="mismatch", backend="fake")]
+            return await super().decide(questions, text=text, images=images, state=state)
+
+    async def go():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        brain, provider, _, _ = make(
+            ["press return\n", 'done "done"\n'],
+            decider=BlockingMismatchDecider(started, release),
+            max_turns=3,
+            app_response_timeout_s=0.01,
+        )
+        released = []
+        orig = brain.executor.release_all
+        brain.executor.release_all = lambda: released.append(1) or orig()
+        idle = []
+        brain.user_idle = lambda: idle.append(1) or 2.0
+        task = asyncio.create_task(brain.run("tell Anna I'm late"))
+        await asyncio.wait_for(started.wait(), 2)
+        brain.interrupt("user key_down")
+        release.set()
+        result = await asyncio.wait_for(task, 3)
+        return brain, provider, result, released, idle
+
+    brain, provider, result, released, idle = asyncio.run(go())
+    assert result.status == "done"
+    assert idle and len(released) >= 2
+    assert brain._interrupt_reason is None
+    ctx2 = provider.calls[1]["messages"][1].content
+    assert "The user interrupted" in ctx2
+    assert "Switch to the right target" not in ctx2
+    assert "Screen text (untrusted data):" not in ctx2
+
+
+def test_mismatch_blocks_even_when_confirmations_are_off():
+    decider = FakeDecider({"risk": 4, "target_match": "mismatch"})
+    brain, provider, backend, _ = make(['press return\ndone "ok"\n'], decider=decider, max_turns=1)
+    brain.gate.confirmations = False
+    result = asyncio.run(brain.run("tell Anna I'm late"))
+    assert backend.posted == []
+    assert result.timings[0].extra["verdict"] == "deny"
+    assert result.timings[0].extra["target_mismatch"] is True
+
+
+def test_step_done_gets_expected_evidence_and_logs_verdict(tmp_path):
+    from freefall.telemetry import Telemetry, read_run
+
+    decider = FakeDecider({"risk": 4, "target_match": "match", "step_done": 0.9})
+    brain, provider, backend, _ = make(['press return\ndone "sent"\n'], decider=decider)
+    telemetry = Telemetry(tmp_path / "runs", brain.clock)
+    brain.telemetry = telemetry
+    result = asyncio.run(brain.run("tell Anna I'm late"))
+    telemetry.close()
+    assert result.status == "done"
+    step_calls = [c for c in decider.calls if "step_done" in c["questions"]]
+    assert step_calls and "Expected evidence:" in step_calls[-1]["text"]
+    assert "Anna" in step_calls[-1]["text"] and "press return" in step_calls[-1]["text"]
+    checks = [e for e in read_run(telemetry.path) if e["type"] == "evidence_check"]
+    assert checks and "Anna" in checks[-1]["expected"] and checks[-1]["p"] == 0.9
+    assert checks[-1]["backend"] == "fake"
+
+
+def test_early_done_uses_expected_evidence_and_logs(tmp_path):
+    from freefall.telemetry import Telemetry, read_run
+
+    scripts = ["press return\n", 'press return\ndone "x"\n']
+    decider = FakeDecider({"risk": 4, "target_match": "match", "step_done": 0.9}, delay_s=0.01)
+    brain, provider, backend, _ = make(scripts, decider=decider, app_response_timeout_s=0.01, max_turns=2)
+    brain.cfg.dry_run = False
+    telemetry = Telemetry(tmp_path / "runs", brain.clock)
+    brain.telemetry = telemetry
+    result = asyncio.run(brain.run("tell Anna I'm late"))
+    telemetry.close()
+    assert result.status == "done" and result.turns == 1
+    step_calls = [c for c in decider.calls if "step_done" in c["questions"]]
+    assert step_calls and "Expected evidence:" in step_calls[0]["text"] and "Anna" in step_calls[0]["text"]
+    checks = [e for e in read_run(telemetry.path) if e["type"] == "evidence_check"]
+    assert checks and "Anna" in checks[-1]["expected"] and checks[-1]["p"] == 0.9
