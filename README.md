@@ -113,7 +113,8 @@ make doctor                   # what is missing, and how to fix it, in plain wor
 ```
 
 To test provider access, run `freefall doctor --ping`. This sends a short text request to each
-supported provider with a key and may incur charges. It uses your configured model for a matching
+supported provider with a key and may incur charges. A doctor ping is cancelled after 60 seconds;
+a timeout leaves model access unverified. It uses your configured model for a matching
 text provider and defaults for the others. To test just one model, use
 `freefall doctor --ping --ping-spec gemini:YOUR_MODEL_ID`. A ping that returns no text within
 20 tokens is inconclusive about model access and appears as a failed check.
