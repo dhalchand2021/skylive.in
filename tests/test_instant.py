@@ -776,6 +776,10 @@ def test_instant_open_not_found_falls_back_to_planner_in_live_mode(monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == 'open "某小众工具"'
             await ack(ws, c, ok=False, error="open_not_found: app not found")
+            await until(ws, "computer.label.updated", label="Thinking")
+            done_cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert done_cmd["line"] == 'done "opened via icon"'
+            await ack(ws, done_cmd)
             done = await until(ws, "task.updated", state="done")
             assert done["title"] == "打开某小众工具"
             await asyncio.wait_for(s.job, 1)
