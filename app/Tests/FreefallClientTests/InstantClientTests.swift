@@ -282,4 +282,88 @@ import Testing
         let key = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
         #expect(UserInputTap.observe(.keyDown, key, time: 1)?.x == nil)
     }
+
+    @Test func aLinkedAppBundleMatchesItsRunningCopy() throws {
+        // /Applications/Safari.app is a link to where the running Safari reports its bundle.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let real = dir.appendingPathComponent("Real/Safari.app"), link = dir.appendingPathComponent("Safari.app")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(Executor.sameBundle(link, real))
+        #expect(Executor.sameBundle(URL(fileURLWithPath: link.path + "/"), real))
+        #expect(!Executor.sameBundle(link, dir.appendingPathComponent("Real/Other.app")))
+    }
+
+    @Test func aRelativeLinkedAppBundleMatchesItsRunningCopy() throws {
+        // The real Safari link is relative: ../System/Cryptexes/App/System/Applications/Safari.app
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let apps = dir.appendingPathComponent("Applications"), real = dir.appendingPathComponent("System/Safari.app")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+        let link = apps.appendingPathComponent("Safari.app")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "../System/Safari.app")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(Executor.sameBundle(link, real))
+        #expect(Executor.bundlePath(link) == Executor.bundlePath(real))
+    }
+
+    /// The picker carried through `open`: the key after a Background open
+    /// goes to the process the picker chose, in either listing order.
+    @Test func aKeyAfterOpeningALinkedAppGoesToThePickedProcess() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let real = dir.appendingPathComponent("System/Safari.app"), link = dir.appendingPathComponent("Safari.app")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "System/Safari.app")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func keyAfterOpen(_ apps: [(bundle: URL?, pid: pid_t)]) -> (ExecOutcome, RecordingPoster) {
+            let poster = RecordingPoster()
+            let e = Executor(mode: .background, poster: poster)
+            e.preferAX = false
+            e.launchWait = 0.1
+            e.resolveOpen = { _ in .app(path: link.path) }
+            e.performOpen = { _, _ in nil }
+            e.runningPID = { Executor.pickPID($0, apps) }
+            _ = e.execute(.open(target: "Safari"), mapping: nil)
+            return (e.execute(.press(keys: ["7"]), mapping: nil), poster)
+        }
+        let both: [(bundle: URL?, pid: pid_t)] = [(real, 1), (link, 2)]
+        let linkedOnly: [(bundle: URL?, pid: pid_t)] = [(nil, 9), (real, 1)]
+        for (apps, pid) in [(both, pid_t(2)), (both.reversed(), 2), (linkedOnly, 1), (linkedOnly.reversed(), 1)] {
+            let (key, poster) = keyAfterOpen(apps)
+            #expect(key.ok && key.via == "pid-events")
+            #expect(!poster.log.isEmpty && poster.log.allSatisfy { $0.1 == .process(pid) })
+        }
+        // Two processes behind the link, none exact: the key is refused, sent nowhere.
+        let copy = dir.appendingPathComponent("Copy.app")
+        try FileManager.default.createSymbolicLink(atPath: copy.path, withDestinationPath: "System/Safari.app")
+        let ambiguous: [(bundle: URL?, pid: pid_t)] = [(real, 1), (copy, 3)]
+        for apps in [ambiguous, ambiguous.reversed()] {
+            let (key, poster) = keyAfterOpen(apps)
+            #expect(!key.ok && key.error == "no_target_app" && poster.log.isEmpty)
+        }
+    }
+
+    @Test func theFollowUpKeyGoesToTheSameProcessWhateverTheListingOrder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let real = dir.appendingPathComponent("System/Safari.app"), link = dir.appendingPathComponent("Safari.app")
+        let copy = dir.appendingPathComponent("Copy.app")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "System/Safari.app")
+        try FileManager.default.createSymbolicLink(atPath: copy.path, withDestinationPath: "System/Safari.app")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let running: [(bundle: URL?, pid: pid_t)] = [(real, 1), (link, 2)]
+        for apps in [running, running.reversed()] {
+            // The exact path wins over a copy that only matches through the link.
+            #expect(Executor.pickPID(link.path, apps) == 2)
+            #expect(Executor.pickPID(real.path, apps) == 1)
+            // Two processes behind the link and no exact match: no guess.
+            #expect(Executor.pickPID(copy.path, apps) == nil)
+        }
+        // One process behind the link: the macOS 26 Safari case.
+        let single: [[(bundle: URL?, pid: pid_t)]] = [[(real, 1)], [(nil, 9), (real, 1)], [(real, 1), (nil, 9)]]
+        for apps in single {
+            #expect(Executor.pickPID(link.path, apps) == 1)
+        }
+    }
 }

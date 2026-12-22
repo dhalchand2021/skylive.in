@@ -752,7 +752,7 @@ public final class Executor {
     func isTargetApp(_ path: String) -> Bool {
         guard let t = targetApp?.lowercased() else { return true }
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        if let running = Apps.find(t)?.bundleURL?.standardizedFileURL, running == url { return true }
+        if let running = Apps.find(t)?.bundleURL, Executor.sameBundle(running, url) { return true }
         if url.deletingPathExtension().lastPathComponent.lowercased() == t { return true }
         return Bundle(url: url)?.bundleIdentifier?.lowercased() == t
     }
@@ -829,7 +829,7 @@ public final class Executor {
         }
         var observed = ["open": kind]
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
-           let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
+           let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleURL, Executor.sameBundle(bundle, URL(fileURLWithPath: path)) {
             observed["opened_app"] = app.localizedName
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
@@ -865,9 +865,30 @@ public final class Executor {
 
     /// The running process for an app bundle path. Replaceable in tests.
     public var runningPID: (String) -> pid_t? = { path in
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
+        Executor.pickPID(path, NSWorkspace.shared.runningApplications.map { ($0.bundleURL, $0.processIdentifier) })
     }
+
+    /// An exact bundle path wins; the link-resolved path counts only when it
+    /// names one process, so which app gets the next key never depends on
+    /// the order macOS lists running apps in.
+    static func pickPID(_ path: String, _ apps: [(bundle: URL?, pid: pid_t)]) -> pid_t? {
+        let url = URL(fileURLWithPath: path)
+        if let exact = apps.first(where: { $0.bundle?.standardizedFileURL.path == url.standardizedFileURL.path }) {
+            return exact.pid
+        }
+        let target = bundlePath(url)
+        let linked = apps.filter { $0.bundle.map { bundlePath($0) == target } ?? false }
+        return linked.count == 1 ? linked[0].pid : nil
+    }
+
+    /// Whether two bundle paths name the same app, links resolved: on recent
+    /// macOS /Applications/Safari.app is a link into the Safari cryptex, and
+    /// the running Safari reports its bundle at the link's target, so a plain
+    /// comparison never matched and Background keys after `open "Safari"`
+    /// came back as no_target_app.
+    static func sameBundle(_ a: URL, _ b: URL) -> Bool { bundlePath(a) == bundlePath(b) }
+
+    static func bundlePath(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
 
     /// The app a Background `open` launched that was not in the running list
     /// yet (bundle path); nil once found, or after a click names another app.
