@@ -230,11 +230,13 @@ public final class ClientSession {
             return bundle
         }
         executor.targetBrowser = browser
-        // Private Drive types only while the app capture is bound to is in front.
-        executor.boundTarget = { [weak self] in
+        // Private mode keeps actions and dry-run element checks bound to the captured process.
+        let boundTarget: () -> ProcessIdentity? = { [weak self] in
             guard let self, self.config.isPrivate else { return nil }
             return self.capturer?.bound
         }
+        executor.boundTarget = boundTarget
+        simulation.boundTarget = boundTarget
         simulation.targetBrowser = browser
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
@@ -620,7 +622,9 @@ public final class ClientSession {
 
     func targetFrontmost() -> Bool {
         if let check = targetFrontmostCheck { return check() }
-        guard let t = config.targetApp, let pid = Apps.find(t)?.processIdentifier else { return false }
+        guard let t = config.targetApp else { return false }
+        let bound = config.isPrivate ? capturer?.bound : nil
+        guard let pid = AXSearch.app(target: t, bound: bound)?.processIdentifier else { return false }
         return Apps.frontmost?.processIdentifier == pid
     }
 
@@ -838,7 +842,8 @@ public final class ClientSession {
         let front = Apps.frontmost
         let p = Displays.pointer
         guard !busy || force else { return }
-        let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
+        let bound = config.isPrivate ? capturer?.bound : nil
+        let targetPID = config.targetApp.flatMap { AXSearch.app(target: $0, bound: bound)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
         // What Space or Return would press, for the brain's safety gate: read
@@ -850,7 +855,7 @@ public final class ClientSession {
         // command may have made stale, however late the read arrives.
         if AXPermission.trusted, !readingFocus {
             readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+            let app = AXSearch.app(target: config.targetApp, bound: bound)
             let after = lastRanCmd
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
@@ -1157,13 +1162,14 @@ public final class ClientSession {
             return
         }
         let target = config.targetApp
+        let bound = config.isPrivate ? capturer?.bound : nil
         let free = spec.shape == .answer && spec.nums.isEmpty && element == nil
         let center = CGPoint(x: place.rect.midX, y: place.rect.midY)
         axWork.async { [weak self] in
             // The window it sits on (it follows that window), and that app's
             // password fields: frames only, never values, never sent.
             guard let self else { return }
-            let pid = target.flatMap { Apps.find($0)?.processIdentifier } ?? element?.node.pid
+            let pid = target.flatMap { AXSearch.app(target: $0, bound: bound)?.processIdentifier } ?? element?.node.pid
             let found = free ? (window: nil, fields: []) : self.drawLookup(center, pid, element == nil)
             let win = found.window
             let covers = SecureFields.covers(place, shape: spec.shape, fields: found.fields)
