@@ -57,6 +57,8 @@ public enum KeyCheck {
                          headers: { ["x-goog-api-key": $0] })
         case "OpenRouter": return Route(vendor: "openrouter", base: "https://openrouter.ai/api/v1", path: "/key", headers: bearer)
         case "DeepSeek": return Route(vendor: "deepseek", base: "https://api.deepseek.com", path: "/models", headers: bearer)
+        // No company API: the user's own proxy, so there is no default address (base is empty).
+        case "LiteLLM": return Route(vendor: "litellm", base: "", path: "/models", headers: bearer)
         default: return nil
         }
     }
@@ -97,6 +99,7 @@ public enum KeyCheck {
         guard !k.isEmpty, let r = route(provider) else { return .none }
         let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        if r.base.isEmpty && custom.isEmpty { return .none }  // a proxy with no address yet: nowhere to send the key
         let isCustom = !custom.isEmpty && custom != r.base
         if isCustom && !brainAllows(baseURL: custom, allowCleartext: allowCleartext) { return .saveUnchecked }
         guard let url = URL(string: (isCustom ? custom : r.base) + r.path) else { return .saveUnchecked }

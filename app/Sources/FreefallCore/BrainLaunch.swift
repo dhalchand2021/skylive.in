@@ -14,6 +14,9 @@ public enum BrainLaunch {
         public let keyHint: String  // where to get a key, plain words
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
+        /// A server the user runs: it has no default address, so the user
+        /// enters it (and the model id) and it is never picked for them.
+        public var needsAddress: Bool { vendor == "litellm" }
     }
 
     /// What a change of provider, model or key does to a running setup.
@@ -51,6 +54,8 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
+        Provider(name: "LiteLLM", vendor: "litellm", keyAccount: "LITELLM_API_KEY",
+                 defaultModel: "", keyHint: "your LiteLLM proxy's admin UI (Virtual Keys)"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -58,6 +63,30 @@ public enum BrainLaunch {
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]
+
+    /// The environment variable the brain reads a vendor's base URL from
+    /// (`Config.base_url_unchecked`): litellm -> FREEFALL_LITELLM_BASE_URL.
+    public static func baseURLEnv(vendor: String) -> String {
+        "FREEFALL_\(vendor.uppercased().replacingOccurrences(of: "-", with: "_"))_BASE_URL"
+    }
+
+    /// `env` with a vendor's base URL set to the address typed in the app, or,
+    /// with none typed, back to the value the app was opened with (`inherited`;
+    /// removed when there was none, so the brain's config file applies). Run
+    /// before every launch: a cleared field must not leave the last address behind.
+    public static func environment(_ env: [String: String], vendor: String, address: String?,
+                                   inherited: String?) -> [String: String] {
+        var out = env
+        let name = baseURLEnv(vendor: vendor)
+        if let address, !address.isEmpty {
+            out[name] = address
+        } else if let inherited {
+            out[name] = inherited
+        } else {
+            out.removeValue(forKey: name)
+        }
+        return out
+    }
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }

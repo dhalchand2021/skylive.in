@@ -126,6 +126,7 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "litellm",  # a proxy may run without a master key: whether one is needed is the proxy's to say
         "whisper-local",
         "chatgpt",
         "codex",
@@ -453,7 +454,9 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         )
     if app_provider:
         account = KEY_ENV_FOR.get(APP_PROVIDERS.get(app_provider.lower(), ""))
-        if account is None:
+        if app_provider.lower() == "litellm":
+            lines.append(f"Freefall.app uses {app_provider}. Your proxy decides whether it needs a virtual key.")
+        elif account is None:
             lines.append(f"Freefall.app uses {app_provider}, which needs no key.")
         elif app_key_saved:
             lines.append(
@@ -623,6 +626,11 @@ def _model_fixes(
 def doctor_notes(cfg: Config) -> list[str]:
     """Things that work but could be better. Not problems."""
     notes = []
+    if split_spec(cfg.provider)[0] == "litellm" and cfg.api_key("litellm") is None:
+        notes.append(
+            f"The model {cfg.provider} is sent with no key: LITELLM_API_KEY is not set. That works if your "
+            "LiteLLM proxy has no master key; if it has one, set LITELLM_API_KEY to a virtual key."
+        )
     if not _vendor_has_key(cfg, cfg.decider):
         # The variable this checker reads (GEMINI_API_KEY for gemini-decision).
         vendor = _key_vendor(cfg.decider) or "openai"
@@ -797,6 +805,7 @@ def cmd_doctor(args) -> int:
         "openrouter",
         "deepseek",
         "vercel",
+        "litellm",
         "openai-compatible",
         "typesafe",
         "deepgram",

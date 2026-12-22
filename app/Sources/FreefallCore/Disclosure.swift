@@ -83,6 +83,7 @@ public enum Disclosure {
         if offlineSpecs.contains(vendor) { return nil }
         if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
         if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
+        if vendor == "litellm" { return liteLLMServer(baseURL: baseURL(vendor)) }
         if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
         guard let company = company(vendor: vendor) else { return vendor }
         if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
@@ -113,6 +114,7 @@ public enum Disclosure {
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
+        if BrainLaunch.provider(named: provider).vendor == "litellm" { add(liteLLMServer(baseURL: baseURL("litellm"))) }
         if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
             add(company(vendor: String(vendor)))
         }
@@ -128,6 +130,17 @@ public enum Disclosure {
         guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the \(label) server at \(raw)" }
         return isLoopback(host: host) ? nil : "the \(label) server at \(host)"
+    }
+
+    /// The user's LiteLLM proxy ("the LiteLLM server at llm.example.com"). Named
+    /// even at a loopback address: a proxy passes the request on to whichever
+    /// model it routes to, which may be a company's cloud, so unlike Ollama it
+    /// never counts as staying on this Mac.
+    public static func liteLLMServer(baseURL: String?) -> String {
+        let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else { return "the LiteLLM server set in the brain's config" }
+        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the LiteLLM server at \(raw)" }
+        return "the LiteLLM server at \(host)"
     }
 
     /// The company a decider (the safety check, `decider` in the brain's
@@ -244,8 +257,10 @@ public enum Disclosure {
     /// Who receives per-app notes: the planner only (they go into its prompt),
     /// named as in `recipients`; for the Local model, its server when that is
     /// not on this Mac. nil: they stay on this Mac.
-    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
+    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?,
+                                      liteLLMBaseURL: String? = nil) -> String? {
         if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        if BrainLaunch.provider(named: provider).vendor == "litellm" { return liteLLMServer(baseURL: liteLLMBaseURL) }
         return plannerName(provider: provider, model: model)
     }
 

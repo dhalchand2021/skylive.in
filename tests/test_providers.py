@@ -166,6 +166,43 @@ def test_deepseek_needs_its_key(mock, monkeypatch):
     assert seen == []
 
 
+def test_litellm_stream(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 2}},
+            ]
+        )
+    )
+    monkeypatch.setenv("FREEFALL_LITELLM_BASE_URL", "https://llm.example.com/v1/")
+    p = get_provider("litellm:my-model", cfg_with(monkeypatch, LITELLM_API_KEY="sk-virtual"))
+    assert p.name == "litellm:my-model"
+    assert collect(p) == ["click 1 2\n"]
+    assert str(seen[0].url) == "https://llm.example.com/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer sk-virtual"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "my-model" and body["stream"] is True
+    assert "temperature" not in body  # some models behind a proxy accept only their default
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (5, 2)
+
+
+def test_litellm_needs_its_address(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("FREEFALL_LITELLM_BASE_URL", raising=False)
+    with pytest.raises(ProviderError, match="FREEFALL_LITELLM_BASE_URL"):
+        collect(get_provider("litellm:my-model", Config()))
+    assert seen == []
+
+
+def test_litellm_refuses_cleartext_http_to_another_host(monkeypatch):
+    monkeypatch.setenv("FREEFALL_LITELLM_BASE_URL", "http://llm.example.com/v1")
+    monkeypatch.delenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", raising=False)
+    with pytest.raises(ValueError, match="cleartext"):
+        get_provider("litellm:my-model", Config())
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
     mock(
         lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"})
@@ -481,3 +518,32 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_litellm_key_is_optional_for_doctor(monkeypatch):
+    from freefall.cli import _key_vendor, _vendor_has_key
+
+    monkeypatch.delenv("LITELLM_API_KEY", raising=False)
+    assert _key_vendor("litellm:my-model") is None  # the proxy decides whether a key is needed
+    assert _vendor_has_key(Config(), "litellm:my-model")
+
+
+def test_doctor_notes_a_litellm_call_with_no_key_without_calling_it_a_failure(monkeypatch):
+    from freefall.cli import doctor_notes
+
+    monkeypatch.delenv("LITELLM_API_KEY", raising=False)
+    notes = doctor_notes(Config(provider="litellm:my-model", decider="local"))
+    assert any("LITELLM_API_KEY" in n and "no master key" in n for n in notes)
+    monkeypatch.setenv("LITELLM_API_KEY", "sk-virtual")
+    assert not any("LITELLM" in n for n in doctor_notes(Config(provider="litellm:my-model", decider="local")))
+
+
+def test_doctor_does_not_say_the_app_needs_no_key_for_litellm():
+    from freefall.cli import selected_key_report
+
+    lines = selected_key_report(Config(provider="fake:example"), "LiteLLM", None)
+    assert "Freefall.app uses LiteLLM. Your proxy decides whether it needs a virtual key." in lines
+    assert not any("needs no key" in line and "LiteLLM" in line for line in lines)
+    assert "Freefall.app uses Local, which needs no key." in selected_key_report(
+        Config(provider="fake:example"), "Local", None
+    )
