@@ -25,8 +25,10 @@ from .app_notes import FILE_NAME as NOTES_FILE
 TASKS_FILE = "tasks.sqlite"
 CATALOG_DIR = "catalog"
 RUNS_DIR = "runs"
-# What telemetry names a session log: YYYYMMDD-HHMMSS-xxxxxx.jsonl.
-LOG_NAME = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}\.jsonl")
+# What telemetry names a session log. Either shape: YYYYMMDD-HHMMSS-xxxxxx
+# when nobody passes a session id (telemetry.py, the CLI), or the session id
+# itself when the brain behind the app does (server/session.py).
+LOG_NAME = re.compile(r"(?:\d{8}-\d{6}-[0-9a-f]{6}|s_[0-9a-f]{32})\.jsonl")
 
 
 @dataclass(frozen=True)
