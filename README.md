@@ -199,6 +199,24 @@ freefall run --live --text "search for Jev in the browser" \
   --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
 
+### Choose a local screen model
+
+Run `freefall local-model --save local.toml` to choose a model by number from a running Ollama server. For LM Studio or vLLM, add `--server lmstudio` or `--server vllm`. For other OpenAI-compatible servers, give the loopback API base, including any path prefix.
+
+```bash
+freefall local-model --url http://127.0.0.1:8080/v1 --list
+freefall local-model --url http://127.0.0.1:8080/v1 --model my-model --save local.toml
+freefall serve --config local.toml
+```
+
+Choose a number, enter an exact model ID, or press Enter to cancel. If an interactive check fails, enter `R` to retry the same model. Press Ctrl+C to interrupt a running check (exit 130). You can enter an ID even if the server has no model list. A pasted URL ending in `/models` or `/chat/completions` also works. Use `--model` to bypass the list or select an ID made entirely of digits.
+
+The first streaming request asks the model to repeat four digits. The second asks it to read digits from a generated JPEG. Each check reports its time and result. A mismatch can also mean the model added words to its answer. If the first request times out or cannot connect, the image check is skipped. For scripts, use `--json` with `--list` or `--model`. Exit codes are 0 for success, 1 for an unsuccessful model check, and 2 for setup, discovery or file errors.
+
+The check uses synthetic data and a keyless connection. It opens no desktop capture or input session. Both answers must match to create a new profile. Existing files are preserved. The profile selects the local decider and uses `whisper-local` for optional voice input. It sets `key_envs = {}` so that reloading the profile keeps the same keyless connection. Normal Freefall environment overrides for the model and server URL still apply.
+
+### Voice input
+
 Talk instead of typing:
 
 ```bash
