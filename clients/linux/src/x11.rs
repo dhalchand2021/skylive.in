@@ -485,14 +485,7 @@ impl X11Capture {
                 .image(pixmap, visual, w.offset[0] as i16, w.offset[1] as i16, cw, ch);
             let _ = self.x.conn.free_pixmap(pixmap);
             let rgb = rgb?;
-            let clip = keep
-                .iter()
-                .map(|k| pixels::to_canvas(*k, plan.region, size))
-                .find(|c| {
-                    let r = pixels::to_canvas(w.rect.map(|v| v as f64), plan.region, size);
-                    c[0] >= r[0] && c[1] >= r[1] && c[0] + c[2] <= r[0] + r[2] && c[1] + c[3] <= r[1] + r[3]
-                })
-                .ok_or("window outside the plan")?;
+            let clip = window_clip(w.rect, plan.region, size).ok_or("window outside the plan")?;
             let dx = (w.rect[0] as f64 - plan.region[0]).round() as i64;
             let dy = (w.rect[1] as f64 - plan.region[1]).round() as i64;
             reads.push((w.frame, (rgb, cw, ch, dx, dy, clip)));
@@ -523,6 +516,19 @@ impl X11Capture {
             (true, None) => Err("Private mode without a bound target".into()),
         }
     }
+}
+
+/// The canvas clip for one target window: its client area clipped to the
+/// planned region. A window has its own clip even when another target window
+/// is smaller and earlier in `keep`.
+fn window_clip(rect: [i32; 4], region: [f64; 4], size: [u32; 2]) -> Option<[i64; 4]> {
+    let [wx, wy, ww, wh] = rect.map(|v| v as f64);
+    let [rx, ry, rw, rh] = region;
+    let x1 = wx.max(rx);
+    let y1 = wy.max(ry);
+    let x2 = (wx + ww).min(rx + rw);
+    let y2 = (wy + wh).min(ry + rh);
+    (x2 > x1 && y2 > y1).then(|| pixels::to_canvas([x1, y1, x2 - x1, y2 - y1], region, size))
 }
 
 impl Drop for X11Capture {
@@ -789,4 +795,21 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         })
         .map_err(|err| format!("monitor thread: {err}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_window_gets_its_own_clip_not_a_smaller_nested_window() {
+        // A small bottom window inside a larger top window: for the larger
+        // window the first keep rect (the small one) is contained in it, but
+        // its clip must still be the whole larger window.
+        let region = [52.0, 52.0, 316.0, 316.0];
+        let size = [316, 316];
+        assert_eq!(window_clip([100, 100, 80, 80], region, size), Some([48, 48, 80, 80]));
+        assert_eq!(window_clip([60, 60, 300, 300], region, size), Some([8, 8, 300, 300]));
+        assert_eq!(window_clip([0, 0, 0, 0], region, size), None);
+    }
 }
