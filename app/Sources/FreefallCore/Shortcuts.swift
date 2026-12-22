@@ -90,10 +90,21 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
             case .cmd: return "Command"
             }
         }
-        let parts = mods + [Self.keyName(keyCode)]
+        let key = Self.keyName(keyCode)
+        let parts = mods + [Self.spokenNames[key] ?? key]
         if parts.count == 1 { return parts[0] }
         return parts.dropLast().joined(separator: ", ") + " and " + parts.last!
     }
+
+    // VoiceOver can skip punctuation. Keep the symbols on the keycaps
+    // and spell out the key in the accessibility label.
+    private static let spokenNames = [
+        "←": "Left Arrow", "→": "Right Arrow", "↓": "Down Arrow", "↑": "Up Arrow",
+        "Esc": "Escape", "Fwd Delete": "Forward Delete",
+        "=": "Equals", "-": "Minus", "[": "Left Bracket", "]": "Right Bracket",
+        "'": "Apostrophe", ";": "Semicolon", "\\": "Backslash", ",": "Comma",
+        "/": "Slash", ".": "Period", "`": "Backtick",
+    ]
 
     static let named: [UInt16: String] = [
         49: "Space", 36: "Return", 48: "Tab", 51: "Delete", 53: "Esc", 117: "Fwd Delete",

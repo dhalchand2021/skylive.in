@@ -20,6 +20,7 @@ struct ShortcutRecorder: View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
                 Keycap(text: recording ? "Press keys" : current?.display ?? "None")
+                    .accessibilityLabel(Text(recording ? "Press keys" : current?.words ?? "None"))
                 Button(recording ? "Cancel" : "Change") { recording ? stop() : start() }
                 if clearable, current != nil, !recording {
                     Button("Remove") {

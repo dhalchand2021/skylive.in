@@ -103,6 +103,18 @@ import Testing
         #expect(Shortcut("cmd+option+k")!.words == "Option, Command and K")
     }
 
+    @Test func shortcutWordsNameSymbolsWithoutChangingTheKeycap() {
+        let stop = Shortcut("control+option+cmd+.")!
+        #expect(stop.words == "Control, Option, Command and Period")
+        #expect(stop.display == "⌃⌥⌘.")
+        let arrow = Shortcut("option+left")!
+        #expect(arrow.words == "Option and Left Arrow")
+        #expect(arrow.display == "⌥←")
+        #expect(Shortcut("cmd+backslash")!.words == "Command and Backslash")
+        #expect(Shortcut("option+del")!.words == "Option and Forward Delete")
+        #expect(Shortcut(keyCode: 105, modifiers: []).words == "F13")
+    }
+
     // MARK: Memory policy: only tasks the user started
 
     @Test func memoryKeepsOnlyTasksTheUserStarted() throws {

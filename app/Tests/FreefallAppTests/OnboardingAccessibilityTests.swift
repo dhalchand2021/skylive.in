@@ -109,6 +109,17 @@ let expectedLabels: [OnboardingStep: [String]] = [
 }
 
 @MainActor
+@Test func onboardingNamesTheShortcutKeysForVoiceOver() async {
+    let state = onboardingState()
+    state.companion.talk = Shortcut("option+period")!
+    state.companion.open = Shortcut("cmd+right")!
+    let voice = await spoken(.voice, state)
+    let practice = await spoken(.practice, state)
+    #expect(voice.contains { $0.label.contains("Hold Option and Period to talk") })
+    #expect(practice.contains { $0.label.contains("Press Command and Right Arrow to open Freefall") })
+}
+
+@MainActor
 @Test func skipIsNeverOfferedOnTheDisclosureOrPermissions() async {
     let state = onboardingState()
     for step in OnboardingStep.allCases {
