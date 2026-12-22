@@ -84,11 +84,20 @@ class OpenAIResponses:
                     saw_event = True
                     kind = event.get("type") if isinstance(event, dict) else None
                     if kind == "response.output_text.delta":
+                        text = event.get("delta")
+                        if not isinstance(text, str):
+                            # `event["delta"]` was a KeyError, and a number or a
+                            # list here was yielded to a caller that joins strings.
+                            raise ProviderError(f"{host} sent a text delta that is not text")
                         self.timing.mark_token()
-                        yield event["delta"]
+                        yield text
                     elif kind == "response.completed":
                         self.timing.mark_done()
-                        usage = event["response"].get("usage") or {}
+                        response = event.get("response")
+                        if not isinstance(response, dict):
+                            raise ProviderError(f"{host} sent a completed reply without a response object")
+                        usage = response.get("usage")
+                        usage = usage if isinstance(usage, dict) else {}
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
                         return

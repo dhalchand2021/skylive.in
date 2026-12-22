@@ -31,6 +31,14 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
     return payload
 
 
+def _obj(event: dict, key: str) -> dict:
+    """One nested object of a stream event, or {} when the server sent something
+    else there. Every read below is `.get()` on the result, so a string, a list
+    or null in that slot was an AttributeError out of the middle of a stream."""
+    value = event.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 class AnthropicProvider:
     supports_images = True
     supports_audio_in = False
@@ -77,14 +85,17 @@ class AnthropicProvider:
                     self.timing.mark_token()
                     yield text
             elif kind == "message_start":
-                usage = ev.get("message", {}).get("usage", {})
+                usage = _obj(_obj(ev, "message"), "usage")
                 self.timing.input_tokens = usage.get("input_tokens")
             elif kind == "message_delta":
-                self.timing.output_tokens = ev.get("usage", {}).get("output_tokens")
+                self.timing.output_tokens = _obj(ev, "usage").get("output_tokens")
                 if (ev.get("delta") or {}).get("stop_reason") == "max_tokens":
                     self.timing.truncated = True
             elif kind == "error":
-                raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
+                err = ev.get("error")
+                # A proxy or a loose server can send the error as a string.
+                status = err.get("type", "unknown") if isinstance(err, dict) else str(err or "unknown")[:200]
+                raise ProviderError(f"Anthropic error: {status}")
             elif kind == "message_stop":
                 self.timing.mark_done()
                 return
