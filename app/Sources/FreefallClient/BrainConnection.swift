@@ -34,9 +34,13 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     var sentTap: ((Envelope) -> Void)?
 
     public func send(_ env: Envelope) {
+        sendEvent(env)
+    }
+
+    func sendEvent<T>(_ env: EventEnvelope<T>) {
         guard let text = try? env.encoded() else { return }
         sentEvents += 1
-        sentTap?(env)
+        if let sentTap, let sent = try? Envelope.decode(text) { sentTap(sent) }
         task?.send(.string(text)) { [weak self] err in
             if let err { self?.closed("send failed: \(err.localizedDescription)") }
         }

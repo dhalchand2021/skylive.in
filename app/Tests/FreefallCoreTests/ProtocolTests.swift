@@ -18,6 +18,22 @@ import Testing
         #expect(p.mode == "background")
     }
 
+    @Test func typedEventsMatchTheDynamicWireFormat() throws {
+        func check<T: Encodable>(_ type: String, _ payload: T, session: String? = "s_1") throws {
+            let event = EventEnvelope(type: type, id: "evt_1", session: session, ts: 1.25, data: payload)
+            let dynamic = Envelope(type: type, id: "evt_1", session: session, ts: 1.25, data: try JSONValue.from(payload))
+            let text = try event.encoded()
+            #expect(text == (try dynamic.encoded()))
+            #expect(try Envelope.decode(text) == dynamic)
+        }
+        let row = AXElementInfo(role: "AXButton", title: "打开 / Open", x: 4, y: 8, w: 20, h: 12, n: 1, enabled: false)
+        try check(EventType.axElements, AXElements(table: "e1", frameSeq: .max, frame: [800, 600], elements: [row], truncated: true))
+        try check(EventType.mediaFrameMeta, FrameMeta(seq: 1, width: 800, height: 600, display: 0, scale: 2,
+                                                     changedRect: [], captured: 0.125))
+        try check(EventType.inputTextAppend, InputTextAppend(text: "a \"quote\"\nand a /", replay: true), session: nil)
+        try check(EventType.liveStop, [String: String]())
+    }
+
     @Test func decodeBrainCommands() throws {
         let text = """
         {"type":"computer.commands","id":"evt_1","session":"s_1","ts":12.5,

@@ -497,8 +497,8 @@ public final class ClientSession {
     // MARK: - Outgoing
 
     func send<T: Encodable>(_ type: String, _ payload: T) {
-        guard mayTalk, let data = try? JSONValue.from(payload) else { return }
-        connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
+        guard mayTalk else { return }
+        connection.sendEvent(EventEnvelope(type: type, session: sessionID, ts: clock.now(), data: payload))
     }
 
     public func resumeInput() {

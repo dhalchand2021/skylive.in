@@ -43,15 +43,19 @@ public enum EventType {
     public static let error = "error"
 }
 
-/// `{"type", "id", "session", "ts", "data"}`.
-public struct Envelope: Codable, Equatable, Sendable {
+/// Incoming events and payloads that need editing use dynamic JSON.
+public typealias Envelope = EventEnvelope<JSONValue>
+
+/// Encode typed payloads directly inside the envelope. A full ax.elements
+/// table would otherwise be encoded, decoded into JSONValue and encoded again.
+public struct EventEnvelope<Payload: Encodable>: Encodable {
     public var type: String
     public var id: String
     public var session: String?
     public var ts: Double
-    public var data: JSONValue
+    public var data: Payload
 
-    public init(type: String, id: String = Envelope.newID(), session: String? = nil, ts: Double, data: JSONValue = [:]) {
+    public init(type: String, id: String = Envelope.newID(), session: String? = nil, ts: Double, data: Payload) {
         self.type = type
         self.id = id
         self.session = session
@@ -67,6 +71,16 @@ public struct Envelope: Codable, Equatable, Sendable {
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return String(decoding: try enc.encode(self), as: UTF8.self)
+    }
+}
+
+extension EventEnvelope: Decodable where Payload: Decodable {}
+extension EventEnvelope: Equatable where Payload: Equatable {}
+extension EventEnvelope: Sendable where Payload: Sendable {}
+
+extension EventEnvelope where Payload == JSONValue {
+    public init(type: String, id: String = Envelope.newID(), session: String? = nil, ts: Double) {
+        self.init(type: type, id: id, session: session, ts: ts, data: [:])
     }
 
     public static func decode(_ text: String) throws -> Envelope {
