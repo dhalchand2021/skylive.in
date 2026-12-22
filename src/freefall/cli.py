@@ -304,7 +304,9 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
             return False, "FAIL no text returned within the 20-token ping limit"
         return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
-        return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        from .redact import error_text
+
+        return False, "FAIL " + error_text(exc, limit=160)
 
 
 def _is_loopback(url: str) -> bool:

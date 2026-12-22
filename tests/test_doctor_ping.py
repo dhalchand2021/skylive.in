@@ -1,5 +1,6 @@
 """Exercise doctor through the real Gemini adapter without sending requests."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -65,6 +66,19 @@ def test_explicit_pings_replace_defaults_and_failures_reach_summary(doctor):
     assert calls == ["first", "second"]
     assert "model unavailable" in output
     assert "To fix" in output and "All good" not in output
+
+
+def test_ping_failure_hides_a_proxy_password(monkeypatch):
+    class Boom:
+        async def stream(self, *_args, **_kwargs):
+            err = RuntimeError("via http://user:s3cret-pass@10.1.2.3:3128/v1")
+            if err:
+                raise err
+            yield ""
+
+    monkeypatch.setattr("freefall.providers.get_provider", lambda *_a, **_k: Boom())
+    ok, line = asyncio.run(cli._ping("gemini:x", Config()))
+    assert not ok and line.startswith("FAIL ") and "s3cret-pass" not in line
 
 
 def test_plain_doctor_does_not_ping(doctor):
