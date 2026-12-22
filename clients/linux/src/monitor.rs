@@ -51,6 +51,45 @@ pub fn is_xtest_device(name: &str) -> bool {
 /// Shortcut id bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
 pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+/// How long an acting run waits for the press that confirms a stop shortcut
+/// whose keys the compositor did not report.
+pub const CONFIRM_SECONDS: u64 = 30;
+
+/// Asks the user to prove the stop shortcut works before an acting run.
+pub fn confirm_prompt(app_id: &str) -> String {
+    format!(
+        "Your desktop did not say which keys stop Freefall. Press your stop shortcut once now to confirm it \
+         (waiting {CONFIRM_SECONDS} s). On Hyprland, bind keys to the global shortcut {app_id}:{STOP_SHORTCUT_ID}."
+    )
+}
+
+/// Which presses of the stop shortcut stop the run. Keys the compositor
+/// reported count at once. Without them, an acting run (`confirm`) takes the
+/// first press as proof that the shortcut works, and that press stops nothing.
+#[derive(Debug)]
+pub struct StopGate {
+    unconfirmed: bool,
+}
+
+impl StopGate {
+    pub fn new(bound: &[(String, String)], confirm: bool) -> Result<StopGate, String> {
+        match bound_trigger(bound) {
+            Ok(_) => Ok(StopGate { unconfirmed: false }),
+            Err(_) if confirm => Ok(StopGate { unconfirmed: true }),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// The run must wait for the confirming press before it acts.
+    pub fn waits(&self) -> bool {
+        self.unconfirmed
+    }
+
+    /// One press: true when it stops the run, false for the confirming press.
+    pub fn press(&mut self) -> bool {
+        !std::mem::replace(&mut self.unconfirmed, false)
+    }
+}
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -280,5 +319,23 @@ mod tests {
         assert!(bound_trigger(&[s(STOP_SHORTCUT_ID, "  ")]).is_err());
         assert!(bound_trigger(&[s("other", "Ctrl+Q")]).is_err());
         assert!(bound_trigger(&[]).is_err());
+        assert!(confirm_prompt(DEFAULT_APP_ID).contains("ai.freefall.app:freefall-stop"));
+    }
+
+    #[test]
+    fn only_an_unreported_shortcut_needs_a_confirming_press() {
+        let keys = [(STOP_SHORTCUT_ID.to_string(), "Super+Escape".to_string())];
+        for confirm in [false, true] {
+            let mut g = StopGate::new(&keys, confirm).unwrap();
+            assert!(!g.waits());
+            assert!(g.press() && g.press(), "every press stops");
+        }
+
+        let none = [(STOP_SHORTCUT_ID.to_string(), String::new())];
+        assert!(StopGate::new(&none, false).is_err(), "no keys and no confirm: refused");
+        let mut g = StopGate::new(&none, true).unwrap();
+        assert!(g.waits());
+        assert!(!g.press(), "the first press only confirms");
+        assert!(g.press() && g.press(), "later presses stop");
     }
 }

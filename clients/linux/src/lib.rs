@@ -32,6 +32,7 @@ pub mod ax;
 pub mod display;
 pub mod input;
 pub mod keysyms;
+pub mod modes;
 pub mod monitor;
 pub mod pixels;
 pub mod portal;
@@ -171,6 +172,9 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--check"] {
+        return check();
+    }
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
@@ -202,6 +206,23 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+/// `--check`: print which modes this session can run and why the others
+/// can not. Starts no capture, binds no shortcut, turns nothing on.
+pub fn check() -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        for line in modes::report(&linux::facts()) {
+            println!("{line}");
+        }
+        0
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        eprintln!("--check runs on Linux only");
+        1
+    }
 }
 
 /// The Linux backends for this session.
@@ -313,7 +334,7 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx) {
+                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx, !mode.posts_nothing()) {
                     Ok(()) => (Some(monitor), None),
                     Err(err) => (None, Some(err)),
                 };
@@ -329,6 +350,103 @@ mod linux {
                     monitor_error,
                 })
             }
+        }
+    }
+
+    /// What `--check` reports. Only asks: no picker, no stream, no binding.
+    pub fn facts() -> modes::Facts {
+        let server = display::detect(&|k| std::env::var(k).ok());
+        let no_bridge = std::env::var("NO_AT_BRIDGE").is_ok_and(|v| v == "1");
+        let accessibility = atspi_dbus::DbusSource::bus_available().map(|()| modes::accessibility(no_bridge));
+        let all_fail = |why: String| modes::Facts {
+            server,
+            capture: Err(why.clone()),
+            private_capture: Err(why.clone()),
+            stop: Err(why.clone()),
+            accessibility: accessibility.clone(),
+            drive_input: Err(why),
+        };
+        match server {
+            DisplayServer::None => all_fail(modes::NO_SESSION.into()),
+            DisplayServer::X11 => match x11::X11::connect() {
+                Err(err) => all_fail(format!("can not open the X display: {err}")),
+                Ok(x) => modes::Facts {
+                    server,
+                    capture: Ok("X11 root window".into()),
+                    private_capture: match x.has_private_capture() {
+                        true => Ok("X Composite and Damage".into()),
+                        false => Err("the X server lacks Composite 0.4 or Damage 1.1".into()),
+                    },
+                    stop: match x.has_xinput2() {
+                        true => Ok("Esc twice (XInput2)".into()),
+                        false => Err("the X server lacks XInput 2".into()),
+                    },
+                    accessibility,
+                    drive_input: match x.has_xtest() {
+                        true => Ok("XTest".into()),
+                        false => Err("the X server lacks XTest".into()),
+                    },
+                },
+            },
+            // Register comes first on the connection, as in an acting run.
+            DisplayServer::Wayland => match portal_dbus::Portal::connect()
+                .map(|p| (app_id_accepted(&p), p))
+                .and_then(|(app_id, p)| p.reachable().map(|()| (app_id, p)))
+            {
+                Err(err) => all_fail(format!("can not reach the desktop portal: {err}")),
+                Ok((app_id, p)) => {
+                    let version = |iface: &str| p.property_u32(&format!("org.freedesktop.portal.{iface}"), "version");
+                    let lacks = |iface: &str| format!("the desktop portal has no {iface} interface");
+                    let sc_version = version("ScreenCast");
+                    let capture = match sc_version {
+                        None => Err(lacks("ScreenCast")),
+                        Some(_) if !cfg!(feature = "pipewire") => {
+                            Err("this build has no PipeWire support; rebuild with --features pipewire".into())
+                        }
+                        Some(v) => Ok(format!("ScreenCast portal v{v}, PipeWire")),
+                    };
+                    let sources = p.property_u32("org.freedesktop.portal.ScreenCast", "AvailableSourceTypes");
+                    modes::Facts {
+                        server,
+                        private_capture: match (&capture, sources) {
+                            (Err(why), _) => Err(why.clone()),
+                            // Before v3 the portal does not say which source was picked.
+                            (Ok(_), _) if sc_version < Some(3) => {
+                                Err("Private mode needs ScreenCast portal v3 or later".into())
+                            }
+                            (Ok(_), Some(s)) if s & portal::SOURCE_WINDOW != 0 => Ok("ScreenCast window source".into()),
+                            (Ok(_), _) => Err("the ScreenCast portal offers no window source".into()),
+                        },
+                        capture,
+                        stop: match version("GlobalShortcuts") {
+                            None => Err(lacks("GlobalShortcuts")),
+                            Some(v) => app_id.map(|()| {
+                                format!(
+                                    "GlobalShortcuts portal v{v} (an acting run binds the stop shortcut, and asks for one press when the desktop does not report its keys)"
+                                )
+                            }),
+                        },
+                        accessibility,
+                        drive_input: match version("RemoteDesktop") {
+                            None => Err(lacks("RemoteDesktop")),
+                            Some(v) => Ok(format!("RemoteDesktop portal v{v}")),
+                        },
+                    }
+                }
+            },
+        }
+    }
+
+    /// Whether the portal takes the app id an acting run registers. Old
+    /// portals have no Registry and need none.
+    fn app_id_accepted(p: &portal_dbus::Portal) -> Result<(), String> {
+        let id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
+        match p.register(&id) {
+            Err(why) if !why.contains("UnknownMethod") && !why.contains("UnknownInterface") => Err(format!(
+                "the desktop portal refused the app id {id} ({why}); install {id}.desktop \
+                 or set FREEFALL_APP_ID to the id of an installed .desktop file"
+            )),
+            _ => Ok(()),
         }
     }
 

@@ -41,7 +41,14 @@ headless binaries refuse it).
 ```
 freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
                [--max-width N]
+freefall-linux --check
 ```
+
+`--check` prints what this session offers (screen capture, app window
+capture, a stop shortcut, the AT-SPI bus, drive input) and which modes run,
+with the reason for each one that does not. It only asks: no picker, no
+stream, no shortcut binding. On Wayland it also checks that the portal
+accepts the app id (`ai.freefall.app`, or `FREEFALL_APP_ID`).
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
 `--max-width N` (320 to 7680) sets another cap. A vision model on this
@@ -58,10 +65,19 @@ names this flag.
 | Accessibility (Private mode only) | AT-SPI over zbus, only connections whose pid (and start time) is the target, checked again for every bus name met while walking; password text never read; full-screen runs never touch AT-SPI | same |
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
-| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts only when the compositor reports the keys it bound |
+| Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts when the compositor reports the keys it bound, or, for an acting run, after one press within 30 s |
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
-stop shortcut the compositor did not bind) only dry-run and guide run.
+stop shortcut the compositor did not bind) only dry-run and guide run, and
+the refusal says why. The client registers with the portal as
+`ai.freefall.app` (xdg-desktop-portal 1.19+ wants an app id for
+GlobalShortcuts), so an `ai.freefall.app.desktop` file must be installed;
+`FREEFALL_APP_ID` names another installed one. Hyprland's portal never reports
+the keys: bind some to the global shortcut `ai.freefall.app:freefall-stop`, for
+example `hl.bind("SUPER + CTRL + ALT + F11", hl.dsp.global("ai.freefall.app:freefall-stop"))`
+(Omarchy already uses Super+Escape), then press them once when the run asks.
+That press stops nothing. Omarchy sets `NO_AT_BRIDGE=1` for the session: start
+a GTK 3 target app with `NO_AT_BRIDGE=0`, or it shows no accessibility tree.
 Portal calls time out (10 s for a call, 120 s for a dialog answer).
 After the Wayland portal opens the stream, Freefall waits up to 5 seconds
 for the first usable PipeWire frame. If the portal omits the stream size
@@ -90,8 +106,13 @@ What has run where:
   `make check-linux` type-checks and clippy-checks all Linux code except the
   `pipewire` module.
 - Real Linux (Ubuntu 24.04, Xvfb, throwaway machine): `scripts/e2e.sh`
-  passes, and `pw.rs` type-checks against libpipewire. The Wayland portals
-  at runtime have not run; the AppImage script has run there (see the PR).
+  passes, and `pw.rs` type-checks against libpipewire. The AppImage script
+  has run there (see the PR).
+- Real Wayland (Hyprland 0.56.2, PipeWire 1.6.8, Arch/Omarchy): Background
+  mode in Private mode on a GTK 3 test window with a real model: AT-SPI
+  typing and a button press, and the stop shortcut ending the run. Other
+  portal backends (GNOME, KDE, wlroots) and the RemoteDesktop portal still
+  need live runs.
 - Wayland Private mode: the portal does not say which process owns the
   window the user picked, so the binding is the user's pick in the dialog.
 

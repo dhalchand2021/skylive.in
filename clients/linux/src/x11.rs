@@ -78,6 +78,43 @@ impl X11 {
         })
     }
 
+    /// XInput 2: the Esc-twice monitor (`start_monitor`) needs it.
+    pub fn has_xinput2(&self) -> bool {
+        self.conn
+            .xinput_xi_query_version(2, 2)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|v| v.major_version >= 2)
+    }
+
+    /// XTest: drive-mode input (`XTestInput`) needs it.
+    pub fn has_xtest(&self) -> bool {
+        self.conn
+            .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// Composite 0.4 and Damage 1.1: Private-mode capture (`X11Capture`) needs them.
+    pub fn has_private_capture(&self) -> bool {
+        let has = |name: &'static str| self.conn.extension_information(name).ok().flatten().is_some();
+        has(composite::X11_EXTENSION_NAME)
+            && has(damage::X11_EXTENSION_NAME)
+            && self
+                .conn
+                .composite_query_version(0, 4)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some()
+            && self
+                .conn
+                .damage_query_version(1, 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some()
+    }
+
     fn prop32(&self, w: Window, prop: u32, kind: impl Into<u32>, max: u32) -> Vec<u32> {
         self.conn
             .get_property(false, w, prop, kind.into(), 0, max)
@@ -326,19 +363,7 @@ pub struct X11Capture {
 
 impl X11Capture {
     pub fn new(x: X11, target: Option<TargetBinding>) -> Result<X11Capture, String> {
-        let has = |name: &'static str| x.conn.extension_information(name).ok().flatten().is_some();
-        let private_ok = has(composite::X11_EXTENSION_NAME)
-            && has(damage::X11_EXTENSION_NAME)
-            && x.conn
-                .composite_query_version(0, 4)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .is_some()
-            && x.conn
-                .damage_query_version(1, 1)
-                .ok()
-                .and_then(|c| c.reply().ok())
-                .is_some();
+        let private_ok = x.has_private_capture();
         if target.is_some() && !private_ok {
             return Err("Private mode needs the X Composite and Damage extensions, which this X server lacks".into());
         }
