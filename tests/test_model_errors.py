@@ -132,6 +132,14 @@ def test_error_text_names_the_host_and_hides_urls():
     assert error_text(ProviderError("HTTP 500 from api.example.com")) == "HTTP 500 from api.example.com"
 
 
+def test_error_text_keeps_the_host_when_the_path_holds_an_at_sign():
+    # A profile URL carries "@" in the path with no userinfo at all: the
+    # host stays readable and nothing from the path is mistaken for a user.
+    text = error_text(RuntimeError("denied for https://example.org/users/@alice/profile"))
+    assert text == "RuntimeError: denied for https://example.org/…"
+    assert "alice" not in text and "example.org" in text
+
+
 def test_error_text_scrubs_before_cutting(monkeypatch):
     # From public #276 (5aranx): a key at the cut-off is never half visible.
     monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)

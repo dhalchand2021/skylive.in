@@ -37,7 +37,13 @@ def _scrub_url_credentials(match: re.Match[str]) -> str:
     """user:password@ in a URL (a proxy URL in a connection error). The
     password may hold "/" or "@", so scrub from the first :// to the last "@"
     of the whitespace-free token; the host and port after it stay readable.
-    find/rfind keep this linear (the regex ://\\S*@ was quadratic)."""
+    find/rfind keep this linear (the regex ://\\S*@ was quadratic).
+
+    An "@" beyond the authority is only a credential when the text before it
+    reads like user:pass (holds a ":"); otherwise it is a path character —
+    "https://h/users/@alice" has no password, and cutting at its "@" would
+    both leak the path name and swallow the real host.
+    """
     token = match.group(0)
     start = token.find("://")
     if start < 0:
@@ -45,6 +51,10 @@ def _scrub_url_credentials(match: re.Match[str]) -> str:
     at = token.rfind("@")
     if at < start + 3:
         return token
+    if ":" not in token[start + 3 : at]:
+        return token  # no user:pass before the "@": it is a path character
+        # ("https://h/users/@alice" leaks no credential, and cutting there
+        # would swallow the real host)
     return token[:start] + "://" + MARK + token[at:]
 
 
@@ -304,8 +314,14 @@ def _url_origin(match: re.Match[str]) -> str:
         # The tail is outside the URL but may hold another one after a ")".
         tail = _URL.sub(_url_origin, tail) if "://" in tail else tail
     scheme_end = url.find("://")
-    at = url.rfind("@")
-    if at > scheme_end:  # user:password@ (already scrubbed by redact) is dropped
+    # userinfo (user:password@, scrubbed to [redacted] by `redact`) is cut
+    # from the authority: urlsplit itself rejects the bracketed form. The
+    # search stays inside the authority (up to the first path/query
+    # character), so an "@" in the path ("https://h/users/@alice/p") is not
+    # mistaken for a credential and the real host stays readable.
+    authority_end = min((j for j in (url.find(c, scheme_end + 3) for c in "/?#") if j >= 0), default=len(url))
+    at = url.rfind("@", scheme_end + 3, authority_end)
+    if at >= 0:
         url = url[: scheme_end + 3] + url[at + 1 :]
     try:
         parts = urlsplit(url)
