@@ -11,7 +11,11 @@ members = ["protocol", "core", "windows", "linux", "brain/pycompat", "brain/gate
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+# What the code actually needs, not what edition 2024 alone needs: the clients
+# use `let` in an `if` condition (let-chains, 1.88) in privacy, safety and
+# session, so 1.85 does not compile them. `make check-msrv` builds the whole
+# workspace with this toolchain, so the number cannot drift from the code.
+rust-version = "1.88"
 license = "MIT"
 publish = false
 
