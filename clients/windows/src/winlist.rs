@@ -178,20 +178,40 @@ pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
     candidates.iter().copied().find(|h| *h != 0).unwrap_or(fallback)
 }
 
-/// `--private NAME`: the executable's file stem, case-insensitive
-/// (`notepad`, `Notepad.exe` and a full path all match notepad.exe).
+/// Only the file name belongs in the session. A directory supplied to
+/// `--private` is a local constraint on which process we may bind.
+pub(crate) fn app_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+fn exe_stem(file: &str) -> &str {
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => stem,
+        _ => file,
+    }
+}
+
+/// Bare names select the topmost matching app. A path must also match the
+/// directory reported by Windows. Never resolve a path or fall back to a
+/// different copy if the requested executable is not running.
 pub fn exe_matches(image_path: &str, name: &str) -> bool {
-    let file = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
-    let stem = file
-        .strip_suffix(".exe")
-        .or_else(|| file.strip_suffix(".EXE"))
-        .unwrap_or(file);
-    let want = name.rsplit(['\\', '/']).next().unwrap_or(name);
-    let want = want
-        .strip_suffix(".exe")
-        .or_else(|| want.strip_suffix(".EXE"))
-        .unwrap_or(want);
-    !want.is_empty() && stem.eq_ignore_ascii_case(want)
+    let file = app_name(image_path);
+    let want = app_name(name);
+    let stem = exe_stem(want);
+    if stem.is_empty() || !exe_stem(file).eq_ignore_ascii_case(stem) {
+        return false;
+    }
+    let Some((requested, _)) = name.rsplit_once(['\\', '/']) else {
+        return true;
+    };
+    let Some((dir, _)) = image_path.rsplit_once(['\\', '/']) else {
+        return false;
+    };
+    // An explicit Editor.exe must not bind an extensionless Editor.
+    (want == stem || file.eq_ignore_ascii_case(want))
+        && dir
+            .replace('/', "\\")
+            .eq_ignore_ascii_case(&requested.replace('/', "\\"))
 }
 
 /// Pick the app instance for `--private NAME`: the process of the topmost
@@ -662,6 +682,42 @@ mod tests {
             find_target(&list, "word", &image)
                 .unwrap_err()
                 .ends_with("start it first")
+        );
+    }
+
+    #[test]
+    fn private_path_selects_only_the_requested_copy() {
+        let first = TargetBinding { pid: 1, start_time: 5 };
+        let second = TargetBinding { pid: 2, start_time: 6 };
+        let window = |owner| WindowInfo {
+            owner,
+            rect: [0.0, 0.0, 20.0, 30.0],
+            on_screen: true,
+        };
+        let list = [(1, window(first)), (2, window(second))];
+        let image = |pid| match pid {
+            1 => Some(r"C:\Portable\Editor.exe".into()),
+            2 => Some(r"D:\工具 新版\Editor.exe".into()),
+            _ => None,
+        };
+        assert_eq!(find_target(&list, "editor", &image).unwrap(), first);
+        for name in [
+            r"D:\工具 新版\Editor.exe",
+            "d:/工具 新版/editor.EXE",
+            r"D:\工具 新版\Editor",
+        ] {
+            assert_eq!(find_target(&list, name, &image).unwrap(), second, "{name}");
+        }
+        for name in [r"C:\Other\Editor.exe", r"C:\工具 新版\Editor.exe", r".\Editor.exe"] {
+            assert!(find_target(&list, name, &image).is_err(), "{name}");
+        }
+        assert!(!exe_matches(r"C:\Portable\Editor", r"C:\Portable\Editor.exe"));
+        assert!(!exe_matches(r"\\server\a\Editor.exe", r"\\server\b\Editor.exe"));
+        assert!(exe_matches(r"\\server\a\Editor.exe", "//SERVER/a/editor.exe"));
+        assert!(
+            find_target(&list, r"C:\Apps\WindowsTerminal.Exe", &image)
+                .unwrap_err()
+                .contains("cannot share Windows Terminal")
         );
     }
 

@@ -57,6 +57,16 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
+/// Keep the original selector for local binding and disclosure. The brain
+/// needs the app name, never the folder in which the user installed it.
+fn session_args(a: &Args) -> Args {
+    let mut session = a.clone();
+    if let Some(name) = &mut session.private {
+        *name = winlist::app_name(name).to_owned();
+    }
+    session
+}
+
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
@@ -73,7 +83,7 @@ pub fn main() -> i32 {
         // --fake never starts a brain: it is the Start menu entry's check
         // for one that already answers.
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print).map_err(explain)
+        runner::run_with_output(CLIENT_NAME, &session_args(&a), backends, RunHooks::fake(), print).map_err(explain)
     } else {
         run_real(&a, print)
     };
@@ -145,7 +155,7 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token,
     };
-    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+    runner::run_with_output(CLIENT_NAME, &session_args(a), backends, hooks, output)
 }
 
 #[cfg(not(windows))]
@@ -180,6 +190,18 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+    }
+
+    #[test]
+    fn the_install_folder_stays_local() {
+        let path = r"D:\工具 新版\Editor.exe";
+        let a = runner::parse_args(&["--private".into(), path.into()]).unwrap();
+        assert_eq!(session_args(&a).private.as_deref(), Some("Editor.exe"));
+        assert!(disclosure(&a).contains(path));
+        for args in [vec![], vec!["--private".into(), "notepad".into()]] {
+            let a = runner::parse_args(&args).unwrap();
+            assert_eq!(session_args(&a), a);
+        }
     }
 
     #[test]
