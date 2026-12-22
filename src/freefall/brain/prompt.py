@@ -319,6 +319,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    frame_size: bool = True,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -339,10 +340,13 @@ def build_context(
                 "and sends, deletes, payments and credentials still need the user's confirmation):"
             )
             lines.extend(f"- {line}" for line in app_lines)
-    screen = f"Screenshot: {frame.width}x{frame.height} px"
-    if d is not None:
-        unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
-        screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
+    if grid and not frame_size:  # the size misleads some grid models (MistralProvider.frame_size_in_prompt)
+        screen = "Screenshot" + (f" of display {d.display_id}" if d is not None else "")
+    else:
+        screen = f"Screenshot: {frame.width}x{frame.height} px"
+        if d is not None:
+            unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
+            screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
     if grid:
         screen += "; write every X Y on the 0-1000 grid"

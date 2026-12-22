@@ -529,7 +529,9 @@ def test_mistral_5_is_asked_without_a_temperature(mock, monkeypatch, model, temp
     """The Mistral 5 models answer HTTP 400 for any temperature but 1.0."""
     seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 1\n"}}]}]))
     collect(get_provider(f"mistral:{model}", cfg_with(monkeypatch, MISTRAL_API_KEY="m")))
-    assert json.loads(seen[0].content).get("temperature") == temperature
+    body = json.loads(seen[0].content)
+    assert body.get("temperature") == temperature
+    assert body.get("reasoning_effort") == (None if temperature else "low")
 
 
 def test_mistral_needs_its_key(mock, monkeypatch):
