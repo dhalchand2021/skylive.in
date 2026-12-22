@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import sys
 import threading
 import time
@@ -20,6 +21,17 @@ from .gate import downscale, fit_size
 
 class CaptureError(RuntimeError):
     pass
+
+
+def _autorelease_pool():
+    """Return an Objective-C autorelease pool on macOS, or a no-op elsewhere."""
+    if sys.platform != "darwin":
+        return nullcontext()
+    try:
+        import objc
+    except ImportError:
+        return nullcontext()
+    return objc.autorelease_pool()
 
 
 def _cgimage_to_pil(cgimage) -> Image.Image:
@@ -93,21 +105,22 @@ class SCKBackend:
         return self._filter
 
     def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
-        import ScreenCaptureKit as SCK
+        with _autorelease_pool():
+            import ScreenCaptureKit as SCK
 
-        filt = self._get_filter(display)
-        w, h = fit_size(int(display.width_pt * display.scale), int(display.height_pt * display.scale), max_edge)
-        cfg = SCK.SCStreamConfiguration.alloc().init()
-        cfg.setWidth_(w)
-        cfg.setHeight_(h)
-        cfg.setShowsCursor_(self.shows_cursor)
-        cfg.setScalesToFit_(True)
-        image, error = _wait(
-            lambda hnd: SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(filt, cfg, hnd)
-        )
-        if image is None:
-            raise CaptureError(f"capture failed: {error}")
-        return _cgimage_to_pil(image)
+            filt = self._get_filter(display)
+            w, h = fit_size(int(display.width_pt * display.scale), int(display.height_pt * display.scale), max_edge)
+            cfg = SCK.SCStreamConfiguration.alloc().init()
+            cfg.setWidth_(w)
+            cfg.setHeight_(h)
+            cfg.setShowsCursor_(self.shows_cursor)
+            cfg.setScalesToFit_(True)
+            image, error = _wait(
+                lambda hnd: SCK.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(filt, cfg, hnd)
+            )
+            if image is None:
+                raise CaptureError(f"capture failed: {error}")
+            return _cgimage_to_pil(image)
 
 
 class MSSBackend:

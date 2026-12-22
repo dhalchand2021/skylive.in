@@ -254,6 +254,9 @@ def failure_note(result, message: str) -> str:
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
 LIVE_TOOL_STOP_WAIT_S = 2.0
 
+# Stop a local MCP Capturer after this many idle seconds with no active work.
+LOCAL_CAPTURE_IDLE_S = 60.0
+
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
 
@@ -310,6 +313,9 @@ class Session:
         self.status = "Listening"
         self.fresh_after = None
         self.capture = None
+        self.capture_idle_s = LOCAL_CAPTURE_IDLE_S
+        self._capture_idle_handle: asyncio.TimerHandle | None = None
+        self._capture_busy = 0
         self.transcription = None
         # Transcribes push to talk in the pause before the keys are released
         # (audio/early.py); one per recording, handed to listen() at the end.
@@ -1698,13 +1704,52 @@ class Session:
             await self.label("Paused")
             await self.publish_tasks()
 
+    def _capture_active(self) -> bool:
+        return (
+            self._capture_busy > 0
+            or self.acting
+            or self.live is not None
+            or (self.job is not None and not self.job.done())
+            or self.current is not None
+        )
+
+    def _cancel_capture_idle(self) -> None:
+        if self._capture_idle_handle is not None:
+            self._capture_idle_handle.cancel()
+            self._capture_idle_handle = None
+
+    def _schedule_capture_idle(self) -> None:
+        self._cancel_capture_idle()
+        if not self.local or self.capture is None or self.capture_idle_s <= 0:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._capture_idle_handle = loop.call_later(self.capture_idle_s, self._on_capture_idle)
+
+    def _on_capture_idle(self) -> None:
+        self._capture_idle_handle = None
+        if self.capture is None:
+            return
+        if self._capture_active():
+            self._schedule_capture_idle()
+            return
+        self._stop_local_capture()
+
+    def _stop_local_capture(self) -> None:
+        self._cancel_capture_idle()
+        if self.capture is not None:
+            cap, self.capture = self.capture, None
+            cap.stop()
+            self.fresh_after = self.clock.now()
+
     async def close(self):
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
             cleanup.callback(self.tasks.close)
-            if self.capture:
-                cleanup.callback(self.capture.stop)
+            cleanup.callback(self._stop_local_capture)
             cleanup.push_async_callback(self.live_stop, notify=False)
             if self.warming and not self.warming.done():
                 self.warming.cancel()  # a half-started app-server is closed by shared_client
@@ -1715,24 +1760,38 @@ class Session:
     async def call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
-        if self.local and op in ("observe", "run_task", "act", "decide") and not self.capture:
-            from ..capture.backends import make_backend
-            from ..capture.capturer import Capturer
-            from ..capture.displays import pick_display
-            from ..capture.gate import ChangeGate
+        capture_op = self.local and op in ("observe", "run_task", "act", "decide")
+        if not capture_op:
+            return await self._dispatch_call(op, **args)
+        self._cancel_capture_idle()
+        self._capture_busy += 1
+        try:
+            if not self.capture:
+                from ..capture.backends import make_backend
+                from ..capture.capturer import Capturer
+                from ..capture.displays import pick_display
+                from ..capture.gate import ChangeGate
 
-            self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
-                pick_display(self.cfg.display),
-                self.clock,
-                self.ring,
-                fps=self.cfg.fps,
-                max_edge=self.cfg.max_edge,
-                jpeg_quality=self.cfg.jpeg_quality,
-                gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
-            ).start()
-        if self.local and op in ("act", "decide") and not await self.ring.wait_first():
-            raise ValueError("no screen frame")
+                self.capture = Capturer(
+                    make_backend("auto", self.cfg.exclude_bundle_ids),
+                    pick_display(self.cfg.display),
+                    self.clock,
+                    self.ring,
+                    fps=self.cfg.fps,
+                    max_edge=self.cfg.max_edge,
+                    jpeg_quality=self.cfg.jpeg_quality,
+                    gate=ChangeGate(self.cfg.change_threshold, self.cfg.heartbeat_s),
+                ).start()
+            if op in ("act", "decide") and not await self.ring.wait_first():
+                raise ValueError("no screen frame")
+            return await self._dispatch_call(op, **args)
+        finally:
+            self._capture_busy -= 1
+            if op == "run_task" and self.job is not None and not self.job.done():
+                self.job.add_done_callback(lambda _: self._schedule_capture_idle())
+            self._schedule_capture_idle()
+
+    async def _dispatch_call(self, op, **args):
         if op in ("act", "observe", "decide") and self.frames_held is not None:
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
             raise ValueError(self.held_message())

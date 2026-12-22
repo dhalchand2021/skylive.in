@@ -10,6 +10,7 @@ from PIL import Image
 
 from ..clock import SessionClock
 from ..types import DisplayGeometry, Frame
+from .backends import _autorelease_pool
 from .gate import ChangeGate, encode_jpeg
 from .ring import FrameRing
 
@@ -85,7 +86,8 @@ class Capturer:
         while not self._stop.is_set():
             start = time.monotonic()
             try:
-                self.capture_once()
+                with _autorelease_pool():
+                    self.capture_once()
             except Exception as exc:
                 self.stats["errors"] += 1
                 self.last_error = str(exc)
