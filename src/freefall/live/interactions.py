@@ -116,6 +116,23 @@ def usage_from(u: dict[str, Any]) -> Usage:
     return out
 
 
+def _tool_args(args: object) -> dict:
+    """A tool call's `arguments`, which the API sends as a mapping or as a
+    JSON string. Anything that is not a mapping is kept under `_raw` rather
+    than dropped, so the model can be told what it sent: text that is not
+    JSON, and JSON that is a list or a number rather than an object. None is
+    the one value that means nothing was sent, so it alone reads as {}.
+    `agent.py` splats this (`handler(**ev.args)`), so it is always a dict."""
+    if args is None:
+        return {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return {"_raw": args}
+    return args if isinstance(args, dict) else {"_raw": args}
+
+
 class GeminiInteractionsBackend:
     max_fps = 1.0
     audio_rate = IN_RATE
@@ -342,12 +359,7 @@ class GeminiInteractionsBackend:
             data = ev.get("data")
             return [LiveEvent("audio_out", audio=base64.b64decode(data))] if data else []
         if kind == "function_call":
-            args = ev.get("arguments")
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except ValueError:
-                    args = {"_raw": args}
+            args = _tool_args(ev.get("arguments"))
             return [
                 LiveEvent(
                     "tool_call",
@@ -364,7 +376,10 @@ class GeminiInteractionsBackend:
                         "tool_call",
                         call_id=str(step.get("id", "")),
                         name=step.get("name", ""),
-                        args=step.get("arguments") or {},
+                        # The same field the function_call branch above reads,
+                        # and the API sends it as a JSON string there too. Left
+                        # as a str it reached agent.py's `handler(**ev.args)`.
+                        args=_tool_args(step.get("arguments")),
                     )
                 ]
             return []
