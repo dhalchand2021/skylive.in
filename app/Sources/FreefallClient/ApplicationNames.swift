@@ -36,6 +36,11 @@ enum ApplicationNames {
 
     static func matches(_ query: String, url: URL) -> Bool { match(query, url: url) != nil }
 
+    /// What the published names say about a query: one app, none, or more
+    /// than one. Ambiguous is an answer, not a miss: callers stop there and
+    /// never go on to guess another app.
+    enum Lookup: Equatable { case none, found(OpenTarget), ambiguous }
+
     /// Fallback when the ordinary filename and running-app lookups miss.
     /// A localized name never wins over another app's identity: when any
     /// bundle matches by filename, bundle identifier or Info.plist name, only
@@ -43,9 +48,14 @@ enum ApplicationNames {
     static func installed(_ name: String, directories: [String] = OpenTarget.appDirectories(
         home: FileManager.default.homeDirectoryForCurrentUser.path
     )) -> OpenTarget? {
+        if case .found(let target) = lookup(name, directories: directories) { return target }
+        return nil
+    }
+
+    static func lookup(_ name: String, directories: [String]) -> Lookup {
         let fm = FileManager.default
         let query = name.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty, !query.contains("/"), !query.hasPrefix("~") else { return nil }
+        guard !query.isEmpty, !query.contains("/"), !query.hasPrefix("~") else { return .none }
         var identity: [URL] = [], localized: [URL] = []
         for dir in directories {
             let urls = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: nil)) ?? []
@@ -58,7 +68,7 @@ enum ApplicationNames {
             }
         }
         let hits = identity.isEmpty ? localized : identity
-        guard hits.count == 1, let url = hits.first else { return nil }
-        return .app(path: url.path)
+        guard let url = hits.first else { return .none }
+        return hits.count == 1 ? .found(.app(path: url.path)) : .ambiguous
     }
 }

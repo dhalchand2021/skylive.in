@@ -58,6 +58,31 @@ import Testing
         #expect(path(resolve(id)) == real(first))
     }
 
+    /// Two apps publishing a name is an answer, not a miss: the search stops
+    /// there and never goes on to guess a third app that ends in that word.
+    @Test func aTieOnAPublishedNameNeverReachesTheGuesses() throws {
+        let home = tempDir()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let apps = home.appendingPathComponent("Applications")
+        func resolve(_ query: String) -> OpenTarget? {
+            Executor.resolveName(query, home: home.path, isFolder: { _ in false },
+                                 list: { $0 == apps.path ? ((try? FileManager.default.contentsOfDirectory(atPath: $0)) ?? []) : [] },
+                                 directories: [apps.path], running: { _ in nil })
+        }
+        let acme = try writeApp(in: apps, file: "Acme Writer")
+        #expect(path(resolve("Writer")) == real(acme))  // nothing publishes it: the last-words guess
+        let alpha = try writeApp(in: apps, file: "Alpha", localized: "Writer")
+        #expect(path(resolve("Writer")) == real(alpha))
+        try writeApp(in: apps, file: "Beta", localized: "Writer")
+        #expect(ApplicationNames.lookup("Writer", directories: [apps.path]) == .ambiguous)
+        #expect(resolve("Writer") == nil)
+        // The same for two Info.plist names.
+        try writeApp(in: apps, file: "Gamma", name: "Notebook")
+        try writeApp(in: apps, file: "Delta", name: "Notebook")
+        try writeApp(in: apps, file: "Acme Notebook")
+        #expect(resolve("Notebook") == nil)
+    }
+
     /// An app's translated name never takes another app's filename, bundle
     /// identifier or Info.plist name: the bundle that really has it wins.
     @Test func localizedNameNeverMatchesAnotherAppsBundle() throws {

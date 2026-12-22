@@ -51,4 +51,76 @@ import Testing
         #expect(resolve("Utilities/Terminal") == nil)  // app names have no slash
         #expect(resolve("~someone") == nil)
     }
+
+    /// Names from a real Mac (review of this change): only the last words of
+    /// one app's name, never a short, numeric or generic first word.
+    let installed: [String: [String]] = [
+        "/Applications": ["Google Chrome.app", "Visual Studio Code.app", "Microsoft Word.app", "Microsoft Excel.app",
+                          "Code URL Handler.app", "pgAdmin 4.app", "CyberGhost VPN.app", "PDF Expert.app",
+                          "zoom.us.app", "Adobe Reader.app", "Foxit Reader.app"],
+        "/System/Applications": ["VoiceMemos.app", "FindMy.app", "Mission Control.app", "QuickTime Player.app",
+                                 "App Store.app"],
+        "/System/Applications/Utilities": ["Script Editor.app", "Print Center.app"],
+        "/Homes/me/Applications": ["Chrome Remote Desktop.app"],
+    ]
+
+    func exact(_ name: String) -> OpenTarget? {
+        OpenTarget.resolve(name, home: home, isFolder: { _ in false }, list: { installed[$0] ?? [] })
+    }
+
+    func guess(_ name: String, in apps: [String: [String]]? = nil) -> OpenTarget? {
+        OpenTarget.guess(name, home: home, list: { (apps ?? installed)[$0] ?? [] })
+    }
+
+    @Test func namesWithoutSpacesOrWithPunctuationAreAGuessNotExact() {
+        #expect(exact("voice memos") == nil)
+        #expect(exact("chrome") == nil)
+        #expect(guess("voice memos") == .app(path: "/System/Applications/VoiceMemos.app"))
+        #expect(guess("Find My") == .app(path: "/System/Applications/FindMy.app"))
+        #expect(guess("google chrome.") == .app(path: "/Applications/Google Chrome.app"))
+    }
+
+    @Test func exactNamesComeFirstAndATieOpensNothing() {
+        let apps: [String: [String]] = [
+            "/Applications": ["Daily Notes.app", "Daily-Notes.app", "My DailyNotes.app", "Google Chrome.app"],
+            "/Homes/me/Applications": ["Google Chrome.app"],
+        ]
+        let exact = { (name: String) in
+            OpenTarget.resolve(name, home: home, isFolder: { _ in false }, list: { apps[$0] ?? [] })
+        }
+        #expect(exact("Daily Notes") == .app(path: "/Applications/Daily Notes.app"))
+        #expect(exact("daily-notes") == .app(path: "/Applications/Daily-Notes.app"))
+        #expect(exact("DailyNotes") == nil)
+        // Daily Notes and Daily-Notes both squeeze to "dailynotes": a tie,
+        // so no bundle, and the search stops before My DailyNotes' last word.
+        #expect(guess("DailyNotes", in: apps) == nil)
+        // One app in two folders is still two bundles.
+        #expect(exact("Chrome") == nil)
+        #expect(guess("Chrome", in: apps) == nil)
+        #expect(exact("Google Chrome") == .app(path: "/Applications/Google Chrome.app"))
+    }
+
+    @Test func resolvesTheLastWordsOfOneAppName() {
+        #expect(guess("chrome") == .app(path: "/Applications/Google Chrome.app"))  // Chrome Remote Desktop starts with it
+        #expect(guess("chrome.") == .app(path: "/Applications/Google Chrome.app"))
+        #expect(guess("word") == .app(path: "/Applications/Microsoft Word.app"))
+        #expect(guess("Excel") == .app(path: "/Applications/Microsoft Excel.app"))
+        #expect(guess("studio code") == .app(path: "/Applications/Visual Studio Code.app"))
+        #expect(guess("code") == .app(path: "/Applications/Visual Studio Code.app"))  // never Code URL Handler: "code" is not its end
+        #expect(guess("zoom") == .app(path: "/Applications/zoom.us.app"))
+    }
+
+    @Test func shortNumericFirstAndAmbiguousWordsOpenNothing() {
+        #expect(guess("code url") == nil)  // first words, not the end
+        #expect(guess("url") == nil)
+        for word in ["control", "center", "player", "editor", "store", "vpn"] {
+            #expect(guess(word) == nil, "\(word)")  // generic: the end of an app's name, but no name
+        }
+        #expect(guess("4") == nil)
+        #expect(guess("pdf") == nil)
+        #expect(guess("microsoft") == nil)
+        #expect(guess("reader") == nil)  // Adobe Reader and Foxit Reader: no guess between two
+        #expect(guess("wor") == nil)  // whole words only
+        #expect(guess("vs") == nil)  // fewer than 3 letters
+    }
 }

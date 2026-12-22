@@ -79,4 +79,61 @@ public enum OpenTarget: Equatable, Sendable {
         }
         return nil
     }
+
+    /// Best guesses for a name no app has exactly, so callers try them only
+    /// after every exact match (file names, running apps, the names apps
+    /// publish). First the same name without its spaces or punctuation
+    /// ("voice memos" is VoiceMemos.app, "find my" is FindMy.app, "chrome."
+    /// is Chrome). Then the spoken words as the last words of an app's name
+    /// ("chrome" is Google Chrome, "word" is Microsoft Word, "studio code" is
+    /// Visual Studio Code), or the part before the dot of a dotted name
+    /// ("zoom" is zoom.us). Short, numeric or generic words never match alone
+    /// ("4", "vs", "player" for QuickTime Player). Each step needs exactly one
+    /// bundle: two that fit, even two copies of one app in different folders,
+    /// open nothing and stop the search.
+    public static func guess(_ name: String, home: String, list: (String) -> [String]) -> OpenTarget? {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty, !n.contains("\0"), !n.contains("/"), !n.hasPrefix("~") else { return nil }
+        let bundles = appDirectories(home: home).flatMap { dir in
+            list(dir).filter { $0.lowercased().hasSuffix(".app") }.map { (path: dir + "/" + $0, base: stem($0)) }
+        }
+        func one(_ hits: [String]) -> OpenTarget? { hits.count == 1 ? .app(path: hits[0]) : nil }
+
+        let compact = squeeze(stem(n))
+        guard !compact.isEmpty else { return nil }
+        let joined = bundles.filter { squeeze($0.base) == compact }.map(\.path)
+        if !joined.isEmpty { return one(joined) }
+
+        let query = words(stem(n))
+        guard !query.isEmpty, query.joined().filter({ $0.isLetter }).count >= 3,
+              !query.allSatisfy({ $0.allSatisfy(\.isNumber) }),
+              !(query.count == 1 && generic.contains(query[0])) else { return nil }
+        let ending = bundles.filter { b in
+            let all = words(b.base)
+            let beforeDot = b.base.contains(".") ? words(String(b.base.split(separator: ".")[0])) : []
+            return all.count > query.count && all.suffix(query.count).elementsEqual(query) || beforeDot == query
+        }
+        return one(ending.map(\.path))
+    }
+
+    /// Words that end many app names but say nothing about which app.
+    static let generic: Set<String> = [
+        "app", "apps", "assistant", "browser", "center", "centre", "client", "control", "editor", "expert",
+        "handler", "helper", "launcher", "manager", "player", "pro", "reader", "settings", "store", "studio",
+        "tool", "tools", "uninstaller", "updater", "utility", "viewer", "vpn",
+    ]
+
+    /// Lowercased, without ".app" and surrounding punctuation.
+    static func stem(_ s: String) -> String {
+        var t = s.lowercased().trimmingCharacters(in: .whitespaces)
+        if t.hasSuffix(".app") { t.removeLast(4) }
+        return t.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"").union(.whitespaces))
+    }
+
+    /// Words split on spaces, dots, dashes and underscores.
+    static func words(_ s: String) -> [String] {
+        s.split(whereSeparator: { $0.isWhitespace || $0 == "." || $0 == "-" || $0 == "_" }).map(String.init)
+    }
+
+    static func squeeze(_ s: String) -> String { s.filter { $0.isLetter || $0.isNumber } }
 }

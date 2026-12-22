@@ -690,19 +690,36 @@ public final class Executor {
     // MARK: - open "name"
 
     /// Name -> app or folder on this Mac (OpenTarget), else a running app by
-    /// name or bundle id. Replaceable in tests.
+    /// name or bundle id, else (a guess, so last) an app whose name ends with
+    /// the words. Replaceable in tests.
     public var resolveOpen: (String) -> OpenTarget? = { name in
         let fm = FileManager.default
-        let isFolder: (String) -> Bool = { p in
-            var dir: ObjCBool = false
-            return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
+        let home = fm.homeDirectoryForCurrentUser.path
+        return Executor.resolveName(
+            name, home: home,
+            isFolder: { p in
+                var dir: ObjCBool = false
+                return fm.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: p)
+            },
+            list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] },
+            directories: OpenTarget.appDirectories(home: home),
+            running: { Apps.find($0)?.bundleURL })
+    }
+
+    /// Exact matches first: a path, folder or app file name, a running app's
+    /// name or bundle id, then the names apps publish. Only when none of
+    /// those knows the name do the guesses run; two apps publishing it is an
+    /// answer (nothing opens), not a miss.
+    static func resolveName(_ name: String, home: String, isFolder: (String) -> Bool, list: (String) -> [String],
+                            directories: [String], running: (String) -> URL?) -> OpenTarget? {
+        if let t = OpenTarget.resolve(name, home: home, isFolder: isFolder, list: list) { return t }
+        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = running(name) { return .app(path: url.path) }
+        switch ApplicationNames.lookup(name, directories: directories) {
+        case .found(let target): return target
+        case .ambiguous: return nil
+        case .none: break
         }
-        if let t = OpenTarget.resolve(name, home: fm.homeDirectoryForCurrentUser.path, isFolder: isFolder,
-                                      list: { (try? fm.contentsOfDirectory(atPath: $0)) ?? [] }) {
-            return t
-        }
-        if !name.hasPrefix("/"), !name.hasPrefix("~"), let url = Apps.find(name)?.bundleURL { return .app(path: url.path) }
-        return ApplicationNames.installed(name)
+        return OpenTarget.guess(name, home: home, list: list)
     }
 
     /// Opens the app (NSWorkspace) or the folder (in Finder). `activate`:
