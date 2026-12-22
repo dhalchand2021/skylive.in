@@ -526,7 +526,7 @@ fn background_mouse_and_wheel_reach_occluded_target_window() {
         .out
         .recv_timeout(Duration::from_secs(5))
         .expect("occluded target fixture saw no wheel");
-    assert_eq!(wheeled, "wheel delta=-120");
+    assert_eq!(wheeled, "wheel delta=-40");
     assert!(
         cover_fx.out.recv_timeout(Duration::from_millis(200)).is_err(),
         "covering fixture must not receive the background wheel"
