@@ -201,6 +201,20 @@ public final class Executor {
     static let targetChanged = "target_changed: the shared app left the front while typing; stopped and released held keys"
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
+    /// Brings an app forward (drive mode, before a press starts a stroke).
+    /// Asks AppKit, on the main thread, to bring an app forward (drive mode,
+    /// before a press starts a stroke). Never waits for the main thread: a
+    /// stop waits on this executor's queue from there.
+    public var activateApp: (pid_t) -> Void = { pid in
+        DispatchQueue.main.async {
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+            NSApp?.yieldActivation(to: app)
+            app.activate()
+        }
+    }
+    /// False once the user stopped while this command waited (the session
+    /// sets it per command): nothing more is posted.
+    public var stillCurrent: () -> Bool = { true }
     /// How long `axType` polls `AXValue` after an AX write returns success, so
     /// asynchronous AX trees (Chromium/Electron `contenteditable`) settle before
     /// falling back to key events (which would otherwise insert a duplicate copy).
@@ -303,6 +317,14 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            // Many apps (Firefox and other browsers) take a press on a window
+            // behind another app's as "come forward" and never see the stroke
+            // that follows: `hold mouse` then moves drew nothing. The app under
+            // the press comes forward first; the window check below then sees
+            // the screen as it will be pressed.
+            if Self.startsStroke(cmd), let refused = bringForward(planned) {
+                return ExecOutcome(ok: false, error: refused, via: "none", planned: planned, cursor: cursor)
+            }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
@@ -1013,6 +1035,36 @@ public final class Executor {
         preferAX = false
         defer { preferAX = prevPreferAX }
         return execute(.type(text: text), mapping: mapping)  // keys to the focused field
+    }
+
+    /// Brings the app that will take a stroke's press forward and waits for
+    /// it: the shared app in Private mode, else the app under the press.
+    /// Returns why the stroke must not start, or nil.
+    func bringForward(_ planned: [OSEvent]) -> String? {
+        let pid: pid_t?
+        if targetApp != nil, restrictClicksToTarget {
+            pid = keyTarget()?.pid
+        } else {
+            let down = planned.first(where: { $0.kind == .mouseDown })
+            let p = down.flatMap { e in e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } } }
+                ?? { let l = pointerLocation(); return CGPoint(x: l.x, y: l.y) }()
+            pid = Apps.pidAt(p, excluding: [ownPID])
+        }
+        guard let pid, frontmostPID() != pid else { return nil }
+        activateApp(pid)
+        let front = waitFrontmost(pid)
+        guard stillCurrent() else { return "stopped" }
+        return front ? nil : Self.notForward
+    }
+
+    static let notForward = "app_not_frontmost: the app under the press did not come forward; click inside it first"
+
+    /// A press that starts a stroke: `hold mouse` or `drag`.
+    static func startsStroke(_ cmd: Command) -> Bool {
+        switch cmd {
+        case .holdMouse, .drag: return true
+        default: return false
+        }
     }
 
     func waitFrontmost(_ pid: pid_t) -> Bool {

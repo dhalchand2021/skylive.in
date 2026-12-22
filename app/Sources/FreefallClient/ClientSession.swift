@@ -1243,7 +1243,17 @@ public final class ClientSession {
         // inspect posts no input, and the brain cuts its zoom from the turn's
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
-        let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
+        // Mid-stroke (hold mouse, move, move...) the stroke's own ink changes
+        // the screen under the next point: a move with the button down is not
+        // checked, or every freehand drawing stopped after its first points.
+        // The move to the start point, before the press, still is.
+        let readsItsFrame: Bool = {
+            switch command {
+            case .inspect: return true
+            case .move: return backend.held.button != nil
+            default: return false
+            }
+        }()
         if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
@@ -1276,7 +1286,11 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            // A stroke may wait for its app to come forward: a stop meanwhile
+            // ends it before the press.
+            backend.stillCurrent = { [weak self] in self?.generation == ticket }
             let out = backend.execute(command, mapping: mapping)
+            backend.stillCurrent = { true }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
