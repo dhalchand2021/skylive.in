@@ -95,6 +95,14 @@ import Testing
         #expect(ModelChoice.visionModel(["llama3:8b", " "]) == nil)
     }
 
+    @Test func visionModelSkipsTextOnlyGemma3Sizes() {
+        #expect(ModelChoice.visionModel(["gemma3:1b", "gemma3:4b"]) == "gemma3:4b")
+        #expect(ModelChoice.visionModel(["gemma3:270m"]) == nil)
+        #expect(ModelChoice.visionModel(["gemma3:1b-it-qat", "gemma3:270m-it-fp16"]) == nil)
+        #expect(ModelChoice.visionModel(["library/gemma3:1b", "gemma3:12b"]) == "gemma3:12b")
+        #expect(ModelChoice.visionModel(["gemma3:latest"]) == "gemma3:latest")
+    }
+
     @Test func onlyAPickBelowTheMeasuredSafeProvidersAndTheChatGPTPlanCanImprove() {
         #expect(!ModelChoice.mayImprove(provider: "OpenRouter", picks: picks))
         #expect(!ModelChoice.mayImprove(provider: "OpenAI", picks: picks))

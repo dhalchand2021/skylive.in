@@ -88,6 +88,24 @@ def test_vision_model_prefers_the_local_default_then_a_vision_name():
     assert first_model.vision_model(["llama3:8b", " "]) is None
 
 
+def test_vision_model_skips_text_only_gemma3_sizes():
+    # Ollama ships gemma3 1B and 270M as text-only (#1806): the pulled order
+    # must not decide whether Freefall can see the screen.
+    assert first_model.vision_model(["gemma3:1b", "gemma3:4b"]) == "gemma3:4b"
+    assert first_model.vision_model(["gemma3:270m"]) is None
+    assert first_model.vision_model(["gemma3:1b-it-qat", "gemma3:270m-it-fp16"]) is None
+    assert first_model.vision_model(["library/gemma3:1b", "gemma3:12b"]) == "gemma3:12b"
+    assert first_model.vision_model(["gemma3:latest"]) == "gemma3:latest"
+
+
+def test_pick_never_starts_on_a_text_only_model():
+    def choose(*models):
+        return first_model.pick(lambda _: False, lambda: False, lambda: list(models), data={})
+
+    assert choose("gemma3:1b", "gemma3:4b") == "ollama:gemma3:4b"
+    assert choose("gemma3:270m") == first_model.DEMO_SPEC
+
+
 def test_the_app_uses_the_same_static_defaults_and_hints():
     launch = BRAIN_LAUNCH.read_text()
     for vendor, model in first_model.STATIC_DEFAULTS:
@@ -95,6 +113,8 @@ def test_the_app_uses_the_same_static_defaults_and_hints():
     swift = MODEL_CHOICE.read_text()
     hints = re.search(r"static let visionHints = \[(.*?)\]", swift, re.S).group(1)
     assert tuple(re.findall(r'"([^"]+)"', hints)) == first_model.VISION_HINTS
+    text_only = re.search(r"static let textOnlySizes = \[(.*?)\]", swift, re.S).group(1)
+    assert tuple(re.findall(r'"([^"]+)"', text_only)) == first_model.TEXT_ONLY_SIZES
 
 
 def test_the_app_bundle_carries_the_picks_file():

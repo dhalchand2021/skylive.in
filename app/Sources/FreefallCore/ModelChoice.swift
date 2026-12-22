@@ -77,13 +77,24 @@ public enum ModelChoice {
     static let visionHints = ["qwen3-vl", "qwen2.5vl", "qwen3.5", "holo", "llava", "llama3.2-vision", "minicpm-v",
                               "moondream", "gemma3", "granite3.2-vision", "mistral-small3", "-vl", "vision"]
 
+    /// Sizes of a vision family that Ollama ships as text-only: a hint above
+    /// matches their name, but they cannot see the screen. Kept in step with
+    /// `TEXT_ONLY_SIZES` in src/freefall/first_model.py.
+    static let textOnlySizes = ["gemma3:1b", "gemma3:270m"]
+
+    /// A pulled name such as gemma3:1b or gemma3:270m-it-qat (any namespace).
+    static func textOnly(_ name: String) -> Bool {
+        let base = name.lowercased().split(separator: "/").last.map(String.init) ?? ""
+        return textOnlySizes.contains { base == $0 || base.hasPrefix($0 + "-") }
+    }
+
     /// A pulled Ollama model that can see the screen: the Local default when
     /// it is pulled, else the first that looks like a vision model.
     public static func visionModel(_ pulled: [String]) -> String? {
         let names = pulled.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let local = BrainLaunch.provider(named: "Local").defaultModel
         if names.contains(local) { return local }
-        return names.first { n in visionHints.contains { n.lowercased().contains($0) } }
+        return names.first { n in visionHints.contains { n.lowercased().contains($0) } && !textOnly(n) }
     }
 
     /// Providers with a key, in the Settings order.

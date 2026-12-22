@@ -66,6 +66,20 @@ VISION_HINTS = (
     "vision",
 )
 
+# Sizes of a vision family that Ollama ships as text-only: a hint above matches
+# their name, but they cannot see the screen (https://ollama.com/library/gemma3).
+# Kept in step with ModelChoice.textOnlySizes.
+TEXT_ONLY_SIZES = (
+    "gemma3:1b",
+    "gemma3:270m",
+)
+
+
+def _text_only(name: str) -> bool:
+    """A pulled name such as gemma3:1b or gemma3:270m-it-qat (any namespace)."""
+    base = name.lower().rsplit("/", 1)[-1]
+    return any(base == s or base.startswith(f"{s}-") for s in TEXT_ONLY_SIZES)
+
 
 @lru_cache(maxsize=1)
 def picks() -> dict:
@@ -126,7 +140,7 @@ def vision_model(pulled: list[str]) -> str | None:
     if LOCAL_DEFAULT in names:
         return LOCAL_DEFAULT
     for name in names:
-        if any(h in name.lower() for h in VISION_HINTS):
+        if any(h in name.lower() for h in VISION_HINTS) and not _text_only(name):
             return name
     return None
 
