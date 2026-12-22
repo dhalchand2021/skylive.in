@@ -145,6 +145,20 @@ def test_next_steps_by_cause():
     assert next_step(ValueError("x")) is None
 
 
+@pytest.mark.parametrize("body", [b"<html>private login page</html>", b"", b"\xff"])
+def test_post_json_wraps_invalid_success_responses(monkeypatch, body):
+    async def go():
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            monkeypatch.setattr(_http, "client", lambda origin: client)
+            with pytest.raises(ProviderError) as error:
+                await _http.post_json("https://api.example.com/chat?key=secret", headers={}, payload={})
+            assert error.value.status == 200
+            assert str(error.value) == "HTTP 200 from api.example.com: invalid JSON response"
+
+    asyncio.run(go())
+
+
 def test_http_errors_carry_the_status_and_retry_after():
     def handler(request):
         return httpx.Response(503, headers={"retry-after": "2"}, json={"error": {"message": "overloaded"}})
