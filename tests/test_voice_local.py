@@ -190,6 +190,7 @@ def test_language_codes_normalize_and_reject_junk():
     assert normalize_language("ES") == "es" and normalize_language("pt-BR") == "pt"
     assert normalize_language("pt_BR") == "pt" and normalize_language("zh-Hans") == "zh"
     assert language_name("es") == "Spanish" and language_name("hi") == "Hindi"
+    assert normalize_language("fa-IR") == "fa" and language_name("fa") == "Persian"
     for bad in ("--provider", "español", "e", "es es", "12"):
         with pytest.raises(ValueError):
             normalize_language(bad)
@@ -203,6 +204,8 @@ def test_planner_prompt_names_the_language_and_keeps_commands_english():
     es = system_prompt(language="es")
     assert "the user speaks Spanish" in es and "Command words stay in English" in es
     assert system_prompt(language="ja").count("Japanese") >= 2
+    fa = system_prompt(language="fa")
+    assert "the user speaks Persian" in fa and "Command words stay in English" in fa
 
 
 # ------------------------------------------------------- loopback guarantee

@@ -173,12 +173,13 @@ import Testing
         #expect(BrainLaunch.Voice(local: true, language: "es").serveArguments
             == ["--stt", "whisper-local", "--stt-language", "es"])
         #expect(BrainLaunch.Voice(language: "ja").serveArguments == ["--stt-language", "ja"])
+        #expect(BrainLaunch.Voice(language: "fa").serveArguments == ["--stt-language", "fa"])
         // A stored value that is not a known code never reaches the command line.
         #expect(BrainLaunch.Voice(language: "--provider").serveArguments == [])
         #expect(BrainLaunch.Voice(language: "xx").serveArguments == [])
         #expect(BrainLaunch.Voice.localURL.hasPrefix("http://127.0.0.1:"))
         let codes = BrainLaunch.Voice.languages.map(\.code)
-        for c in ["es", "fr", "de", "pt", "ar", "hi", "zh", "ja", "ko", "ru"] { #expect(codes.contains(c)) }
+        for c in ["es", "fr", "de", "pt", "ar", "fa", "hi", "zh", "ja", "ko", "ru"] { #expect(codes.contains(c)) }
         let cmd = try BrainLaunch.command(
             install: .init(python: "/x/.venv/bin/python", root: "/x"), bundlePath: app, uvCandidates: [],
             host: "127.0.0.1", port: 8765, providerSpec: "fake:demo",
