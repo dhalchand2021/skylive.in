@@ -88,6 +88,29 @@ def _task_id_start() -> int:
     return _PROCESS_TASK_BASE + next(_HUB_TASK_BLOCKS) * _TASK_ID_BLOCK + 1
 
 
+async def _while_connected(reader, call):
+    """Await `call`, and cancel it when the caller closes its connection."""
+
+    async def gone():
+        try:
+            while await reader.read(1024):
+                pass  # one request per connection: anything more is ignored
+        except OSError:
+            pass  # a reset connection is gone too
+
+    work, left = asyncio.create_task(call), asyncio.create_task(gone())
+    try:
+        await asyncio.wait({work, left}, return_when=asyncio.FIRST_COMPLETED)
+        if work.done():
+            return work.result()
+        raise ValueError("cancelled: the caller disconnected")
+    finally:
+        left.cancel()
+        work.cancel()
+        # Until the call has let go of any key or button it holds.
+        await asyncio.gather(work, left, return_exceptions=True)
+
+
 class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
@@ -206,13 +229,21 @@ class Hub:
                 elif len(self.sessions) > 1:
                     raise ValueError("connect only one app for MCP control")
                 else:
-                    result = {"value": await next(iter(self.sessions)).call(**req)}
+                    call = next(iter(self.sessions)).call(**req)
+                    # An MCP host cancels a call by closing this connection.
+                    # Lines still to come must not reach the app then. Only
+                    # `act` sends input for as long as it runs: run_task
+                    # returns at once, and a stop must finish whoever waits
+                    # for it.
+                    result = {"value": await (_while_connected(reader, call) if req["op"] == "act" else call)}
             except ValueError as exc:
                 result = {"error": str(exc)}
             except Exception:
                 result = {"error": "control request failed"}
             writer.write(json.dumps(result).encode() + b"\n")
             await writer.drain()
+        except ConnectionError:
+            pass  # the caller has gone
         finally:
             # Also on cancellation, which propagates: nothing is answered then.
             self._control_tasks.discard(task)
