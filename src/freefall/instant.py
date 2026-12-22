@@ -187,18 +187,44 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+def _repeat(last_scroll, now: float | None, app: str | None) -> tuple[int, int] | None:
+    """(dx, dy) of the scroll "again" repeats, or None when there is none to repeat.
+
+    A repeat is the same scroll in the same app: a scroll that ran in another
+    app is not what the user means by "again" once a different window has
+    input, so it goes to the planner, which looks at the screen. A session
+    that does not report the app keeps the plain 15 s window (both unknown).
+    """
+    if last_scroll is None or now is None:
+        return None
+    t, dx, dy, *rest = last_scroll
+    if not (0 <= now - t <= REPEAT_WINDOW_S and (dx or dy)):
+        return None
+    was = rest[0] if rest else None
+    if isinstance(was, str) and isinstance(app, str) and not same_app(was, app):
+        return None
+    return dx, dy
+
+
+def same_app(a: str, b: str) -> bool:
+    """Two reports of one app: the client names it the same way each time, and
+    a trailing .app does not make it another app."""
+    return a.strip().casefold().removesuffix(".app") == b.strip().casefold().removesuffix(".app")
+
+
 def match(
     text: str,
     *,
-    last_scroll: tuple[float, int, int] | None = None,
+    last_scroll: tuple[float, int, int] | tuple[float, int, int, str | None] | None = None,
     now: float | None = None,
     platform: str | None = None,
     app: str | None = None,
 ) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
-    `last_scroll` is (time, dx, dy) of the last scroll that ran in this
-    session; "again" and "a little more" match only within 15 s of it.
+    `last_scroll` is (time, dx, dy[, app]) of the last scroll that ran in this
+    session; "again" and "a little more" match only within 15 s of it, and only
+    while the same app has input (see `_repeat`).
     `platform` (session.create; None: the brain's own OS): zoom uses ctrl off macOS.
     `app` is the app input goes to (the target app, else the frontmost app
     the client reports; None: unknown). Find, back, forward, reload and new
@@ -319,10 +345,9 @@ def match(
         return Intent("scroll", pages=1.0 if m.group(1) == "down" else -1.0)
 
     if _ANOTHER_PAGE.match(low):
-        if last_scroll is not None and now is not None:
-            t, dx, dy = last_scroll
-            if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
-                return Intent("repeat", dx=dx, dy=dy)
+        repeat = _repeat(last_scroll, now, app)
+        if repeat is not None:
+            return Intent("repeat", dx=repeat[0], dy=repeat[1])
         if low.startswith("another") and "page" not in low and "screen" not in low:
             return None  # a bare "another" means nothing without a scroll just before
         return Intent("scroll", pages=1.0)
@@ -358,10 +383,8 @@ def match(
         return Intent("click")
 
     m = _REPEAT.match(low)
-    if m and last_scroll is not None and now is not None:
-        t, dx, dy = last_scroll
-        if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
-            return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
+    if m and (repeat := _repeat(last_scroll, now, app)) is not None:
+        return Intent("repeat", dx=repeat[0], dy=repeat[1], scale=0.5 if m.group(2) else 1.0)
     return None
 
 

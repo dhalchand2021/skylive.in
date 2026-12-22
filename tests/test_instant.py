@@ -609,3 +609,25 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+def test_a_repeat_stays_in_the_app_the_scroll_was_made_in():
+    """The user means the window they were looking at: once another app has
+    input, "again" is not that scroll any more and goes to the planner."""
+    made = (100.0, 0, 120, "Safari")
+    same = instant.match("again", last_scroll=made, now=105.0, app="Safari")
+    assert same is not None and same.kind == "repeat" and same.dy == 120
+    assert instant.match("a little more", last_scroll=made, now=105.0, app="safari.app") is not None
+    assert instant.match("again", last_scroll=made, now=105.0, app="Notes") is None
+    # "another page" without a scroll to repeat falls back to a page in the app
+    # that has input now, never to the other app's scroll.
+    other = instant.match("another page", last_scroll=(100.0, 0, 680, "Safari"), now=105.0, app="Notes")
+    assert other is not None and other.kind == "scroll" and other.pages == 1.0
+
+
+def test_a_repeat_with_no_app_reported_keeps_the_plain_window():
+    # A client that never reports the frontmost app: nothing to compare, so the
+    # 15 s window alone decides, as before.
+    assert instant.match("again", last_scroll=(100.0, 0, 120, None), now=105.0, app=None).kind == "repeat"
+    assert instant.match("again", last_scroll=(100.0, 0, 120), now=105.0, app="Notes").kind == "repeat"
+    assert instant.match("again", last_scroll=(100.0, 0, 120, "Safari"), now=130.0, app="Safari") is None

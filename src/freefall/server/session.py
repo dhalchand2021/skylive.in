@@ -384,7 +384,7 @@ class Session:
         self.user_tasks = set()  # task ids the user started in the app (origin "user")
         self.routines = {}  # supplied by this client only, never read from another session
         self.displays = {}  # display id -> session.create display info (origin, size in points)
-        self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
+        self.last_scroll = None  # (brain clock, dx, dy, app) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
@@ -1094,6 +1094,28 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
+    def record_scroll(self, dx, dy, sent_app: str | None) -> None:
+        """Remember the scroll "again" and "a little more" may repeat.
+
+        `sent_app` is the app input went to when the line was sent. If the app
+        cannot be established as the same one now (the user switched during the
+        round trip, or the client stopped reporting), nothing is recorded: a
+        repeat in another app is not what the user means by "again". A client
+        that never reports an app sends None and keeps the plain time window.
+        """
+        now_app = self.input_app()
+        if sent_app is not None and (now_app is None or not instant.same_app(sent_app, now_app)):
+            self.last_scroll = None
+            return
+        self.last_scroll = (self.clock.now(), dx, dy, sent_app)
+
+    def input_app(self) -> str | None:
+        """The app input goes to: the target app, else the app the client reports
+        in front (None when it does not say). "again" repeats a scroll only while
+        this is the app that scroll ran in."""
+        front = self.state.get("frontmost_app")
+        return self.target_app or (front if isinstance(front, str) else None)
+
     async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
@@ -1115,8 +1137,7 @@ class Session:
         if routine is None and key is None and provider is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
-            front = self.state.get("frontmost_app")
-            app = self.target_app or (front if isinstance(front, str) else None)
+            app = self.input_app()
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
