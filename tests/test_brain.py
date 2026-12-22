@@ -38,6 +38,39 @@ def make(script, decider=None, delay=0.0, **cfg):
     return brain, provider, backend, decider
 
 
+def test_gemini_provider_gets_answer_formatting_reminder():
+    brain, provider, _, _ = make('done "ok"\\n')
+    provider.name = "gemini:gemini-3.1-flash-lite"
+
+    asyncio.run(brain.run("test"))
+
+    system_prompt = provider.calls[0]["messages"][0].content
+    assert "Gemini formatting reminder" in system_prompt
+    assert "one command per physical line" in system_prompt
+    assert "literal two-character escape" in system_prompt
+    assert 'one answer "' in system_prompt
+
+
+def test_gemini_provider_without_draw_does_not_get_answer_reminder():
+    brain, provider, _, _ = make('done "ok"\\n', draw=False)
+    provider.name = "gemini:gemini-3.1-flash-lite"
+
+    asyncio.run(brain.run("test"))
+
+    system_prompt = provider.calls[0]["messages"][0].content
+    assert "one command per physical line" in system_prompt
+    assert 'one answer "' not in system_prompt
+
+
+def test_non_gemini_provider_does_not_get_gemini_reminder():
+    brain, provider, _, _ = make('done "ok"\\n')
+
+    asyncio.run(brain.run("test"))
+
+    system_prompt = provider.calls[0]["messages"][0].content
+    assert "Gemini formatting reminder" not in system_prompt
+
+
 def test_lines_after_a_rejected_line_never_run():
     # The type is over the length limit, so it is rejected; the Return after
     # it would submit whatever the field already held (public #1503).
