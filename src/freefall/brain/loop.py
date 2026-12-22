@@ -2385,6 +2385,10 @@ class Brain:
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
+                # The user may have clicked elsewhere, and the lines of a
+                # dropped turn never ran: the next key is not checked against
+                # the field they planned.
+                self._focus = None
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
@@ -2424,10 +2428,15 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                complete = p is not None and p >= self.cfg.early_done_threshold
+                if complete or self.killswitch.stopped or self.interrupted.is_set():
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
+                    # A stop or takeover can also arrive while the stream closes.
+                    if self.killswitch.stopped or self.interrupted.is_set():
+                        turn -= 1  # let a fresh plan use the abandoned turn
+                        continue
                     self._log("early_done", turn=turn, p=p)
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
@@ -2528,6 +2537,14 @@ class Brain:
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
+                if self.killswitch.stopped:
+                    result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                    break
+                if self.interrupted.is_set():
+                    # Replan from a fresh frame without verifying the old turn again.
+                    self._done_summary = None
+                    self._turn_mutated = False
+                    continue
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
