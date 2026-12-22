@@ -141,6 +141,10 @@ public final class ClientSession {
     var tap: UserInputTap?
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
+    /// Mappings for user-selected region crops, keyed by dedicated high-bit
+    /// sequence numbers so continuous capture frames never evict them.
+    var regionMappings: [UInt32: Mapping] = [:]
+    private var regionSeq: UInt32 = 0x8000_0000
     var latest: Mapping?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
@@ -511,6 +515,23 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+    }
+
+    /// Ask about a user-selected screen area: sends one request carrying only
+    /// the cropped, marked-up and blurred frame (never a full-screen frame)
+    /// and registers its mapping so returned coordinates land on the real screen.
+    @discardableResult
+    public func sendRegionRequest(text: String, crop: RegionCrop.Rendered, replay: Bool = false) -> UInt32 {
+        resumeInput()
+        regionSeq = regionSeq == UInt32.max ? 0x8000_0001 : regionSeq + 1
+        let seq = regionSeq
+        regionMappings[seq] = crop.mapping
+        if regionMappings.count > 16, let oldest = regionMappings.keys.min() {
+            regionMappings[oldest] = nil
+        }
+        let region = crop.requestRegion(frameSeq: seq)
+        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil, region: region))
+        return seq
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -995,9 +1016,16 @@ public final class ClientSession {
     /// the preview lands with no click ripple. A block, a declined or timed
     /// out confirmation, a withdrawn line or Stop takes it back
     /// (`BuddyModel.cancelPreview`).
+    /// Frame mapping for a command or safety preview: user-selected crop
+    /// mappings take precedence over continuous capture frames so newer
+    /// full-screen frames never hijack a crop's coordinates.
+    func mapping(for seq: UInt32?) -> Mapping? {
+        seq.flatMap { regionMappings[$0] ?? frames[$0] } ?? latest
+    }
+
     func preview(_ s: SafetyEvent) {
         guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay,
-              let p = Self.previewPoint(s, mapping: s.frame_seq.flatMap { frames[$0] } ?? latest) else { return }
+              let p = Self.previewPoint(s, mapping: mapping(for: s.frame_seq)) else { return }
         o.model.preview(to: p)
     }
 
@@ -1028,7 +1056,7 @@ public final class ClientSession {
     }
 
     func ink(_ i: InkDraw) {
-        guard let o = overlay, let m = latest else { return }
+        guard let o = overlay, let m = mapping(for: i.frame_seq) else { return }
         let x = i.params["x"]?.double ?? 0, y = i.params["y"]?.double ?? 0
         let w = i.params["w"]?.double ?? i.params["r"].map { ($0.double ?? 10) * 2 } ?? 40
         let h = i.params["h"]?.double ?? w
@@ -1222,7 +1250,7 @@ public final class ClientSession {
             return
         }
         let ticket = generation
-        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
+        let mapping = mapping(for: cmd.frame_seq)
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         guard let p = parsed, let command = p.command else {
             var reason = "unparsed"

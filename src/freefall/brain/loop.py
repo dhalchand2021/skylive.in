@@ -2159,6 +2159,11 @@ class Brain:
         acknowledgement; when the client says when it posted the input and
         when each frame was captured, that frame counts (ring.shows_after)."""
         no_change = False
+        if getattr(self.ring, "static", False):
+            # A one-shot frozen crop never streams post-action frames, so it
+            # cannot show whether the screen reacted.
+            self._last_mutating_cmd = None
+            return False
         if not self.cfg.dry_run and self._last_dispatch_t is not None:
             changed = await self.ring.wait_change_after(
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t

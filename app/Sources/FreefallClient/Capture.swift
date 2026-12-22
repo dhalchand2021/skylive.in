@@ -723,3 +723,213 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return CGImageDestinationFinalize(dest) ? data as Data : nil
     }
 }
+
+/// One frozen snapshot of the display under the pointer for the region-selection overlay.
+public struct FrozenDisplayCapture: @unchecked Sendable {
+    public var image: CGImage
+    public var display: DisplayGeometry
+    /// Front-to-back selectable normal windows on `display` (Quartz global points).
+    public var windows: [RegionWindow]
+    /// Non-nil in Private mode: selections outside `targetWindows` are refused.
+    public var privateTargetApp: String?
+    public var targetWindows: [CGRect]
+
+    public init(image: CGImage, display: DisplayGeometry, windows: [RegionWindow],
+                privateTargetApp: String? = nil, targetWindows: [CGRect] = []) {
+        self.image = image
+        self.display = display
+        self.windows = windows
+        self.privateTargetApp = privateTargetApp
+        self.targetWindows = targetWindows
+    }
+}
+
+extension ScreenCapturer {
+    /// Extract front-to-back selectable layer-0 windows on `display` from
+    /// `CGWindowListCopyWindowInfo` rows. Pure, so window hit-testing and
+    /// Private mode filtering are unit-tested without reading the live screen.
+    public static func regionWindows(from info: [[String: Any]], on display: DisplayGeometry, ownPID: pid_t,
+                                     targetPID: pid_t? = nil, includeOwn: Bool = false) -> [RegionWindow] {
+        var out: [RegionWindow] = []
+        for w in info {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  let ownerPID = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  (includeOwn || ownerPID != ownPID),
+                  ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
+                  let b = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b) else { continue }
+            let clipped = display.bounds.intersection(r)
+            guard !clipped.isNull, clipped.width >= RegionSelectionLogic.minSelectionPt,
+                  clipped.height >= RegionSelectionLogic.minSelectionPt else { continue }
+            let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
+            let owner = w[kCGWindowOwnerName as String] as? String
+            let title = w[kCGWindowName as String] as? String
+            let isTarget = targetPID.map { ownerPID == $0 } ?? true
+            out.append(RegionWindow(id: id, pid: ownerPID, owner: owner, title: title, frame: clipped, isTarget: isTarget))
+        }
+        return out
+    }
+
+    /// Evaluate `SecureFieldMask` for a one-shot frozen display capture.
+    /// Fails closed on any hold (no Accessibility, uncheckable field, or a
+    /// focused password field without bounds) and runs a synchronous scan for
+    /// the target/frontmost app so first-shot captures also redact unfocused
+    /// password fields.
+    public static func frozenSecureFields(
+        scope: SecureFieldMask.Scope,
+        verdict: (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { SecureFieldMask.shared.verdict($0) },
+        scan: ((pid_t) -> SecureFieldMask.Scan)? = nil
+    ) -> Result<[CGRect], RegionSelectionError> {
+        switch verdict(scope) {
+        case .hold(let why):
+            return .failure(.secureHold(why.overlayText))
+        case .mask(var fields):
+            let pid: pid_t?
+            switch scope {
+            case .app(let p): pid = p
+            case .screen(let front): pid = front
+            }
+            if let pid, pid != getpid() {
+                let scanner = scan ?? { SecureFieldMask.scanSecure(pid: $0) }
+                fields += scanner(pid).rects
+            }
+            return .success(fields)
+        }
+    }
+
+    /// Async wrapper for `frozenSecureFields` used by one-shot frozen display
+    /// capture: web pages (`AXWebArea`) start an asynchronous page check on
+    /// first touch and transiently return `.webFieldUnknown` / `.webPageHidden`
+    /// until that check finishes. Retries briefly for those transient holds,
+    /// then fails closed on any remaining hold.
+    public static func frozenSecureFieldsAsync(
+        scope: SecureFieldMask.Scope,
+        verdict: @escaping (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { SecureFieldMask.shared.verdict($0) },
+        scan: ((pid_t) -> SecureFieldMask.Scan)? = nil,
+        maxAttempts: Int = 10,
+        retryDelayNs: UInt64 = 50_000_000
+    ) async -> Result<[CGRect], RegionSelectionError> {
+        let attempts = max(1, maxAttempts)
+        for attempt in 0..<attempts {
+            switch verdict(scope) {
+            case .hold(let why) where (why == .webFieldUnknown || why == .webPageHidden) && attempt < attempts - 1:
+                if retryDelayNs > 0 { try? await Task.sleep(nanoseconds: retryDelayNs) }
+                if Task.isCancelled { return .failure(.secureHold(why.overlayText)) }
+            case .hold(let why):
+                return .failure(.secureHold(why.overlayText))
+            case .mask(var fields):
+                let pid: pid_t?
+                switch scope {
+                case .app(let p): pid = p
+                case .screen(let front): pid = front
+                }
+                if let pid, pid != getpid() {
+                    let scanner = scan ?? { SecureFieldMask.scanSecure(pid: $0) }
+                    fields += scanner(pid).rects
+                }
+                return .success(fields)
+            }
+        }
+        return .failure(.secureHold(SecureFieldMask.Hold.webFieldUnknown.overlayText))
+    }
+
+    /// Black out any secure-field rects (Quartz global points) on a frozen
+    /// display capture before it enters the selection overlay or crop encoder.
+    /// Fails closed (returns `nil`) if `fields` is non-empty and rendering fails.
+    public static func redactFrozenImage(
+        _ shot: CGImage,
+        fields: [CGRect],
+        display: DisplayGeometry,
+        context: CIContext = CIContext(options: [.cacheIntermediates: false]),
+        render: ((CIImage, CGRect) -> CGImage?)? = nil
+    ) -> CGImage? {
+        guard !fields.isEmpty else { return shot }
+        let out = Self.redacted(CIImage(cgImage: shot), fields: fields, width: shot.width, height: shot.height, area: display)
+        let bounds = CGRect(x: 0, y: 0, width: shot.width, height: shot.height)
+        let makeImage = render ?? { context.createCGImage($0, from: $1) }
+        return makeImage(out, bounds)
+    }
+
+    /// Capture one frozen frame of the display under `pointer` for the region
+    /// selection overlay. Enforces `SecureFieldMask` (failing closed when
+    /// Accessibility is off or a focused field cannot be checked, and blacking
+    /// out password fields before the overlay or crop sees them) and respects
+    /// Private mode: in `.app` mode, binds to the target app process instance,
+    /// captures only its windows, masks everything else black, and fails closed
+    /// if the target app has no window on screen.
+    public static func captureFrozenDisplay(at pointer: CGPoint, mode: CaptureMode, targetApp: String?,
+                                            includeOwnWindows: Bool = false) async throws -> FrozenDisplayCapture {
+        let frontPID = Apps.frontmost?.processIdentifier
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let pointerDisplay = Displays.containing(pointer) ?? Displays.main
+        guard let scDisplay = content.displays.first(where: { $0.displayID == pointerDisplay.id }) ?? content.displays.first else {
+            throw NSError(domain: "Freefall", code: 1, userInfo: [NSLocalizedDescriptionKey: "No display available to capture."])
+        }
+        let display = Displays.geometry(for: scDisplay.displayID)
+        let me = ProcessInfo.processInfo.processIdentifier
+
+        let cfg = SCStreamConfiguration()
+        cfg.width = max(1, Int((display.widthPt * display.scale).rounded()))
+        cfg.height = max(1, Int((display.heightPt * display.scale).rounded()))
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.showsCursor = false
+        cfg.scalesToFit = true
+
+        let ci = CIContext(options: [.cacheIntermediates: false])
+
+        if mode == .app {
+            guard let targetName = targetApp, !targetName.isEmpty else {
+                throw RegionSelectionError.noTargetWindow("your chosen app")
+            }
+            guard let running = Self.targetProcess(targetName),
+                  let scApp = Self.capturableApp(pid: running.processIdentifier, in: content),
+                  let bound = ProcessIdentity.of(scApp.processID) else {
+                throw RegionSelectionError.noTargetWindow(targetName)
+            }
+            let secureFields: [CGRect]
+            switch await Self.frozenSecureFieldsAsync(scope: .app(bound.pid)) {
+            case .success(let rects): secureFields = rects
+            case .failure(let err): throw err
+            }
+            let preRawList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+            let preWindows = Self.regionWindows(from: preRawList, on: display, ownPID: me, targetPID: bound.pid, includeOwn: false)
+                .filter(\.isTarget)
+            guard !preWindows.isEmpty else {
+                throw RegionSelectionError.noTargetWindow(targetName)
+            }
+            let filter = SCContentFilter(display: scDisplay, including: [scApp], exceptingWindows: [])
+            let shot = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+            guard ProcessIdentity.stillBound(bound, current: ProcessIdentity.of(bound.pid)) else {
+                throw RegionSelectionError.noTargetWindow(targetName)
+            }
+            let rawList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+            let windows = Self.regionWindows(from: rawList, on: display, ownPID: me, targetPID: bound.pid, includeOwn: false)
+                .filter(\.isTarget)
+            let targetRects = windows.map(\.frame)
+            let rawBounds = targetRects.map { (x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height)) }
+            let maskRects = CaptureSource.maskRects(windows: rawBounds, mapping: Mapping(shotW: shot.width, shotH: shot.height, display: display))
+            let redactedImg = Self.redacted(CIImage(cgImage: shot), fields: secureFields, width: shot.width, height: shot.height, area: display)
+            guard !targetRects.isEmpty, !maskRects.isEmpty,
+                  let maskedCG = ci.createCGImage(Self.masked(redactedImg, rects: maskRects, height: shot.height),
+                                                  from: CGRect(x: 0, y: 0, width: shot.width, height: shot.height)) else {
+                throw RegionSelectionError.noTargetWindow(targetName)
+            }
+            return FrozenDisplayCapture(image: maskedCG, display: display, windows: windows,
+                                        privateTargetApp: targetName, targetWindows: targetRects)
+        }
+
+        let secureFields: [CGRect]
+        switch await Self.frozenSecureFieldsAsync(scope: .screen(front: frontPID)) {
+        case .success(let rects): secureFields = rects
+        case .failure(let err): throw err
+        }
+        let filter = Self.displayFilter(scDisplay, content: content, includeOwn: includeOwnWindows, me: me)
+        let shot = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+        guard let redactedShot = Self.redactFrozenImage(shot, fields: secureFields, display: display, context: ci) else {
+            throw RegionSelectionError.encodingFailed
+        }
+        let rawList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        let windows = Self.regionWindows(from: rawList, on: display, ownPID: me, targetPID: nil, includeOwn: includeOwnWindows)
+        return FrozenDisplayCapture(image: redactedShot, display: display, windows: windows)
+    }
+}

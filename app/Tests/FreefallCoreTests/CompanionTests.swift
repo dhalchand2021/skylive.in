@@ -19,6 +19,7 @@ import Testing
         #expect(s.talk == Shortcut.defaultTalk)
         #expect(s.talk.display == "⌃Space")
         #expect(s.stop == nil)  // Esc twice only
+        #expect(s.askRegion == nil)  // off until the user picks one
         #expect(s.microphoneUID == nil)  // system default
         #expect(s.memoryEnabled)
     }
@@ -28,6 +29,7 @@ import Testing
         var s = CompanionSettings()
         s.talk = Shortcut("option+cmd+k")!
         s.stop = Shortcut("control+option+cmd+.")!
+        s.askRegion = Shortcut("option+cmd+a")!
         s.microphoneUID = "BuiltInMicrophoneDevice"
         s.memoryEnabled = false
         s.save(to: d)
@@ -35,6 +37,7 @@ import Testing
         #expect(back == s)
         #expect(back.talk.display == "⌥⌘K")
         #expect(back.stop?.display == "⌃⌥⌘.")
+        #expect(back.askRegion?.display == "⌥⌘A")
     }
 
     @Test func unreadableOrUnsafeSavedSettingsFallBack() {
@@ -51,7 +54,14 @@ import Testing
         // A missing field keeps its default.
         d.set(Data(#"{"microphoneUID":"USB-1"}"#.utf8), forKey: CompanionSettings.defaultsKey)
         let m = CompanionSettings.load(from: d)
-        #expect(m.microphoneUID == "USB-1" && m.talk == .defaultTalk && m.memoryEnabled)
+        #expect(m.microphoneUID == "USB-1" && m.talk == .defaultTalk && m.askRegion == nil && m.memoryEnabled)
+        // A saved askRegion that collides with talk or a macOS shortcut is dropped on load.
+        let collide = #"{"talk":{"keyCode":49,"modifiers":["control"]},"askRegion":{"keyCode":49,"modifiers":["control"]}}"#
+        d.set(Data(collide.utf8), forKey: CompanionSettings.defaultsKey)
+        #expect(CompanionSettings.load(from: d).askRegion == nil)
+        let reserved = #"{"askRegion":{"keyCode":53,"modifiers":[]}}"#
+        d.set(Data(reserved.utf8), forKey: CompanionSettings.defaultsKey)
+        #expect(CompanionSettings.load(from: d).askRegion == nil)
     }
 
     // MARK: Shortcut conflicts

@@ -202,6 +202,33 @@ pub struct SessionCreate {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RequestRegion {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub display: u32,
+    pub scale: f64,
+    pub jpeg: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_seq: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InputTextAppend {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spoken: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<RequestRegion>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct FrameMeta {
     pub seq: u32,
     pub width: u32,

@@ -1,6 +1,8 @@
 """One app, one task store and at most one acting turn at a time."""
 
 import asyncio
+import base64
+import binascii
 import json
 import math
 import struct
@@ -41,7 +43,7 @@ from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
-from ..types import Frame
+from ..types import DisplayGeometry, Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
 
@@ -256,6 +258,98 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
+MAX_REGION_JPEG_B64 = 20_000_000
+
+
+class RegionFrameSource:
+    """Single-frame source for a user-selected screen region: the model and
+    safety decider see only this crop, never full-screen frames."""
+
+    changes = 0
+    static = True
+
+    def __init__(self, frame: Frame):
+        self._frame = frame
+
+    def latest(self, n: int = 1) -> list[Frame]:
+        return [self._frame] if n > 0 else []
+
+    def newest(self) -> Frame | None:
+        return self._frame
+
+    async def wait_first(self, timeout: float = 5.0) -> Frame | None:
+        return self._frame
+
+    async def wait_for(self, predicate, timeout: float, poll: float | None = None) -> Frame | None:
+        return self._frame if predicate(self._frame) else None
+
+    async def wait_change_after(self, t: float, timeout: float, client_t: float | None = None) -> Frame | None:
+        return None
+
+
+def _finite_number(value, *, positive: bool = False) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("invalid region")
+    out = float(value)
+    if positive and out <= 0:
+        raise ValueError("invalid region")
+    return out
+
+
+def _decode_region(value, now: float) -> Frame:
+    """Validate and decode `input.text.append.region` into one crop Frame."""
+    if not isinstance(value, dict):
+        raise ValueError("invalid region")
+    allowed = {"x", "y", "width", "height", "display", "scale", "jpeg", "frame_seq"}
+    required = {"x", "y", "width", "height", "display", "scale", "jpeg"}
+    if not required <= set(value) or not set(value) <= allowed:
+        raise ValueError("invalid region")
+    x = _finite_number(value["x"])
+    y = _finite_number(value["y"])
+    width = _finite_number(value["width"], positive=True)
+    height = _finite_number(value["height"], positive=True)
+    scale = _finite_number(value["scale"], positive=True)
+    display = value["display"]
+    if type(display) is not int or not 0 <= display <= 0xFFFFFFFF:
+        raise ValueError("invalid region")
+    seq = value.get("frame_seq", 0)
+    if "frame_seq" in value and (type(seq) is not int or not 1 <= seq <= 0xFFFFFFFF):
+        raise ValueError("invalid region")
+    b64 = value["jpeg"]
+    if not isinstance(b64, str) or not b64 or len(b64) > MAX_REGION_JPEG_B64:
+        raise ValueError("invalid region")
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("invalid region") from exc
+    try:
+        with Image.open(BytesIO(raw), formats=["JPEG"]) as im:
+            if im.width * im.height > 16000000:
+                raise ValueError("frame too large")
+            im.load()
+            w, h = im.size
+    except Image.DecompressionBombError as exc:
+        raise ValueError("frame too large") from exc
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("invalid region") from exc
+    return Frame(
+        jpeg=raw,
+        width=w,
+        height=h,
+        t=now,
+        seq=seq,
+        display=DisplayGeometry(display, x, y, width, height, scale),
+        changed=True,
+        label="selected region",
+        meta={
+            "display": display,
+            "scale": scale,
+            "region": [x, y, width, height],
+            "region_request": True,
+        },
+    )
 
 
 class Session:
@@ -795,12 +889,21 @@ class Session:
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
+                has_region = "region" in d
+                raw_region = d.get("region")
                 spoken = d.get("spoken", False)
-                if not isinstance(spoken, bool) or (spoken and replay):
+                if not isinstance(spoken, bool) or (spoken and (replay or has_region)):
                     raise ValueError("invalid spoken flag")
+                region_frame = _decode_region(raw_region, self.clock.now()) if has_region else None
                 required = d.get("routine_only", False)
                 if not isinstance(required, bool) or (
-                    required and (replay or spoken or not routines.match(self.routines, d["text"], exact=True))
+                    required
+                    and (
+                        replay
+                        or spoken
+                        or region_frame is not None
+                        or not routines.match(self.routines, d["text"], exact=True)
+                    )
                 ):
                     raise ValueError("unknown routine")
                 if spoken:
@@ -812,7 +915,10 @@ class Session:
                     self.request_pointer = _point(d.get("pointer"))
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
-                    await self.start(d["text"], user=not replay)
+                    if region_frame is None:
+                        await self.start(d["text"], user=not replay)
+                    else:
+                        await self.start(d["text"], user=not replay, region_frame=region_frame)
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -982,9 +1088,10 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
-    def brain(self, provider=None, decider=None, planning=False, model=None):
+    def brain(self, provider=None, decider=None, planning=False, model=None, region_frame=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
-        model: a provider object to use instead of building one (instant commands)."""
+        model: a provider object to use instead of building one (instant commands).
+        region_frame: a user-selected crop sent as the turn's only frame."""
         cfg = self.cfg
         if model is None:
             decision = get_decider(decider or cfg.decider, cfg)
@@ -996,28 +1103,34 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sync_held(sink.held, self.state.get("held", []))
         guide = self.mode == "guide"
+        is_region = region_frame is not None
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
-            ring=self.ring,
+            ring=RegionFrameSource(region_frame) if is_region else self.ring,
             executor=sink,
             clock=self.clock,
             tasks=self.tasks,
             gate=WireGate(self, decision),
             printer=lambda _: None,
-            pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            pointer=None if (guide or is_region) else self.pointer(),  # the pointer lane clicks: never in Guide
+            elements=None if is_region else (self.elements if self.target_app and not self.local else None),
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
-            frames_held=lambda: self.frames_held,
-            frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
+            frames_held=None if is_region else (lambda: self.frames_held),
+            frame_ready=None
+            if is_region
+            else (lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after)),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
                 max_turns=cfg.turns_for(self.mode),
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
-                frames_per_turn=cfg.frames_per_turn,
+                frames_per_turn=1 if is_region else cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
+                replan_check=False if is_region else None,
+                verify_done=not is_region,
+                early_done_threshold=None if is_region else BrainConfig.early_done_threshold,
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
                 guide=guide,
@@ -1031,6 +1144,15 @@ class Session:
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
         )
+        if is_region:
+            rx, ry, rw, rh = region_frame.meta["region"]
+            b.hints.append(
+                f"Selected region: the attached {region_frame.width}x{region_frame.height} px screenshot is a "
+                f"user-selected crop of display {region_frame.display.display_id} "
+                f"(position {rx:g},{ry:g}, size {rw:g}x{rh:g} pt). "
+                "Any pen marks were drawn by the user; blurred boxes were hidden by the user. "
+                "Answer about this selected area only; coordinates are pixels in this cropped image."
+            )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:
@@ -1094,7 +1216,7 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, region_frame=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1103,16 +1225,16 @@ class Session:
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
         routine = None
-        if user and key is None and provider is None:
+        if user and key is None and provider is None and region_frame is None:
             routine = routines.match(self.routines, text)
             if routine and (
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
         # Instant commands ("scroll down", "next tab", ...) run without a model.
-        # A task re-activated from the list or sent to a named provider is
-        # always planned by the model.
-        if routine is None and key is None and provider is None:
+        # A task re-activated from the list, sent to a named provider, or
+        # asking about a selected region is always planned by the model.
+        if routine is None and key is None and provider is None and region_frame is None:
             # Browser shortcuts need the app input goes to: the target, else
             # the app the client reports in front (None when it does not say).
             front = self.state.get("frontmost_app")
@@ -1130,7 +1252,9 @@ class Session:
         previous = self.mode
         self.mode = mode or self.mode
         try:
-            b = self.brain(provider, decider, planning=True, model=NoModel() if routine else None)
+            b = self.brain(
+                provider, decider, planning=True, model=NoModel() if routine else None, region_frame=region_frame
+            )
         except Exception:
             self.mode = previous
             raise
@@ -1142,9 +1266,16 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
-        if not routine and user and self.private_capture and "routines" in self.capabilities and not b.cfg.guide:
+        if (
+            not routine
+            and region_frame is None
+            and user
+            and self.private_capture
+            and "routines" in self.capabilities
+            and not b.cfg.guide
+        ):
             b.recording = Recording(t.title, self.target_app)
-        self.job = asyncio.create_task(self.plan(b, t, routine))
+        self.job = asyncio.create_task(self.plan(b, t, routine, skip_fresh=region_frame is not None))
         return self.describe(t)
 
     def note_frames_held(self, reason):
@@ -1170,6 +1301,8 @@ class Session:
         when a newer frame has since arrived. Client seq and clock ties do
         not decide this: a capture can restart, or several frames share a tick.
         """
+        if frame is not None and frame.meta.get("region_request"):
+            return None
         if self.frames_held is not None:
             return self.frames_held
         frame = frame if frame is not None else self.ring.newest()
@@ -1225,13 +1358,14 @@ class Session:
             await self.label("Listening")
             await self.publish_tasks()
 
-    async def plan(self, b, t, routine=None):
+    async def plan(self, b, t, routine=None, *, skip_fresh=False):
         candidate = None
         try:
             await self.publish_tasks()
             await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds):
-                await self.fresh(allow_held=True)
+                if not skip_fresh:
+                    await self.fresh(allow_held=True)
                 self.planning = b
                 try:
                     if routine is None:

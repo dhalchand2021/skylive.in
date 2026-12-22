@@ -114,6 +114,22 @@ def test_bad_frames_are_rejected():
     assert errors({"type": "unknown.event", "data": {}})
 
 
+def test_input_text_append_region_schema():
+    valid_region = DEFS["RequestRegion"]["examples"][0]
+    assert not errors(envelope("input.text.append", {"text": "why does this drop here?", "region": valid_region}))
+    # Optional frame_seq may be omitted.
+    without_seq = {k: v for k, v in valid_region.items() if k != "frame_seq"}
+    assert not errors(envelope("input.text.append", {"text": "explain", "region": without_seq}))
+    # Invalid region payloads are rejected by the schema.
+    assert errors(envelope("input.text.append", {"text": "x", "region": {**valid_region, "width": 0}}))
+    assert errors(envelope("input.text.append", {"text": "x", "region": {**valid_region, "scale": -1}}))
+    assert errors(envelope("input.text.append", {"text": "x", "region": {**valid_region, "jpeg": ""}}))
+    assert errors(envelope("input.text.append", {"text": "x", "region": {**valid_region, "frame_seq": 0}}))
+    assert errors(envelope("input.text.append", {"text": "x", "region": {**valid_region, "extra": 1}}))
+    missing_jpeg = {k: v for k, v in valid_region.items() if k != "jpeg"}
+    assert errors(envelope("input.text.append", {"text": "x", "region": missing_jpeg}))
+
+
 def test_media_header_and_modes_match_the_brain():
     media = SPEC["x-media"]
     assert media["header_struct"] == HEADER.format

@@ -52,6 +52,15 @@ on one side and not here fails the tests.
 - Full-screen capture is the default; Private mode binds to one app instance
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).
+- `input.text.append.region` (`RequestRegion`): optional user-selected crop of
+  one display, carrying its screen position (`x`, `y`, `width`, `height` in
+  global points, `display`, `scale`), a base64 `jpeg` with any pen marks and
+  blur boxes already burned in on the client before encoding, and an optional
+  `frame_seq`. When set, the brain treats the crop as the turn's only frame (no
+  full-screen frame leaves the client for that request) and echoes `frame_seq`
+  on `computer.commands` so coordinates from the answer map back to the real
+  screen. In Private mode a selection outside the target app is refused and
+  never widens capture.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).

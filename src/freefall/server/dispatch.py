@@ -87,6 +87,8 @@ def stale(cmd, frame, latest, now):
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
+    if frame.meta.get("region_request") or latest is None:
+        return False  # a user-selected crop stands on its own
     point = target(cmd, frame)
     if not point or latest is frame or now - frame.t <= 1.5:
         return False
@@ -292,7 +294,14 @@ class WireSink(Executor):
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
-            await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
+            await s.emit(
+                "ink.draw",
+                shape="rect",
+                params=cmd.args,
+                color="#4285ff",
+                ttl_ms=1200,
+                **({"frame_seq": frame.seq} if frame.seq else {}),
+            )
         item = dict(
             cmd_id=s.cmd_id,
             line=cmd.raw,
@@ -339,7 +348,7 @@ class WireSink(Executor):
                     line=cmd.raw,
                     frame_t=frame.t,
                     decided_t=decided,
-                    posted_t=client_to_session(reply.get("at"), s.ring.newest()),
+                    posted_t=client_to_session(reply.get("at"), s.ring.newest() or frame),
                     acked_t=acked,
                 )
             )
