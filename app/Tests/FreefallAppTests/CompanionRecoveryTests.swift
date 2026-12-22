@@ -78,9 +78,19 @@ struct CompanionRecoveryTests {
         let (state, starts, _) = app()
         let s = session(state)
         state.status = .connecting  // never connected
-        s.events.disconnected("Drive requires Input Monitoring")
+        s.events.disconnected(ClientSession.driveNeedsInputTap)
         #expect(starts() == 0 && state.reconnectAttempt == 0)
-        #expect(state.status == .unreachable("Drive requires Input Monitoring"))
+        #expect(state.status == .unreachable(ClientSession.driveNeedsInputTap))
+        // The popover and Settings read the detail from brainNote.
+        #expect(state.brainNote == ClientSession.driveNeedsInputTap)
+    }
+
+    @Test func driveTapRefusalNamesBothPermissionsAndWhere() {
+        // The listen-only tap works with either permission (UserInputTap.start).
+        let why = ClientSession.driveNeedsInputTap
+        #expect(why.contains("Accessibility") && why.contains("Input Monitoring"))
+        #expect(why.contains("Privacy & Security"))
+        #expect(why.contains("Freefall"))
     }
 
     @Test func aSessionClosedOnPurposeDoesNotRecover() {

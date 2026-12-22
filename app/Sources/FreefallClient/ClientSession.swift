@@ -296,7 +296,7 @@ public final class ClientSession {
             }
             if !t.start() {
                 if config.mode == .drive {
-                    events.disconnected("Drive requires Input Monitoring")
+                    events.disconnected(Self.driveNeedsInputTap)
                     return
                 }
                 events.log("input tap unavailable; user takeover detection is off")
@@ -368,6 +368,12 @@ public final class ClientSession {
     /// How long the brain has to answer session.create.
     var createdTimeout: Double = 10
     public static let noAnswer = "The brain did not answer in time, so nothing was sent to it."
+
+    /// Drive could not install the takeover tap. A listen-only tap works with
+    /// Accessibility or Input Monitoring (UserInputTap.start), so name both and
+    /// where to turn one on, instead of Input Monitoring alone (#2379).
+    public static let driveNeedsInputTap =
+        "Drive mode could not watch the mouse and keyboard, which it needs to stop when you take over. Turn on Freefall under Accessibility or Input Monitoring in System Settings > Privacy & Security, then try again."
 
     /// session.created arrived. The brain the app started must prove it holds
     /// the owner token first; anything else listening on its port gets no
