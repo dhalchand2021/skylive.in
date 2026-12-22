@@ -107,6 +107,44 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
+    # The service token shapes, in one alternation: one pass over the text
+    # instead of one pass per shape (jiangjiangshishi123's review of #2742
+    # measured 16.0 ms against 11.5 ms on a 65,536-character message). Each
+    # alternative keeps the end condition it had as a separate pattern: a
+    # single word boundary after the group would tighten the GitLab shape,
+    # which had none, and leave a glpat- token unscrubbed when it is followed
+    # by a letter in a script that has no case, such as Chinese text
+    # (jiangjiangshishi123's follow-up on #2742).
+    #
+    # GitHub classic (ghp_ personal, gho_ OAuth, ghu_ user-to-server, ghs_
+    # server-to-server, ghr_ refresh) carries 36 base62 characters; a
+    # fine-grained token is github_pat_ then two base62 runs joined by "_".
+    # GitLab personal and project access tokens are glpat- and 20 base64url
+    # characters (27 since the 2024 format change), and the run is taken as
+    # long as it goes. AWS access key ids are one of four prefixes and 16
+    # upper-case base32 characters; the 40-character secret key beside one is
+    # base64 and is scrubbed by scrub_long_tokens. Hugging Face user tokens
+    # are hf_ and 34 base62 characters; npm automation tokens npm_ and 36.
+    # Stripe secret and restricted keys are sk_/rk_ and the mode and 24 base62
+    # characters or more (a _test_ key is not a live secret, but it names the
+    # account and is never something to log). A SendGrid key is SG. then 22
+    # and 43 base64url characters. A Twilio API key is SK and 32 lower-case
+    # hex characters (the account SID is AC and is not a secret, so it is not
+    # matched).
+    (
+        re.compile(
+            r"\bgh[pousr]_[A-Za-z0-9]{36}\b"
+            r"|\bgithub_pat_[A-Za-z0-9]{20,40}_[A-Za-z0-9]{40,90}\b"
+            r"|\bglpat-[A-Za-z0-9_-]{20,}"
+            r"|\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b"
+            r"|\bhf_[A-Za-z0-9]{34}\b"
+            r"|\bnpm_[A-Za-z0-9]{36}\b"
+            r"|\b[sr]k_(?:live|test)_[A-Za-z0-9]{24,}\b"
+            r"|\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b"
+            r"|\bSK[0-9a-f]{32}\b"
+        ),
+        MARK,
+    ),
 ]
 
 
