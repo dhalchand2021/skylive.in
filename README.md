@@ -24,6 +24,8 @@ Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Lin
 
 ## Install
 
+**Before you download**, check that the GitHub repository is [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall/releases/latest). The Windows installer is `Freefall-windows-x64.msi`. Do not run a copy of Freefall from a `.7z` archive.
+
 Version 0.3.0 (17 Dec 2026) ships for Mac, Windows and Linux. Mac: macOS 14 or later on Apple silicon; Intel Macs are not supported ([see below](#intel-mac)). Windows and Linux are in preview: a Windows MSI (not signed yet) and a Linux AppImage are on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest).
 
 <p>
