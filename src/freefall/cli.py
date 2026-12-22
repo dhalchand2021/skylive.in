@@ -14,6 +14,7 @@ import textwrap
 import time
 from contextlib import aclosing
 from pathlib import Path
+from threading import Event
 from typing import TextIO
 
 from . import __version__, app_status
@@ -877,15 +878,23 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
-def watch_user_input(brain, executor, loop):
+def watch_user_input(brain, executor, loop, *, talk_active: Event | None = None):
     """Connect the CLI input monitor to the brain. Returns the monitor's
-    on_user_input hook: each event goes to brain.interrupt on the loop. A
-    type line stops only on a takeover the brain did not ignore (not on the
-    keys that answer a terminal confirmation, which the raw monitor count
-    would include)."""
+    on_user_input hook. A type line stops only on a takeover the brain
+    did not ignore, so keys answering a terminal confirmation do not count."""
+    from .act.interrupt import ESC_KEYCODE
+    from .audio.push_to_talk import VK_F8
+
     executor.user_event_count = lambda: brain.takeovers
 
     def on_user_input(kind, keycode=None, at=None):
+        # Decide on the monitor thread: the loop may see a queued F8 repeat
+        # only after recording has ended. Remember short Esc taps between reads.
+        if kind == "key_down" and talk_active is not None and talk_active.is_set():
+            if keycode == VK_F8:
+                return
+            if keycode == ESC_KEYCODE:
+                talk_active.clear()
         # `at`: when the monitor saw the key (UserInputMonitor.handle), else
         # now, on the monitor's thread. The loop may be busy and handle it
         # much later (Brain._answers_prompt).
@@ -1017,11 +1026,15 @@ async def _run_async(args, cfg: Config) -> int:
     )
 
     monitor = None
+    talk_active = None
     if not args.no_tap:
         from .act.interrupt import UserInputMonitor
 
         loop = asyncio.get_running_loop()
-        on_user_input = watch_user_input(brain, executor, loop)
+        if live and getattr(args, "push_to_talk", False):
+            talk_active = Event()
+            talk_active.set()
+        on_user_input = watch_user_input(brain, executor, loop, talk_active=talk_active)
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=on_user_input if live else None,
@@ -1051,7 +1064,7 @@ async def _run_async(args, cfg: Config) -> int:
             from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
 
             try:
-                task_text = await _voice_start(args, cfg, decider, brain, out)
+                task_text = await _voice_start(args, cfg, decider, brain, out, talk_active=talk_active)
             except TranscriptionFailed as exc:
                 out(
                     f"speech-to-text failed: {exc}; check the speech-to-text service, its key and the network. Nothing to do"
@@ -1124,7 +1137,7 @@ async def _run_async(args, cfg: Config) -> int:
     return 0 if result.status in ok else 1
 
 
-async def _voice_start(args, cfg: Config, decider, brain, out):
+async def _voice_start(args, cfg: Config, decider, brain, out, *, talk_active: Event | None = None):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
@@ -1170,8 +1183,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         on_final=on_final,
         early=early_enabled(cfg),
     )
-    source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
-    out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
+    push_to_talk = getattr(args, "push_to_talk", False)
+    if push_to_talk:
+        out(f"Hold F8 to speak, release to transcribe with {stt.name}. Esc cancels.")
+    else:
+        source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
+        out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
 
     async def mic_with_feedback():
         # A microphone has no end of file. Report each kind of final failure
@@ -1193,8 +1210,22 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     async def run_pipe() -> None:
         try:
-            async with aclosing(source):
-                await pipe.run(source if args.voice_file else mic_with_feedback())
+            if push_to_talk:
+                from .audio.push_to_talk import RATE, record
+
+                def cancelled() -> bool:
+                    return brain.killswitch.stopped or (talk_active is not None and not talk_active.is_set())
+
+                try:
+                    pcm = await record(cancelled=cancelled, on_start=lambda: out("Recording..."))
+                finally:
+                    if talk_active is not None:
+                        talk_active.clear()
+                if pcm and not brain.killswitch.stopped:
+                    await pipe.run_recording(pcm, RATE)
+            else:
+                async with aclosing(source):
+                    await pipe.run(source if args.voice_file else mic_with_feedback())
         except asyncio.CancelledError:
             first.cancel()
             raise
@@ -1230,6 +1261,14 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 
 def cmd_run(args) -> int:
+    if getattr(args, "push_to_talk", False):
+        if sys.platform != "win32":
+            print("--push-to-talk requires Windows", file=sys.stderr)
+            return 2
+        if args.voice_file or args.text is not None:
+            print("--push-to-talk cannot be combined with --voice-file or --text", file=sys.stderr)
+            return 2
+        args.voice = True
     cfg = _config_from_args(args)
     # A blank path is falsy below and would quietly fall back to the mic or --text.
     if args.voice_file is not None and not args.voice_file.strip():
@@ -1475,6 +1514,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
+    r.add_argument("--push-to-talk", action="store_true", help="Windows: hold F8 for one voice request, Esc to cancel")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
