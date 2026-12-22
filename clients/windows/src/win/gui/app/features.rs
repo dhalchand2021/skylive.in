@@ -652,6 +652,17 @@ impl App {
             return;
         }
         if on {
+            // Flush any uncommitted Settings > Voice Live drafts before checking readiness
+            // so pasting a URL/model and clicking Live immediately works on the first try.
+            if let Some(idx) = self
+                .pages
+                .iter()
+                .position(|p| p.kind == PageKind::Settings && p.settings.tab == 1)
+                && self.settings.is_custom_live()
+                && self.flush_live_fields(idx)
+            {
+                self.brain_settings_changed();
+            }
             if self.settings.voice_stays_local() {
                 if !self.settings.local_live_voice {
                     self.model.notice =
@@ -850,6 +861,17 @@ impl App {
         if matches!(self.mic_test, MicTestState::Transcribing) || self.model.listening || self.model.live {
             return;
         }
+        // Flush uncommitted Settings > Voice STT drafts so Test mic immediately tests
+        // what the user just typed without requiring Enter first.
+        if let Some(idx) = self
+            .pages
+            .iter()
+            .position(|p| p.kind == PageKind::Settings && p.settings.tab == 1)
+            && !self.settings.voice_stays_local()
+            && self.flush_voice_stt_fields(idx)
+        {
+            self.brain_settings_changed();
+        }
         self.stop_speech();
         let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::with_capacity(24_000 * 2 * 6)));
         let buf_cb = buf.clone();
@@ -918,21 +940,9 @@ impl App {
         let allow_http = self.settings.voice_stt_allow_http;
         let voice_lang = self.settings.effective_voice_language().unwrap_or("").to_string();
         // Least-privilege credentials: local speech passes ZERO cloud API keys;
-        // cloud speech passes only the single STT-relevant key account.
-        let stt_key_account: Option<&'static str> = if voice_stays_local {
-            None
-        } else if has_voice_key {
-            Some(brain::VOICE_STT_KEY_ACCOUNT)
-        } else {
-            match self.settings.voice_stt_provider {
-                VoiceSttProvider::Qwen => Some("DASHSCOPE_API_KEY"),
-                VoiceSttProvider::Doubao => Some("ARK_API_KEY"),
-                VoiceSttProvider::Groq => Some("GROQ_API_KEY"),
-                VoiceSttProvider::Gemini => Some("GEMINI_API_KEY"),
-                VoiceSttProvider::Deepseek => Some("DEEPSEEK_API_KEY"),
-                VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible => Some("OPENAI_API_KEY"),
-            }
-        };
+        // cloud speech passes only the single resolved STT-relevant key account
+        // (including CUSTOM_OPENAPI_KEY when openai-compatible has no dedicated key).
+        let stt_key_account = brain::stt_key_account(stt_spec.as_deref(), voice_stays_local, has_voice_key);
         let env_keys: Vec<(String, String)> = stt_key_account
             .into_iter()
             .filter_map(|acc| keys::read(acc).filter(|v| !v.is_empty()).map(|v| (acc.to_string(), v)))
@@ -1803,6 +1813,9 @@ impl App {
                     && let Some(&(spec, _)) = brain::LIVE_PROVIDERS.get(sel)
                     && cur != Some(sel)
                 {
+                    if self.model.cloud_live() {
+                        self.set_live(false);
+                    }
                     self.settings.live_provider = spec.to_string();
                     if !brain::is_custom_live_provider(spec)
                         && let Some(pg) = self.pages.get_mut(i)

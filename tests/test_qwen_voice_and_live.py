@@ -852,3 +852,28 @@ def test_qwen_live_strips_chat_completions_and_session_speech_cache_tracks_env(m
     line, fix = voice_check(Config(stt="qwen:qwen3-asr-flash", stt_language="english123"))
     assert "speech language refused" in line
     assert fix is not None
+
+
+def test_openai_http_stt_ignores_empty_or_odd_pcm_and_qwen_live_honors_live_overrides(monkeypatch):
+    # Empty, odd-length, or non-positive-rate PCM returns "" without issuing an HTTP request.
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected HTTP call: {request.url}")
+
+    async def run_empty_guards():
+        async with _fake_http_client(fail_handler) as c:
+            monkeypatch.setattr(stt_mod, "client", lambda _: c)
+            rec = OpenAITranscription("gpt-4o-mini-transcribe", TEST_KEY, "https://api.openai.com/v1")
+            assert await rec.transcribe(b"", 16000) == ""
+            assert await rec.transcribe(b"\x01", 16000) == ""
+            assert await rec.transcribe(VOICED, 0) == ""
+
+    asyncio.run(run_empty_guards())
+
+    # Explicit FREEFALL_LIVE_BASE_URL / FREEFALL_LIVE_API_KEY take precedence for Qwen Omni Live.
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "dashscope-default-key")
+    monkeypatch.setenv("FREEFALL_LIVE_API_KEY", "dedicated-live-key")
+    monkeypatch.setenv("FREEFALL_LIVE_BASE_URL", "wss://dashscope.aliyuncs.com/api-ws/v1/realtime")
+    backend = make_backend("qwen:qwen3.8-omni-flash-realtime", Config(stt="openai:gpt-4o-mini-transcribe"))
+    assert isinstance(backend, QwenOmniBackend)
+    assert backend._key == "dedicated-live-key"
+    assert backend.url() == "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime"

@@ -479,9 +479,9 @@ class OpenAITranscription:
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         if self.key_missing:
             raise MissingSTTKey(self.name)
+        if not pcm or len(pcm) % 2 or rate <= 0:
+            return ""
         if self.is_realtime:
-            if not pcm or len(pcm) % 2 or rate <= 0:
-                return ""
             if (seconds := pcm_seconds(pcm, rate)) > self.MAX_REALTIME_SECONDS:
                 raise AudioTooLong(VENDOR_LABELS.get(self.vendor, self.vendor), seconds, self.MAX_REALTIME_SECONDS)
             qwen_like = _is_qwen_ws_target(self.base_url, self.model)

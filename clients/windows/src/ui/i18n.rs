@@ -1600,7 +1600,37 @@ const ZH: &[(&str, &str)] = &[
         "Model used when Live mode is on (paused while Voice stays on this PC is on).",
         "开启实时模式时使用的语音模型（开启“语音留在本机”时暂停生效）。",
     ),
+    (
+        "Full-duplex Live mode via your own OpenAI Realtime server (separate from Cloud STT below).",
+        "全双工实时对话模式，接入自建或兼容 OpenAI Realtime 服务（与下方云端语音转文字独立）。",
+    ),
+    (
+        "Full-duplex Live mode. Uses the official endpoint and key from Settings > Models > API keys (separate from Cloud STT below).",
+        "全双工实时对话模式，使用官方接口与“设置 > 模型 > API 密钥”中的密钥（不读取下方云端语音转文字配置）。",
+    ),
+    (
+        "Using your on-device speech model for hands-free Live voice (audio stays on this PC).",
+        "已由本机语音模型驱动连续实时对话（音频全程留在本机）。",
+    ),
+    ("On-device live", "本机实时语音"),
+    (
+        "Paused while Voice stays on this PC is on. Turn on Allow local Live voice below for hands-free local voice.",
+        "已开启“语音留在本机”，云端实时模型当前暂停；如需免按键连续说话，请在下方开启“允许本机实时语音”。",
+    ),
     ("Cloud speech API", "云端语音 API"),
+    (
+        "Cloud speech-to-text (non-Live)",
+        "云端语音转文字（仅非实时 / 按住说话）",
+    ),
+    ("Status", "当前状态"),
+    (
+        "Used only for push-to-talk / non-Live voice commands and mic test. Does not affect Live voice above.",
+        "仅用于按住说话等非实时语音指令与麦克风试音，不影响上方实时语音模型。",
+    ),
+    (
+        "Optional if CUSTOM_OPENAPI_KEY is saved in API keys; otherwise paste a key here.",
+        "已在“API 密钥”保存 CUSTOM_OPENAPI_KEY 时可留空复用，否则在此粘贴密钥。",
+    ),
     ("Provider", "服务商"),
     ("OpenAI-compatible", "OpenAI 兼容"),
     ("Reset", "恢复默认"),

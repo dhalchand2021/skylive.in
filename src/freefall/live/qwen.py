@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import time
 from io import BytesIO
 from typing import Callable, Sequence
@@ -187,6 +188,9 @@ def _is_qwen_stt(config) -> bool:
 
 
 def _resolve_base_url(config) -> str:
+    has_live_override = getattr(config, "has_live_base_url_override", None)
+    if callable(has_live_override) and has_live_override():
+        return qwen_realtime_base_url(config.live_base_url_for("dashscope"))
     explicit = config.base_url("dashscope")
     if explicit:
         return explicit
@@ -197,6 +201,10 @@ def _resolve_base_url(config) -> str:
 
 
 def _resolve_api_key(config) -> str | None:
+    if (os.environ.get("FREEFALL_LIVE_API_KEY") or "").strip():
+        live_key = getattr(config, "live_api_key", None)
+        if callable(live_key):
+            return live_key("dashscope")
     stt_key = getattr(config, "stt_api_key", None)
     if _is_qwen_stt(config) and callable(stt_key):
         return stt_key("dashscope")

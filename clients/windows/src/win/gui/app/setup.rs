@@ -162,11 +162,11 @@ impl App {
         let config = system::brain_config_text();
         let env = |k: &str| std::env::var(k).ok();
         let ollama = disclosure::base_url("ollama", &env, config.as_deref());
-        let cloud_live =
-            (self.model.live || self.wants_live) && !self.model.local_live && !self.settings.local_live_ready();
+        let voice_local = self.settings.voice_stays_local();
+        let cloud_live = (self.model.live || self.wants_live) && !self.model.local_live && !voice_local;
         let effective_live = self.settings.effective_live_provider();
         let live_spec = cloud_live.then_some(effective_live.as_str());
-        let live_url_owned = if self.settings.is_custom_live() {
+        let live_url_owned = if !voice_local && self.settings.is_custom_live() {
             if !self.settings.live_url.trim().is_empty() {
                 Some(self.settings.live_url.clone())
             } else {
@@ -175,7 +175,6 @@ impl App {
         } else {
             None
         };
-        let voice_local = self.settings.voice_stays_local();
         let cloud_stt = disclosure::cloud_stt_recipient(
             self.settings.voice_stt_provider,
             &self.settings.voice_stt_url,
@@ -350,12 +349,15 @@ impl App {
 
     fn brain_keys(&self) -> Vec<(String, String)> {
         let effective_live = self.settings.effective_live_provider();
-        brain::brain_key_accounts_with_voice_and_live(
+        let has_voice_key = self.key_saved(brain::VOICE_STT_KEY_ACCOUNT);
+        let (stt_spec, _) = self.settings.effective_stt(has_voice_key);
+        brain::brain_key_accounts_for_settings(
             &self.settings.provider,
             &effective_live,
             self.settings.voice_stays_local(),
+            stt_spec.as_deref(),
             self.settings.voice_stt_provider,
-            self.key_saved(brain::VOICE_STT_KEY_ACCOUNT),
+            has_voice_key,
             self.key_saved(brain::LIVE_API_KEY_ACCOUNT),
         )
         .into_iter()
@@ -365,29 +367,32 @@ impl App {
 
     fn wanted_fingerprint(&self) -> u64 {
         let mut keys = self.brain_keys();
+        let voice_local = self.settings.voice_stays_local();
         let (stt_spec, stt_url) = self
             .settings
             .effective_stt(self.key_saved(brain::VOICE_STT_KEY_ACCOUNT));
         if let Some(stt) = stt_spec {
             keys.push(("__stt".into(), stt));
         }
-        if let Some(url) = stt_url {
-            keys.push(("__stt_url".into(), url));
-        }
-        if self.settings.voice_stt_allow_http {
-            keys.push(("__stt_http".into(), "1".into()));
-        }
-        let effective_live = self.settings.effective_live_provider();
-        if !effective_live.is_empty() {
-            keys.push(("__live".into(), effective_live));
-        }
-        if self.settings.is_custom_live() {
-            let live_url = self.settings.live_url.trim();
-            if !live_url.is_empty() {
-                keys.push(("__live_url".into(), live_url.to_string()));
+        if !voice_local {
+            if let Some(url) = stt_url {
+                keys.push(("__stt_url".into(), url));
             }
-            if self.settings.live_allow_http {
-                keys.push(("__live_http".into(), "1".into()));
+            if self.settings.voice_stt_allow_http {
+                keys.push(("__stt_http".into(), "1".into()));
+            }
+            let effective_live = self.settings.effective_live_provider();
+            if !effective_live.is_empty() {
+                keys.push(("__live".into(), effective_live));
+            }
+            if self.settings.is_custom_live() {
+                let live_url = self.settings.live_url.trim();
+                if !live_url.is_empty() {
+                    keys.push(("__live_url".into(), live_url.to_string()));
+                }
+                if self.settings.live_allow_http {
+                    keys.push(("__live_http".into(), "1".into()));
+                }
             }
         }
         if let Some(lang) = self.settings.effective_voice_language() {
@@ -500,6 +505,8 @@ impl App {
                 if !has_voice_key {
                     cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
                 }
+            } else {
+                cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
             }
             if self.settings.is_custom_live() {
                 let live_url = self.settings.live_url.trim();
@@ -1039,6 +1046,9 @@ impl App {
     }
 
     pub(super) fn reset_live_custom(&mut self, i: usize) {
+        if self.model.cloud_live() {
+            self.set_live(false);
+        }
         let _ = keys::delete(brain::LIVE_API_KEY_ACCOUNT);
         self.settings.live_url.clear();
         self.settings.live_model.clear();

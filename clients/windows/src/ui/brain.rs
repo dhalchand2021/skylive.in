@@ -455,16 +455,52 @@ pub fn brain_key_accounts_with_voice(
     )
 }
 
-/// Full key-account list including optional dedicated Custom Live API key (`FREEFALL_LIVE_API_KEY`).
-pub fn brain_key_accounts_with_voice_and_live(
+/// Single source of truth for the Credential Manager account required by a resolved
+/// `--stt` spec (used by both `start_brain` and `Settings > Voice > Test mic`).
+/// Local/offline/scripted STT passes ZERO cloud keys.
+pub fn stt_key_account(stt_spec: Option<&str>, voice_local: bool, has_voice_key: bool) -> Option<&'static str> {
+    if voice_local {
+        return None;
+    }
+    let vendor = stt_spec
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.split(':').next().unwrap_or("").to_ascii_lowercase());
+    if matches!(
+        vendor.as_deref(),
+        Some("whisper-local" | "windows" | "fake" | "parakeet" | "canary" | "whisper" | "qwen3-asr")
+    ) {
+        return None;
+    }
+    if has_voice_key {
+        return Some(VOICE_STT_KEY_ACCOUNT);
+    }
+    match vendor.as_deref() {
+        Some("qwen" | "dashscope") => Some("DASHSCOPE_API_KEY"),
+        Some("ark" | "doubao") => Some("ARK_API_KEY"),
+        Some("groq") => Some("GROQ_API_KEY"),
+        Some("gemini") => Some("GEMINI_API_KEY"),
+        Some("deepseek") => Some("DEEPSEEK_API_KEY"),
+        Some("openai-compatible") => Some(CUSTOM_MODEL_KEY_ACCOUNT),
+        Some("openai") | None => Some("OPENAI_API_KEY"),
+        _ => None,
+    }
+}
+
+/// Full key-account list including optional dedicated Cloud Speech API and Custom Live keys,
+/// derived from the resolved `stt_spec` when provided (or `stt_provider` fallback).
+/// Never passes cloud Live or cloud STT keys while `voice_local` is enabled.
+pub fn brain_key_accounts_for_settings(
     provider_name: &str,
     live_provider: &str,
     voice_local: bool,
+    stt_spec: Option<&str>,
     stt_provider: super::store::VoiceSttProvider,
     has_voice_key: bool,
     has_live_key: bool,
 ) -> Vec<&'static str> {
-    let mut out = brain_key_accounts(provider_name, live_provider);
+    // When voice stays on this PC, cloud Live is disabled: do not inject an unrelated cloud Live key.
+    let mut out = brain_key_accounts(provider_name, if voice_local { "" } else { live_provider });
     if !voice_local && is_custom_live_provider(live_provider) {
         let account = if has_live_key {
             LIVE_API_KEY_ACCOUNT
@@ -476,27 +512,48 @@ pub fn brain_key_accounts_with_voice_and_live(
         }
     }
     if !voice_local {
-        if has_voice_key {
-            if !out.contains(&VOICE_STT_KEY_ACCOUNT) {
-                out.push(VOICE_STT_KEY_ACCOUNT);
-            }
+        let stt_account = if stt_spec.is_some() {
+            stt_key_account(stt_spec, false, has_voice_key)
+        } else if has_voice_key {
+            Some(VOICE_STT_KEY_ACCOUNT)
         } else {
-            let fallback = match stt_provider {
+            match stt_provider {
                 super::store::VoiceSttProvider::Qwen => Some("DASHSCOPE_API_KEY"),
                 super::store::VoiceSttProvider::Doubao => Some("ARK_API_KEY"),
                 super::store::VoiceSttProvider::Groq => Some("GROQ_API_KEY"),
                 super::store::VoiceSttProvider::Gemini => Some("GEMINI_API_KEY"),
                 super::store::VoiceSttProvider::Deepseek => Some("DEEPSEEK_API_KEY"),
-                _ => None,
-            };
-            if let Some(a) = fallback
-                && !out.contains(&a)
-            {
-                out.push(a);
+                super::store::VoiceSttProvider::OpenaiCompatible => Some(CUSTOM_MODEL_KEY_ACCOUNT),
+                super::store::VoiceSttProvider::Default => None,
             }
+        };
+        if let Some(a) = stt_account
+            && !out.contains(&a)
+        {
+            out.push(a);
         }
     }
     out
+}
+
+/// Full key-account list including optional dedicated Custom Live API key (`FREEFALL_LIVE_API_KEY`).
+pub fn brain_key_accounts_with_voice_and_live(
+    provider_name: &str,
+    live_provider: &str,
+    voice_local: bool,
+    stt_provider: super::store::VoiceSttProvider,
+    has_voice_key: bool,
+    has_live_key: bool,
+) -> Vec<&'static str> {
+    brain_key_accounts_for_settings(
+        provider_name,
+        live_provider,
+        voice_local,
+        None,
+        stt_provider,
+        has_voice_key,
+        has_live_key,
+    )
 }
 
 fn validate_url(
@@ -582,15 +639,20 @@ pub fn split_stt_url_model(raw: &str) -> Result<(String, Option<String>), &'stat
     let Some((key, val)) = query.split_once('=') else {
         return Err(STT_URL_RULE);
     };
-    let ok_val = !val.is_empty()
-        && val.len() <= 200
-        && val
+    let decoded = val
+        .replace("%2F", "/")
+        .replace("%2f", "/")
+        .replace("%3A", ":")
+        .replace("%3a", ":");
+    let ok_val = !decoded.is_empty()
+        && decoded.len() <= 200
+        && decoded
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'));
     if key != "model" || !ok_val {
         return Err(STT_URL_RULE);
     }
-    Ok((base.to_string(), Some(sanitize_stt_model(val))))
+    Ok((base.to_string(), Some(sanitize_stt_model(&decoded))))
 }
 
 /// Split optional safe query parameters (`?model=<id>` and/or `?duplex=0|1|true|false`)
@@ -1366,6 +1428,14 @@ mod tests {
             split_stt_url_model("wss://dashscope.aliyuncs.com/api-ws/v1/realtime?api_key=sk-secret"),
             Err(STT_URL_RULE)
         );
+        // Extracts ?model=... including percent-encoded %2F / %3A.
+        assert_eq!(
+            split_stt_url_model("https://api.example.com/v1?model=FunAudioLLM%2FSenseVoiceSmall"),
+            Ok((
+                "https://api.example.com/v1".into(),
+                Some("FunAudioLLM/SenseVoiceSmall".into())
+            ))
+        );
         assert_eq!(split_stt_url_model(&overlong), Err(URL_TOO_LONG_RULE));
         assert_eq!(sanitize_stt_model("  whisper-1\n\t "), "whisper-1");
 
@@ -1603,5 +1673,43 @@ mod tests {
         );
         assert!(!local_voice.contains(&LIVE_API_KEY_ACCOUNT));
         assert!(!local_voice.contains(&CUSTOM_MODEL_KEY_ACCOUNT));
+
+        // Voice stays local must also omit unrelated built-in cloud Live provider keys.
+        let local_with_gemini_live = brain_key_accounts_for_settings(
+            "Anthropic",
+            "gemini-live:gemini-4-live",
+            true,
+            Some("qwen3-asr:1.7b"),
+            super::super::store::VoiceSttProvider::Qwen,
+            true,
+            false,
+        );
+        assert!(!local_with_gemini_live.contains(&"GEMINI_API_KEY"));
+        assert!(!local_with_gemini_live.contains(&"DASHSCOPE_API_KEY"));
+        assert!(!local_with_gemini_live.contains(&VOICE_STT_KEY_ACCOUNT));
+
+        // OpenAI-compatible cloud STT without a dedicated STT key reuses CUSTOM_OPENAPI_KEY.
+        assert_eq!(
+            stt_key_account(Some("openai-compatible:FunAudioLLM/SenseVoiceSmall"), false, false),
+            Some(CUSTOM_MODEL_KEY_ACCOUNT)
+        );
+        assert_eq!(
+            stt_key_account(Some("openai-compatible:FunAudioLLM/SenseVoiceSmall"), false, true),
+            Some(VOICE_STT_KEY_ACCOUNT)
+        );
+        assert_eq!(stt_key_account(Some("qwen3-asr:1.7b"), false, true), None);
+        assert_eq!(stt_key_account(Some("windows:zh-CN"), false, true), None);
+        assert_eq!(stt_key_account(Some("openai:whisper-1"), true, true), None);
+        let oai_compat_stt = brain_key_accounts_for_settings(
+            "Anthropic",
+            "gemini-live:gemini-4-live",
+            false,
+            Some("openai-compatible:FunAudioLLM/SenseVoiceSmall"),
+            super::super::store::VoiceSttProvider::Default,
+            false,
+            false,
+        );
+        assert!(oai_compat_stt.contains(&CUSTOM_MODEL_KEY_ACCOUNT));
+        assert!(oai_compat_stt.contains(&"GEMINI_API_KEY"));
     }
 }

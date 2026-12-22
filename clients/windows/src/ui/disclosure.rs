@@ -165,6 +165,28 @@ pub fn app_notes_line(recipient: Option<&str>) -> String {
     }
 }
 
+/// Classify well-known cloud speech / Live API hosts to their company name.
+fn known_voice_host(host: &str) -> Option<&'static str> {
+    let lower = host.to_ascii_lowercase();
+    let clean = lower.trim_end_matches('.');
+    match clean {
+        "api.openai.com" => Some("OpenAI"),
+        "generativelanguage.googleapis.com" => Some("Google"),
+        "api.deepseek.com" => Some("DeepSeek"),
+        "api.groq.com" => Some("Groq"),
+        "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" => Some("Alibaba Cloud"),
+        "ark.cn-beijing.volces.com" => Some("ByteDance"),
+        _ if clean.ends_with(".maas.aliyuncs.com")
+            || clean.ends_with(".qianwenaiapi.com")
+            || clean == "qianwenaiapi.com" =>
+        {
+            Some("Alibaba Cloud")
+        }
+        _ if clean.ends_with(".volces.com") => Some("ByteDance"),
+        _ => None,
+    }
+}
+
 /// Who receives voice when an independent Cloud Speech API is configured.
 pub fn cloud_stt_recipient(
     provider: super::store::VoiceSttProvider,
@@ -180,29 +202,12 @@ pub fn cloud_stt_recipient(
         return match url_host(url) {
             None => Some(format!("the speech server at {url}")),
             Some(h) if is_loopback(h) => None,
-            Some(h) => {
-                let lower = h.to_ascii_lowercase();
-                let clean = lower.trim_end_matches('.');
-                Some(match clean {
-                    "api.openai.com" => "OpenAI".into(),
-                    "generativelanguage.googleapis.com" => "Google".into(),
-                    "api.deepseek.com" => "DeepSeek".into(),
-                    "api.groq.com" => "Groq".into(),
-                    "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" => "Alibaba Cloud".into(),
-                    "ark.cn-beijing.volces.com" => "ByteDance".into(),
-                    _ if clean.ends_with(".maas.aliyuncs.com")
-                        || clean.ends_with(".qianwenaiapi.com")
-                        || clean == "qianwenaiapi.com" =>
-                    {
-                        "Alibaba Cloud".into()
-                    }
-                    _ if clean.ends_with(".volces.com") => "ByteDance".into(),
-                    _ => format!(
-                        "the speech server at {}",
-                        url_host_port(url).unwrap_or_else(|| h.to_string())
-                    ),
-                })
-            }
+            Some(h) => Some(known_voice_host(h).map(str::to_string).unwrap_or_else(|| {
+                format!(
+                    "the speech server at {}",
+                    url_host_port(url).unwrap_or_else(|| h.to_string())
+                )
+            })),
         };
     }
     Some(
@@ -256,18 +261,12 @@ pub fn custom_live_recipient(live_provider: Option<&str>, live_url: &str) -> Opt
     match url_host(url) {
         None => Some(format!("the Live server at {url}")),
         Some(h) if is_loopback(h) => None,
-        Some(h) => {
-            let lower = h.to_ascii_lowercase();
-            let clean = lower.trim_end_matches('.');
-            Some(match clean {
-                "api.openai.com" => "OpenAI".into(),
-                "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" => "Alibaba Cloud".into(),
-                _ => format!(
-                    "the Live server at {}",
-                    url_host_port(url).unwrap_or_else(|| h.to_string())
-                ),
-            })
-        }
+        Some(h) => Some(known_voice_host(h).map(str::to_string).unwrap_or_else(|| {
+            format!(
+                "the Live server at {}",
+                url_host_port(url).unwrap_or_else(|| h.to_string())
+            )
+        })),
     }
 }
 
@@ -362,14 +361,13 @@ pub fn recipients(
         }
     };
     add(planner_name(provider, model));
-    if let Some(live) = live_provider {
+    if !voice_local && let Some(live) = live_provider {
         let vendor = live.split(':').next().unwrap_or("");
         add(company(vendor).map(str::to_string));
     }
     if brain::provider(provider).vendor == "ollama" {
         add(local_server(local_base_url));
     }
-    let _ = voice_local;
     if openai_key {
         // Safety check (and cloud STT when voice_local is off) uses OpenAI when its key is saved.
         add(Some("OpenAI".into()));
@@ -829,7 +827,7 @@ mod tests {
         );
         assert_eq!(r, vec!["the Live server at 192.168.1.50:8091"]);
 
-        // Voice stays on this PC hides cloud/remote Live recipient.
+        // Voice stays on this PC hides cloud/remote Live recipient (both custom and built-in).
         let r_local = recipients_with_custom_live(
             "Local",
             "qwen3-vl:8b",
@@ -843,5 +841,31 @@ mod tests {
             None,
         );
         assert!(r_local.is_empty());
+
+        let r_local_builtin = recipients(
+            "Local",
+            "qwen3-vl:8b",
+            Some("gemini-live:gemini-4-live"),
+            false,
+            Some("http://127.0.0.1:11434/v1"),
+            true,
+        );
+        assert!(r_local_builtin.is_empty());
+
+        // Known Alibaba / ByteDance voice hosts classify consistently for Custom Live too.
+        assert_eq!(
+            custom_live_recipient(
+                Some("custom-realtime:qwen-omni"),
+                "wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime"
+            ),
+            Some("Alibaba Cloud".into())
+        );
+        assert_eq!(
+            custom_live_recipient(
+                Some("custom-realtime:doubao"),
+                "wss://ark.cn-beijing.volces.com/api/v3/realtime"
+            ),
+            Some("ByteDance".into())
+        );
     }
 }
