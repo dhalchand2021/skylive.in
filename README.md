@@ -366,6 +366,14 @@ Cursor (`.cursor/mcp.json`):
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
 
+Before dispatch, try `freefall_check_lines` with
+`{"width":800,"height":600,"lines":["click 10 10","click 800 600"]}`.
+The result is `{"verbs":["click",null],"invalid_lines":[2]}`.
+Line numbers start at one. Supply 1–100 single-line commands of at most
+4096 characters each. Element references need a live table and cannot be
+checked here. A clean syntax report conveys no permission to act.
+`freefall_act` still validates against the current frame and safety gate.
+
 Tools:
 
 | Tool | What it does |
@@ -375,6 +383,7 @@ Tools:
 | `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
 | `freefall_act` | Send command lines, validated and passed through the safety gate |
 | `freefall_decide` | Ask the decision model typed questions about the current frame |
+| `freefall_check_lines` | Parse a proposed batch against supplied frame dimensions without opening a brain session |
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
