@@ -195,6 +195,50 @@ import Testing
         #expect(MemoryStore(directory: dir).contents.isEmpty)
     }
 
+    @Test(arguments: [
+        #"{"version":1,"tasks":["#,
+        #"{"version":2,"tasks":[{"text":"old task","at":"2026-01-01T00:00:00Z"}],"preferences":[],"newField":true}"#,
+    ])
+    func recordingATaskPreservesMemoryThisBuildCannotRead(_ json: String) throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = dir.appendingPathComponent("memory.json")
+        let original = Data(json.utf8)
+        try original.write(to: url)
+
+        let m = MemoryStore(directory: dir)
+        #expect(m.loadFailed)
+        #expect(m.context().isEmpty)
+        #expect(m.load().isEmpty)
+        m.record(task: "Remember that I use Arc for work")
+        #expect(m.context().isEmpty)
+        #expect(throws: MemoryError.unreadable) { try m.save() }
+        #expect(try Data(contentsOf: url) == original)
+
+        try m.clear()
+        #expect(!m.loadFailed)
+        m.record(task: "Open my calendar")
+        #expect(MemoryStore(directory: dir).contents.tasks.map(\.text) == ["Open my calendar"])
+    }
+
+    @Test func movingUnreadableMemoryAsideAllowsAFreshStart() throws {
+        let dir = scratchDir()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+        let url = dir.appendingPathComponent("memory.json")
+        // A directory at the file path causes a read error even when running as root.
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let paused = MemoryStore(directory: dir)
+        #expect(paused.loadFailed)
+        paused.record(task: "Open Notes")
+        try FileManager.default.moveItem(at: url, to: dir.appendingPathComponent("backup"))
+
+        let reopened = MemoryStore(directory: dir)
+        #expect(!reopened.loadFailed)
+        reopened.record(task: "Open Calendar")
+        #expect(MemoryStore(directory: dir).contents.tasks.map(\.text) == ["Open Calendar"])
+    }
+
     @Test func memoryIsCappedAndSkipsSecrets() throws {
         let dir = scratchDir()
         defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }

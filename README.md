@@ -514,6 +514,8 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 
+If the Mac app cannot read `~/.freefall/memory.json` at startup or the file uses an unsupported version, Settings > Privacy > Memory shows a warning. Freefall leaves the file untouched and pauses recording recent tasks and preferences. Back up the file, then repair it or move it aside and reopen Freefall. Moving it aside starts a fresh memory.
+
 ## Safety
 
 Freefall acts for you and stays out of your way, and you can always stop it:

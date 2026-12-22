@@ -17,7 +17,8 @@ public final class MemoryStore {
     }
 
     public struct Contents: Codable, Equatable, Sendable {
-        public var version = 1
+        fileprivate static let currentVersion = 1
+        public var version = currentVersion
         public var tasks: [Entry] = []
         public var preferences: [Entry] = []
         public init() {}
@@ -32,6 +33,7 @@ public final class MemoryStore {
     public let directory: URL
     public var url: URL { directory.appendingPathComponent("memory.json") }
     public private(set) var contents = Contents()
+    public private(set) var loadFailed = false
 
     public static var defaultDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".freefall")
@@ -39,17 +41,31 @@ public final class MemoryStore {
 
     public init(directory: URL = MemoryStore.defaultDirectory) {
         self.directory = directory
-        contents = load()
+        do {
+            contents = try read()
+        } catch {
+            // An empty fallback must never replace a file we could not load.
+            loadFailed = true
+        }
     }
 
-    public func load() -> Contents {
-        guard let d = try? Data(contentsOf: url) else { return Contents() }
-        return (try? JSONDecoder.memory.decode(Contents.self, from: d)) ?? Contents()
+    private func read() throws -> Contents {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return Contents()
+        }
+        let saved = try JSONDecoder.memory.decode(Contents.self, from: data)
+        guard saved.version == Contents.currentVersion else { throw MemoryError.unreadable }
+        return saved
     }
+
+    public func load() -> Contents { (try? read()) ?? Contents() }
 
     /// Record a task the user asked for, plus the preference it states, if any.
     public func record(task: String, at now: Date = Date()) {
-        guard let t = Self.clean(task) else { return }
+        guard !loadFailed, let t = Self.clean(task) else { return }
         contents.tasks.removeAll { $0.text.caseInsensitiveCompare(t) == .orderedSame }
         contents.tasks.insert(Entry(text: t, at: now), at: 0)
         contents.tasks = Array(contents.tasks.prefix(Self.maxTasks))
@@ -64,10 +80,12 @@ public final class MemoryStore {
     public func clear() throws {
         contents = Contents()
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        loadFailed = false
     }
 
     /// Write with 0600 in a 0700 folder; refuses a folder another user owns or can write.
     public func save() throws {
+        guard !loadFailed else { throw MemoryError.unreadable }
         let fm = FileManager.default
         if !fm.fileExists(atPath: directory.path) {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -134,7 +152,7 @@ public final class MemoryStore {
     }
 }
 
-public enum MemoryError: Error, Equatable { case folderNotPrivate, writeFailed }
+public enum MemoryError: Error, Equatable { case folderNotPrivate, writeFailed, unreadable }
 
 /// Which task updates go into memory: only tasks the user started (typed,
 /// spoken or re-activated), when they become active, with memory on and
