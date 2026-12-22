@@ -355,6 +355,64 @@ def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
     return None if mono is None else clock.from_mono(mono)
 
 
+def zoom_bounds(frame: Frame) -> tuple[int, int, int, int] | None:
+    """The screen region a zoom image shows, as (left, top, right, bottom).
+
+    `_inspect()` stores it in the frame's label ("inspect (l, t, r, b)") and
+    the pixels it covers in `meta["zoom"]`. The label is what the planner
+    sees, so the numbers in the feedback come from there.
+    """
+    box = frame.meta.get("zoom")
+    if box is None:
+        return None
+    try:
+        left, top, right, bottom = (int(v) for v in box)
+    except (TypeError, ValueError):
+        return None
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right, bottom
+
+
+def zoom_note(index: int, crop: Frame, space: str, width: int, height: int) -> str:
+    """Describe one zoom image: the screen region it shows, how much it is
+    magnified, and how to turn a point in it into a screen coordinate.
+
+    A zoom image is a crop of the screen blown up by `scale`, so a point
+    (zx, zy) in the zoom sits at (left + zx/scale, top + zy/scale) on the
+    screen. Without this the planner reads the zoom's own pixels as screen
+    coordinates and clicks far away from the target.
+
+    The two ends of the zoom are given instead of that formula: measured on
+    the Dock (a 130x51 crop magnified 1.96x), writing the division made the
+    planner divide the *screen* coordinate a second time and land at
+    x=202 instead of x=391, and telling it that image 1's coordinates are
+    already screen coordinates made it answer with the zoom's own pixels
+    (x=122..235). The two anchors carry the same information without
+    inviting either mistake.
+    """
+    box = zoom_bounds(crop)
+    if box is None:
+        return f"Image {index} shows {crop.label}"
+    left, top, right, bottom = box
+    scale_x = crop.width / (right - left)
+    note = (
+        f"Image {index} shows {crop.label}: a {crop.width}x{crop.height} crop of the screen region "
+        f"(left={left}, top={top}, right={right}, bottom={bottom}). Its top-left pixel is screen pixel "
+        f"({left}, {top}) and its bottom-right pixel is screen pixel ({right - 1}, {bottom - 1}); "
+        f"it is {scale_x:.4f}x larger than the region it covers."
+    )
+    if space == NORM1000:
+        # The planner writes on the 0-1000 grid, so the anchors need the grid
+        # mapping too, or the model applies the pixel numbers as if they
+        # were grid coordinates.
+        note += (
+            f" On the 0-1000 grid you write, that is ({left}*{1000}/{width}, {top}*{1000}/{height}) "
+            f"to ({(right - 1) * 1000 // width}, {(bottom - 1) * 1000 // height})."
+        )
+    return note
+
+
 class FrameSource(Protocol):
     def latest(self, n: int = 1) -> list[Frame]: ...
     def newest(self) -> Frame | None: ...
@@ -1654,7 +1712,14 @@ class Brain:
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
             self.extra_images.append(
-                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
+                Frame(
+                    jpeg=buf.getvalue(),
+                    width=crop.width,
+                    height=crop.height,
+                    t=frame.t,
+                    label=f"inspect {box}",
+                    meta={"zoom": box},
+                )
             )
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
@@ -1748,12 +1813,13 @@ class Brain:
                 t.feedback_t = request_t
         if self.extra_images:
             # The number of full screenshots is only known on this turn.
-            zooms = ". ".join(
-                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+            zooms = "\n".join(
+                zoom_note(i, crop, self.space, frame.width, frame.height)
+                for i, crop in enumerate(self.extra_images, len(frames) + 1)
             )
             self.feedback.append(
                 f"Use image {len(frames)} for screen coordinates. "
-                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+                f"The other images are zooms of the screen from the previous turn: {zooms}"
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
