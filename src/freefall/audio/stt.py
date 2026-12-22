@@ -299,11 +299,14 @@ class LocalWhisper(OpenAITranscription):
                 f"Local Whisper error (HTTP {resp.status_code}). Try again or type.",
             )
         try:
-            return (resp.json().get("text") or "").strip()
-        except (ValueError, AttributeError):
-            raise LocalSpeechError(
-                "Local Whisper answer unreadable.", "Local Whisper returned an unreadable answer."
-            ) from None
+            payload = resp.json()
+            if isinstance(payload, dict) and isinstance(text := payload.get("text"), str):
+                # JSON accepts lone surrogates that cannot be stored in a task title.
+                text.encode("utf-8")
+                return text.strip()
+        except ValueError:
+            pass
+        raise LocalSpeechError("Local Whisper answer unreadable.", "Local Whisper returned an unreadable answer.")
 
 
 async def probe_local(base_url: str, timeout_s: float = 1.0) -> str:
