@@ -33,3 +33,7 @@ serde.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Kernel DMA-BUF fixture only: memfd_create, sealing and UDMABUF_CREATE.
+libc = "=0.2.191"

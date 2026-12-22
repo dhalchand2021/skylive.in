@@ -408,6 +408,9 @@ fn remote_nodes(
 }
 
 #[cfg(test)]
+mod udmabuf;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use spa::param::format::FormatProperties;
