@@ -74,7 +74,9 @@ def test_session_create_reads_the_platform(monkeypatch):
         asyncio.run(create(platform="beos"))
     with pytest.raises(ValueError):
         asyncio.run(create(platform=["windows"]))
-    assert PLATFORMS == ("macos", "windows", "linux")
+    assert PLATFORMS == ("macos", "windows", "linux", "android")
+    android = system_prompt(platform="android")
+    assert "operates a Android computer" in android and "Android touch device" in android
 
 
 def test_gate_uses_the_clients_platform_not_the_brains(monkeypatch):

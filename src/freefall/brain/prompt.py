@@ -42,6 +42,10 @@ _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - Shift+Delete deletes files permanently in file managers. Never use destructive shell commands."""
+_ANDROID_SHORTCUTS = """- This is an Android touch device. click X Y taps the screen, drag X1 Y1 X2 Y2 swipes, and scroll X Y DX DY scrolls.
+- Tap a text field before using type "text". Use press return to submit forms or searches.
+- Use press escape for Android Back and press home for Android Home. Never emit desktop keyboard shortcuts like cmd+tab or alt+f4.
+- Prefer tapping visible buttons or element numbers (#N) over keyboard navigation."""
 
 _TEMPLATE = """You are Freefall, an agent that operates a {os_name} computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
@@ -115,6 +119,9 @@ _PROMPTS = {
     ),
     "linux": _TEMPLATE.format(
         os_name="Linux", modifier="ctrl", shortcuts=_LINUX_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
+    ),
+    "android": _TEMPLATE.format(
+        os_name="Android", modifier="ctrl", shortcuts=_ANDROID_SHORTCUTS, draw=DRAW_SECTION, draw_in_app=DRAW_IN_APP
     ),
 }
 

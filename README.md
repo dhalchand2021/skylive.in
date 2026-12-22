@@ -555,6 +555,13 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 **Windows or Linux?** Yes, in preview. Next to the Mac app, v0.3.0 ships a Windows installer (an MSI, not signed yet) and a Linux AppImage (X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest). On both, nothing is captured or sent before you agree to the services named. Both still need more testing on real machines, so expect rough edges and please report what you find.
 
+**Android?** The Android client is available in `clients/android`. It includes an ADB bridge and a native Kotlin APK (Android 8.0+). Download the tested debug APK from [`assets/android/freefall-debug.apk`](assets/android/freefall-debug.apk), or build the latest version through the [Android APK workflow](https://github.com/walidboulanouar/freefall/actions/workflows/android-apk.yml).
+
+<p align="center">
+  <img src="assets/android/freefall-main.png" alt="Freefall Android assistant screen" width="260">
+  <img src="assets/android/freefall-settings.png" alt="Freefall Android settings screen" width="260">
+</p>
+
 <a id="intel-mac"></a>**Intel Mac?** Not supported, and not tested; Freefall says so plainly instead of failing. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 
 ## Roadmap
