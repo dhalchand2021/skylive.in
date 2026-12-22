@@ -171,6 +171,16 @@ def test_empty_or_missing_key_list_means_no_verified_updates_and_no_request(gh, 
         update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(gh, keys))
 
 
+def test_error_reply_is_not_read_as_an_empty_release_list(gh, feed_dir, key, monkeypatch):
+    """A GitHub error payload (rate limit, abuse, any {"message": ...}) must not
+    read as zero releases: that would say "up to date" on a broken answer."""
+    priv, keys = key
+    release(feed_dir, "0.3.0", priv)
+    monkeypatch.setattr(update, "fetch", lambda *a, **k: json.dumps({"message": "API rate limit exceeded"}).encode())
+    with pytest.raises(UpdateError, match="not a list of releases"):
+        update.check("0.2.0", "macos-arm64", feed(gh, keys))
+
+
 def test_shipped_key_file_is_valid():
     assert isinstance(update.load_keys(), list)
 
