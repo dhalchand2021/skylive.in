@@ -41,6 +41,30 @@ import Testing
         #expect(s.overlay?.model.state == .listening)
     }
 
+    @Test func userActivityOnlyShowsListeningWhileTheMicrophoneIsOpen() {
+        let activity = Envelope(type: EventType.liveActivity, ts: 1, data: ["who": "user", "active": true])
+        let cli = session(sendsMicrophone: false)
+        var received = false
+        cli.events.liveActivity = { received = $0.active }
+        liveOn(cli)
+        cli.handle(activity)
+        #expect(received)
+        #expect(cli.overlay?.model.state == .idle)
+        label(cli, "Working")
+        cli.handle(activity)
+        #expect(cli.overlay?.model.state == .working)
+
+        let app = session(sendsMicrophone: true)
+        liveOn(app)
+        app.microphoneOpen = { false }
+        label(app, "Listening")
+        app.handle(activity)
+        #expect(app.overlay?.model.state == .idle)
+        app.microphoneOpen = { true }
+        app.handle(activity)
+        #expect(app.overlay?.model.state == .listening)
+    }
+
     @Test func onlyListeningIsReplaced() {
         #expect(ClientSession.shownLabel("Listening", microphoneOpen: false) == "Idle")
         #expect(ClientSession.shownLabel("Listening", microphoneOpen: true) == "Listening")
