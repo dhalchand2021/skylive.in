@@ -1284,6 +1284,32 @@ def cmd_run(args) -> int:
         return 2
 
 
+def cmd_shortcut_preview(args) -> int:
+    from .instant import InstantError, match, plan
+
+    width, height = args.frame
+    if not (1 <= width <= 65536 and 1 <= height <= 65536):
+        print("frame dimensions must be between 1 and 65536", file=sys.stderr)
+        return 1
+    pointer = tuple(args.pointer) if args.pointer else None
+    if pointer and not (0 <= pointer[0] < width and 0 <= pointer[1] < height):
+        print("pointer must be inside the frame", file=sys.stderr)
+        return 1
+    try:
+        intent = match(args.text, app=args.app, platform=args.platform)
+        if intent is None:
+            print(json.dumps({"matched": False}))
+            return 0
+        lines = plan(intent, width, height, pointer)
+    except InstantError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if intent.kind in ("type", "open"):
+        lines = [f"{intent.kind} [redacted]"]
+    print(json.dumps(dict(matched=True, kind=intent.kind, lines=lines)))
+    return 0
+
+
 # ---------------------------------------------------------------------- replay
 def cmd_replay(args) -> int:
     from .brain import timing_table
@@ -1495,6 +1521,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
+
+    preview = sub.add_parser("shortcut-preview", help="check an instant request without a model or real input")
+    preview.add_argument("text")
+    preview.add_argument("--platform", choices=["macos", "windows", "linux"])
+    preview.add_argument("--app", help="simulated foreground app")
+    preview.add_argument("--frame", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"), default=(1280, 720))
+    preview.add_argument("--pointer", type=int, nargs=2, metavar=("X", "Y"))
+    preview.set_defaults(func=cmd_shortcut_preview)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
     common(d)

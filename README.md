@@ -202,6 +202,7 @@ freefall run --live --text "search for Jev in the browser" \
 Talk instead of typing:
 
 ```bash
+freefall shortcut-preview "new tab" --app Safari --platform macos     # preview only, no agent
 freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microphone
 freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voice stays on this Mac (below)
@@ -456,6 +457,13 @@ Measured from the end of speech to feedback, the first action and the first answ
 Details for other products as of December 2026.
 
 ## Command grammar
+
+Use `freefall shortcut-preview "click" --frame 800 600 --pointer 40 30`
+to test an instant phrase against a simulated screen (default 1280 × 720).
+The JSON result shows the proposed lines, with type and open payloads hidden.
+Input may remain in shell history, so use synthetic text. An unmatched phrase
+returns `{"matched":false}` without asking a model. No live screen, previous
+scroll or safety decision is assumed. Nothing is executed.
 
 ```
 move X Y            click X Y [left|right|middle] [xN]     double X Y
