@@ -939,6 +939,7 @@ impl App {
         let has_custom_cloud_stt = self.settings.has_custom_cloud_stt(has_voice_key);
         let allow_http = self.settings.voice_stt_allow_http;
         let voice_lang = self.settings.effective_voice_language().unwrap_or("").to_string();
+        let brain_port = brain::local_endpoint(&self.settings.brain).map(|(_, p)| p);
         // Least-privilege credentials: local speech passes ZERO cloud API keys;
         // cloud speech passes only the single resolved STT-relevant key account
         // (including CUSTOM_OPENAPI_KEY when openai-compatible has no dedicated key).
@@ -982,6 +983,11 @@ impl App {
                     }
                     if !voice_lang.is_empty() {
                         cmd.env("FREEFALL_STT_LANGUAGE", &voice_lang);
+                    } else {
+                        cmd.env_remove("FREEFALL_STT_LANGUAGE");
+                    }
+                    if let Some(port) = brain_port {
+                        cmd.env("FREEFALL_PORT", port.to_string());
                     }
                     if voice_stays_local {
                         cmd.env_remove("FREEFALL_STT_BASE_URL");
@@ -1310,6 +1316,10 @@ impl App {
         // BEFORE deleting files so Windows releases open ONNX / worker file handles.
         let mut restart_brain = false;
         if self.settings.speech_model == id {
+            if self.model.local_live {
+                self.set_live(false);
+            }
+            self.stop_mic_test_if_recording();
             let fallback = self
                 .speech_install
                 .installed()
@@ -1857,7 +1867,22 @@ impl App {
                     && let Some(&prov) = VoiceSttProvider::ALL.get(sel)
                     && self.settings.voice_stt_provider != prov
                 {
+                    let prev = self.settings.voice_stt_provider;
                     self.settings.voice_stt_provider = prov;
+                    if !prev.shares_endpoint_family(prov) {
+                        // Drop incompatible previous-vendor URL/model overrides so e.g. a
+                        // DashScope WebSocket URL never gets sent to Groq, Doubao, or Gemini.
+                        self.settings.voice_stt_url.clear();
+                        self.settings.voice_stt_model.clear();
+                        self.settings.voice_stt_allow_http = false;
+                        if let Some(pg) = self.pages.get_mut(i) {
+                            pg.settings.voice_stt_url_draft = None;
+                            pg.settings.voice_stt_model_draft = None;
+                            pg.settings.voice_stt_url_error = None;
+                        }
+                        self.clear_field(i, FieldId::VoiceSttUrl);
+                        self.clear_field(i, FieldId::VoiceSttModel);
+                    }
                     self.store.save_settings(&self.settings);
                     changed = true;
                 }
@@ -1932,6 +1957,7 @@ impl App {
             Hit::ImportSpeechModel(idx) => self.pick_speech_model_import(i, idx),
             Hit::UseSpeechModel(idx) => {
                 if let Some(sm) = LOCAL_SPEECH_MODELS.get(idx) {
+                    self.clear_cloud_voice_drafts();
                     self.settings.speech_model = sm.id.to_string();
                     self.store.save_settings(&self.settings);
                     if self.model.live {

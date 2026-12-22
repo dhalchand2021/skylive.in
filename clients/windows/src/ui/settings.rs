@@ -660,11 +660,20 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 f.row("Format", None, Trailing::Text("24 kHz mono, 40 ms chunks"));
                 if settings.voice_stays_local() {
                     if settings.local_live_voice {
+                        let active_local_name = LOCAL_SPEECH_MODELS
+                            .iter()
+                            .find(|sm| sm.id == settings.speech_model)
+                            .map(|sm| sm.name);
+                        let local_live_note = match active_local_name {
+                            Some(name) => format!("Using {name} for hands-free Live voice (audio stays on this PC)."),
+                            None => {
+                                "Using your on-device speech model for hands-free Live voice (audio stays on this PC)."
+                                    .to_string()
+                            }
+                        };
                         f.row(
                             "Live voice",
-                            Some(
-                                "Using your on-device speech model for hands-free Live voice (audio stays on this PC).",
-                            ),
+                            Some(&local_live_note),
                             Trailing::Controls(vec![Ctl::Status {
                                 text: "On-device live",
                                 dot: p.landed,
@@ -794,7 +803,11 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                     Some("Cancels PC audio during voice capture and lets you interrupt spoken replies by speaking."),
                     Trailing::Switch(settings.echo_cancel, Some(Setting::EchoCancel)),
                 );
+                let mic_busy_elsewhere = !facts.mic_test.is_recording() && (model.listening || model.live);
                 let mic_test_note = match facts.mic_test {
+                    MicTestState::Idle if mic_busy_elsewhere => {
+                        "Stop Live or voice capture before running a microphone test.".to_string()
+                    }
                     MicTestState::Idle => {
                         "Records up to 6 seconds and shows what was heard. Never clicks or types.".to_string()
                     }
@@ -815,7 +828,7 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                         "Test mic"
                     },
                     hit: Hit::MicTestToggle,
-                    enabled: !matches!(facts.mic_test, MicTestState::Transcribing),
+                    enabled: !matches!(facts.mic_test, MicTestState::Transcribing) && !mic_busy_elsewhere,
                 }];
                 if facts.mic_test.last_heard().is_some() {
                     mic_ctls.push(Ctl::Button {
@@ -1005,9 +1018,14 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 });
             }
             section!("On-device speech models", {
+                let local_live_toggle_note = if settings.local_live_voice && !settings.voice_stays_local() {
+                    "Turn on Voice stays on this PC or click Use on a local model below to activate local Live voice."
+                } else {
+                    "Keep listening hands-free across turns using your on-device speech model (auto-stops after 800 ms pause and resumes after each reply). Audio stays on this PC."
+                };
                 f.row(
                     "Allow local Live voice",
-                    Some("Keep listening hands-free across turns using your on-device speech model (auto-stops after 800 ms pause and resumes after each reply). Audio stays on this PC."),
+                    Some(local_live_toggle_note),
                     Trailing::Switch(settings.local_live_voice, Some(Setting::LocalLiveVoice)),
                 );
                 for (idx, sm) in LOCAL_SPEECH_MODELS.iter().enumerate() {
@@ -2250,6 +2268,11 @@ mod tests {
             &Estimate,
         );
         assert!(sl_top.texts().contains(&"On-device live"));
+        assert!(
+            sl_top
+                .texts()
+                .contains(&"Using Whisper Small for hands-free Live voice (audio stays on this PC).")
+        );
         assert!(sl_top.hits.iter().all(|(_, h)| *h != Hit::PickLiveProvider));
         assert!(sl_top.inputs.iter().all(|i| i.id != FieldId::LiveUrl));
         assert!(sl_top.inputs.iter().all(|i| i.id != FieldId::LiveModel));
@@ -2270,6 +2293,69 @@ mod tests {
         assert!(sl.inputs.iter().all(|i| i.id != FieldId::VoiceSttUrl));
         assert!(sl.inputs.iter().all(|i| i.id != FieldId::VoiceSttModel));
         assert!(sl.inputs.iter().all(|i| i.id != FieldId::VoiceSttKey));
+
+        // While Live or listening is active, Test mic is disabled with an actionable explanation.
+        let mut m_live = Model::new("Ctrl+Space", true, Vec::new());
+        m_live.live = true;
+        let sl_live = layout(
+            &local_model_settings,
+            &m_live,
+            &facts(),
+            &View {
+                tab: 1,
+                scroll: 0.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(
+            sl_live
+                .texts()
+                .contains(&"Stop Live or voice capture before running a microphone test.")
+        );
+        assert!(sl_live.hits.iter().all(|(_, h)| *h != Hit::MicTestToggle));
+
+        // Enabling Allow local Live voice while Voice stays on this PC is off tells the user how to activate it.
+        let inactive_local_live = Settings {
+            local_live_voice: true,
+            ..Settings::default()
+        };
+        let mut saw_hint = false;
+        let mut y = 0.0f32;
+        let probe = layout(
+            &inactive_local_live,
+            &m,
+            &facts(),
+            &View {
+                tab: 1,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        while y <= probe.content_height {
+            let s = layout(
+                &inactive_local_live,
+                &m,
+                &facts(),
+                &View {
+                    tab: 1,
+                    scroll: y,
+                    ..View::default()
+                },
+                &Palette::light(),
+                &Estimate,
+            );
+            if s.texts().contains(
+                &"Turn on Voice stays on this PC or click Use on a local model below to activate local Live voice.",
+            ) {
+                saw_hint = true;
+                break;
+            }
+            y += HEIGHT * 0.5;
+        }
+        assert!(saw_hint);
     }
 
     #[test]

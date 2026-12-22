@@ -903,7 +903,22 @@ impl App {
         self.brain_settings_changed();
     }
 
+    /// Clear transient cloud voice drafts/errors and stop any active mic test
+    /// when collapsing cloud Voice inputs (e.g. turning on local voice or picking a local model).
+    pub(super) fn clear_cloud_voice_drafts(&mut self) {
+        self.stop_mic_test_if_recording();
+        for pg in self.pages.iter_mut() {
+            if pg.kind == PageKind::Settings {
+                pg.settings.voice_key_draft.clear();
+                pg.settings.live_key_draft.clear();
+                pg.settings.voice_stt_url_error = None;
+                pg.settings.live_url_error = None;
+            }
+        }
+    }
+
     pub(super) fn reset_voice_stt(&mut self, i: usize) {
+        self.stop_mic_test_if_recording();
         let _ = keys::delete(brain::VOICE_STT_KEY_ACCOUNT);
         self.settings.voice_stt_provider = crate::ui::store::VoiceSttProvider::Default;
         self.settings.voice_stt_url.clear();
@@ -1436,6 +1451,11 @@ impl App {
             Hit::PickPrivateApp => self.pick_private_app(i, hit),
             Hit::VoiceLocal(local) => {
                 self.settings.voice_local = local;
+                if !local {
+                    self.settings.speech_model.clear();
+                } else {
+                    self.clear_cloud_voice_drafts();
+                }
                 if (local && self.model.cloud_live()) || (!local && self.model.local_live) {
                     self.set_live(false);
                 }
@@ -2281,18 +2301,22 @@ impl App {
                     // Turning off "Voice stays on this PC" also deactivates the selected
                     // on-device model without deleting its weights, so Cloud Speech API
                     // and Live mode can resume cleanly.
+                    self.stop_mic_test_if_recording();
                     self.settings.voice_local = false;
                     self.settings.speech_model.clear();
                     if self.model.local_live {
                         self.set_live(false);
                     }
                 } else {
+                    self.clear_cloud_voice_drafts();
                     self.settings.voice_local = true;
                     if self.model.cloud_live() {
                         self.set_live(false);
                     }
                 }
+                self.store.save_settings(&self.settings);
                 self.brain_settings_changed();
+                return;
             }
             Setting::LocalLiveVoice => {
                 self.settings.local_live_voice = !self.settings.local_live_voice;

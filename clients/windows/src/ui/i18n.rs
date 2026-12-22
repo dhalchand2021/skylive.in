@@ -331,7 +331,12 @@ const TEMPLATES: &[(&str, &str)] = &[
     ("{0} ({1} model)", "{0}（{1} 模型）"),
     ("the Ollama server at {0}", "位于 {0} 的 Ollama 服务器"),
     ("the speech server at {q}", "位于 {0} 的语音服务器"),
+    ("the Live server at {q}", "位于 {0} 的实时语音服务器"),
     ("the custom server at {q}", "位于 {0} 的自定义服务器"),
+    (
+        "Using {q} for hands-free Live voice (audio stays on this PC).",
+        "已由本机模型 {0} 驱动连续实时语音（音频全程留在本机）。",
+    ),
     ("Transcription failed ({q}).", "语音转写失败（{0}）。"),
     ("Heard: \u{201C}{q}\u{201D} ({n} ms)", "识别结果：“{0}”（{1} ms）"),
     (
@@ -1613,6 +1618,14 @@ const ZH: &[(&str, &str)] = &[
         "已由本机语音模型驱动连续实时对话（音频全程留在本机）。",
     ),
     ("On-device live", "本机实时语音"),
+    (
+        "Stop Live or voice capture before running a microphone test.",
+        "请先停止实时对话或语音收音，再运行麦克风试音。",
+    ),
+    (
+        "Turn on Voice stays on this PC or click Use on a local model below to activate local Live voice.",
+        "请在上方开启“语音留在本机”，或在下方点击启用任意本机模型以生效。",
+    ),
     (
         "Paused while Voice stays on this PC is on. Turn on Allow local Live voice below for hands-free local voice.",
         "已开启“语音留在本机”，云端实时模型当前暂停；如需免按键连续说话，请在下方开启“允许本机实时语音”。",

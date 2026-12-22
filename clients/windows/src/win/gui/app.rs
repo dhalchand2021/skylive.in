@@ -1260,13 +1260,16 @@ impl App {
                 | SessionEvent::LiveActivity { interrupted: true, .. } => {
                     self.voice_player.flush();
                 }
-                SessionEvent::LiveState { on: false, .. } => {
+                SessionEvent::LiveState { on: false, error, .. } => {
                     self.wants_live = false;
-                    if !self.model.listening {
-                        self.mic = None;
-                        self.mic_level_bits.store(0, Ordering::Relaxed);
+                    let benign_local = self.model.local_live && error.as_deref().is_none_or(|e| e.trim().is_empty());
+                    if !benign_local {
+                        if !self.model.listening {
+                            self.mic = None;
+                            self.mic_level_bits.store(0, Ordering::Relaxed);
+                        }
+                        self.voice_player.flush();
                     }
-                    self.voice_player.flush();
                 }
                 SessionEvent::Unreachable { .. } => {
                     self.worker_tx = None;

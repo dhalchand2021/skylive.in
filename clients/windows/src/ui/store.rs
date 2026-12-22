@@ -86,6 +86,26 @@ impl VoiceSttProvider {
             VoiceSttProvider::Deepseek => "asr",
         }
     }
+
+    /// True when switching from `self` to `other` keeps compatible URL/model conventions
+    /// (same provider, or Default <-> OpenaiCompatible). Cross-vendor switches clear stale
+    /// endpoints/models so a DashScope WebSocket URL is never sent to Groq/Doubao/Gemini.
+    pub const fn shares_endpoint_family(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (
+                VoiceSttProvider::Default,
+                VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible
+            ) | (
+                VoiceSttProvider::OpenaiCompatible,
+                VoiceSttProvider::Default | VoiceSttProvider::OpenaiCompatible
+            ) | (VoiceSttProvider::Qwen, VoiceSttProvider::Qwen)
+                | (VoiceSttProvider::Doubao, VoiceSttProvider::Doubao)
+                | (VoiceSttProvider::Groq, VoiceSttProvider::Groq)
+                | (VoiceSttProvider::Gemini, VoiceSttProvider::Gemini)
+                | (VoiceSttProvider::Deepseek, VoiceSttProvider::Deepseek)
+        )
+    }
 }
 
 /// Local file search engine used by `open "findfile <query>"` fast paths.
@@ -1467,5 +1487,12 @@ mod tests {
         .sanitized();
         assert_eq!(blocked.live_url, "");
         assert!(!blocked.custom_live_ready());
+
+        assert!(VoiceSttProvider::Default.shares_endpoint_family(VoiceSttProvider::OpenaiCompatible));
+        assert!(VoiceSttProvider::OpenaiCompatible.shares_endpoint_family(VoiceSttProvider::Default));
+        assert!(VoiceSttProvider::Qwen.shares_endpoint_family(VoiceSttProvider::Qwen));
+        assert!(!VoiceSttProvider::Qwen.shares_endpoint_family(VoiceSttProvider::Groq));
+        assert!(!VoiceSttProvider::Qwen.shares_endpoint_family(VoiceSttProvider::Doubao));
+        assert!(!VoiceSttProvider::Doubao.shares_endpoint_family(VoiceSttProvider::OpenaiCompatible));
     }
 }
