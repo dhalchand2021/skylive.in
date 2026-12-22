@@ -75,6 +75,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Optional Windows UI and microphone input. The CLI and brain can run without Qt.
+desktop = ["PySide6-Essentials==6.12.1; sys_platform == 'win32'", "sounddevice==0.5.6; sys_platform == 'win32'"]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
 # On-device speech-to-text (audio/local_speech.py), about 121 MB. Not in the

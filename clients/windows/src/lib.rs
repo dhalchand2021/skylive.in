@@ -61,6 +61,10 @@ pub fn disclosure(a: &Args) -> String {
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.first().is_some_and(|s| s == "--desktop") {
+        return runner::exit_code(desktop(&args[1..]));
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -78,6 +82,78 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+/// The graphical launcher supplies a private loopback endpoint and sends the
+/// request through stdin so it never appears in process listings.
+#[cfg(windows)]
+fn desktop(args: &[String]) -> Result<(), String> {
+    use freefall_client_core::{owner, protocol::Mode, transport::loopback_addr};
+    use std::io::Read;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
+    };
+    use windows::core::HSTRING;
+
+    let [url, mode, target] = args else {
+        return Err("invalid desktop arguments".into());
+    };
+    loopback_addr(url)?;
+    let token = owner::from_env(url).ok_or("missing desktop owner")?;
+    let mode = Mode::parse(mode).ok_or("invalid desktop mode")?;
+    if target.is_empty() && mode == Mode::Background {
+        return Err("Background needs a private app".into());
+    }
+    let mut text = String::new();
+    std::io::stdin()
+        .take(65537)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.trim().is_empty() || text.len() > 65536 {
+        return Err("invalid desktop request".into());
+    }
+    let a = Args {
+        brain: url.clone(),
+        text: Some(text),
+        mode,
+        private: (!target.is_empty()).then(|| target.clone()),
+        fake: false,
+        seconds: 3600,
+        yes: false,
+    };
+    win::init()?;
+    let binding = a.private.as_deref().map(win::find_target).transpose()?;
+    let backends = win::backends(binding, mode == Mode::Background)?;
+    let monitor = win::monitor::Monitor::start()?;
+    let action = match mode {
+        Mode::Drive => "Drive will control your real mouse and keyboard.",
+        Mode::Background => "Background will act inside the selected app.",
+        Mode::Guide => "Guide will explain and point without acting.",
+        Mode::DryRun => "Dry run will preview actions without posting input.",
+    };
+    let scope = a.private.as_deref().unwrap_or("the entire first display").to_string();
+    let ask = move |question: &str| {
+        let recipients = question.split(" Press Enter").next().unwrap_or(question);
+        let message =
+            format!("{action}\n\nCapture scope: {scope}\n\n{recipients}\n\nPress Esc twice to stop. Allow this run?");
+        // SAFETY: Both strings live through the call. Only an explicit Yes allows capture.
+        let answer = unsafe {
+            MessageBoxW(
+                None,
+                &HSTRING::from(message),
+                &HSTRING::from("Freefall | Allow this run?"),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        };
+        Some(if answer == IDYES { "yes" } else { "no" }.to_string())
+    };
+    let hooks = RunHooks {
+        target: binding.unwrap_or(FAKE_TARGET),
+        user_events: Box::new(move || monitor.drain()),
+        consent: Some(Gate::new(None, false, Box::new(ask))),
+        owner_token: Some(token),
+    };
+    runner::run_desktop(CLIENT_NAME, &a, backends, hooks, |line| println!("{line}"))
 }
 
 /// A real run, with the bundled brain started first when none listens
