@@ -21,7 +21,7 @@ import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ARK_SEED = "ark:doubao-seed-2-2-turbo-261215"
 
@@ -36,6 +36,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["CUSTOM_OPENAPI_KEY", "OPENAI_COMPATIBLE_API_KEY"],
+    "custom-realtime": ["FREEFALL_LIVE_API_KEY", "CUSTOM_OPENAPI_KEY", "OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
@@ -118,6 +119,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Live can send voice clips or continuous audio and screen frames
         # to live_provider, and screen crops to the grounder.
         "live_provider",
+        "live_base_url",
         "grounder",
         # Session logs and run records: a cloned repo must not turn logging on
         # or point it into a folder it controls, where it could be committed.
@@ -165,13 +167,18 @@ def realtime_ws_url(base_url: str, model: str) -> str:
 
     `https` becomes `wss` and `http` becomes `ws`, in any letter case. The
     model is query-encoded, so a slash or space in the id cannot break the URL.
-    If `base_url` already ends with `/realtime`, it is not duplicated.
+    If `base_url` already ends with `/realtime`, it is not duplicated, and any
+    safe existing query parameters (for example `duplex=1` on vLLM-Omni) are
+    preserved alongside `model`.
     """
     parts = urlsplit(base_url)
     scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower(), "wss")
     base_path = parts.path.rstrip("/")
     path = base_path if base_path.lower().endswith("/realtime") else f"{base_path}/realtime"
-    return urlunsplit((scheme, parts.netloc, path, urlencode({"model": model}), ""))
+    params = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=False) if k.lower() != "model"]
+    if model:
+        params.append(("model", model))
+    return urlunsplit((scheme, parts.netloc, path, urlencode(params), ""))
 
 
 def qwen_realtime_base_url(base_url: str) -> str:
@@ -335,6 +342,10 @@ class Config:
 
     # live mode (README: Live mode)
     live_provider: str = "gemini-live:gemini-4-live"
+    # Optional dedicated base URL for custom OpenAI-compatible Realtime servers
+    # (for example vLLM-Omni running MiniCPM-o 4.5 or Qwen3-Omni). Set via user
+    # config or FREEFALL_LIVE_BASE_URL; never honored from ./freefall.toml.
+    live_base_url: str = ""
     grounder: str = "gemini-computer-use:gemini-3.5-flash-lite"  # "" = AX only
     live_silence_ms: int = 300  # end-of-speech silence before the live model answers
 
@@ -393,6 +404,16 @@ class Config:
     def has_stt_base_url_override(self) -> bool:
         return bool((os.environ.get("FREEFALL_STT_BASE_URL") or self.stt_base_url or "").strip())
 
+    def live_api_key(self, vendor: str) -> str | None:
+        """Dedicated Live key (`FREEFALL_LIVE_API_KEY`) when set, else `vendor`'s key."""
+        dedicated = (os.environ.get("FREEFALL_LIVE_API_KEY") or "").strip()
+        if dedicated and any(ord(c) < 32 or ord(c) >= 127 for c in dedicated):
+            raise ValueError("FREEFALL_LIVE_API_KEY must contain printable ASCII characters only")
+        return dedicated or self.api_key(vendor)
+
+    def has_live_base_url_override(self) -> bool:
+        return bool((os.environ.get("FREEFALL_LIVE_BASE_URL") or self.live_base_url or "").strip())
+
     def api_key_source(self, vendor: str) -> str | None:
         """Name of the env var that supplies the key (never the value)."""
         for name in self.key_envs.get(vendor, []):
@@ -403,8 +424,16 @@ class Config:
     def base_url(self, vendor: str) -> str:
         url = self.base_url_unchecked(vendor)
         if url:
-            check_base_url(vendor, url, allow_ws=vendor in ("dashscope", "qwen-omni"))
+            check_base_url(vendor, url, allow_ws=vendor in ("dashscope", "qwen-omni", "custom-realtime"))
         return url
+
+    def live_base_url_for(self, vendor: str) -> str:
+        """Dedicated Live base URL (`FREEFALL_LIVE_BASE_URL` / `live_base_url`) when set, else `vendor`'s URL."""
+        override = (os.environ.get("FREEFALL_LIVE_BASE_URL") or self.live_base_url or "").strip()
+        if override:
+            check_base_url("live", override, allow_ws=True)
+            return override.rstrip("/")
+        return self.base_url(vendor)
 
     def stt_base_url_for(self, vendor: str) -> str:
         """Dedicated cloud STT base URL (`FREEFALL_STT_BASE_URL` / `stt_base_url`) when set, else `vendor`'s URL."""

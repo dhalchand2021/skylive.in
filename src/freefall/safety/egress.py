@@ -33,7 +33,7 @@ OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
 OFFLINE_PROVIDERS = frozenset({"fake"})
 # Vendors that talk to a server the user runs: local only when its configured
 # address is loopback (Config.base_url, which the user config sets).
-SELF_HOSTED = frozenset({"openai-compatible", "ollama", "lmstudio", "vllm", "nemotron", "http"})
+SELF_HOSTED = frozenset({"openai-compatible", "custom-realtime", "ollama", "lmstudio", "vllm", "nemotron", "http"})
 NEMOTRON_DEFAULT_URL = "http://127.0.0.1:8000/v1"  # decide/nemotron.py's default
 HTTP_DECIDER_DEFAULT_URL = "http://127.0.0.1:8199/v1"  # decide/http_decider.py's default
 UNKNOWN_ENDPOINT = "unknown"
@@ -41,7 +41,7 @@ UNKNOWN_ENDPOINT = "unknown"
 
 def _loopback_server(cfg: Config, vendor: str) -> bool:
     try:
-        url = cfg.base_url(vendor)
+        url = cfg.live_base_url_for(vendor) if vendor == "custom-realtime" else cfg.base_url(vendor)
     except ValueError:
         return False
     if not url and vendor == "nemotron":

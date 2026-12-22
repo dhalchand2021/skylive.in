@@ -58,6 +58,23 @@ pub const VOICE_LOCAL_URL: &str = "http://127.0.0.1:8178/v1";
 /// Passed to the brain child process as `FREEFALL_STT_API_KEY`.
 pub const VOICE_STT_KEY_ACCOUNT: &str = "FREEFALL_STT_API_KEY";
 
+/// Vendor prefix for a self-hosted / private OpenAI-compatible Realtime server (e.g. vLLM-Omni).
+pub const CUSTOM_LIVE_VENDOR: &str = "custom-realtime";
+
+/// Sentinel stored in `Settings.live_provider` when Custom (OpenAI Realtime) is selected.
+pub const CUSTOM_LIVE_SENTINEL: &str = "custom-realtime:";
+
+/// Dedicated Credential Manager entry for the optional Custom Live Realtime API key.
+/// Passed to the brain child process as `FREEFALL_LIVE_API_KEY`.
+pub const LIVE_API_KEY_ACCOUNT: &str = "FREEFALL_LIVE_API_KEY";
+
+/// What Settings > Voice says about a custom Live Realtime API URL it refuses.
+pub const LIVE_URL_RULE: &str = "Enter an http://, https://, ws:// or wss:// URL without a username, password or fragment (optional ?duplex=1 or ?model=...).";
+
+/// What Settings > Voice says when a remote custom Live Realtime URL uses cleartext http:// or ws://.
+pub const LIVE_URL_TLS_RULE: &str =
+    "Use https:// or wss:// for a remote Live server, or turn on Allow HTTP for private networks.";
+
 /// What Settings > Voice says about a custom speech API URL it refuses.
 pub const STT_URL_RULE: &str =
     "Enter an http://, https://, ws:// or wss:// URL without a username, password, query or fragment.";
@@ -67,16 +84,26 @@ pub const STT_URL_TLS_RULE: &str =
     "Use https:// or wss:// for a remote speech API, or turn on Allow HTTP for private networks.";
 
 /// Live voice models offered in Settings > Voice.
-pub const LIVE_PROVIDERS: [(&str, &str); 4] = [
+pub const LIVE_PROVIDERS: [(&str, &str); 5] = [
     ("gemini-live:gemini-4-live", "Gemini Live"),
     ("openai-realtime:gpt-realtime-2.1", "OpenAI Realtime"),
     ("qwen:qwen3.8-omni-flash-realtime", "Qwen Omni"),
     ("ark:doubao-seed-2-2-turbo-261215", "Doubao Seed"),
+    (CUSTOM_LIVE_SENTINEL, "Custom (OpenAI Realtime)"),
 ];
+
+/// True when a Live provider spec selects a custom OpenAI-compatible Realtime server.
+pub fn is_custom_live_provider(spec: &str) -> bool {
+    let vendor = spec.trim().split(':').next().unwrap_or("").to_ascii_lowercase();
+    matches!(vendor.as_str(), "custom-realtime" | "openai-compatible")
+}
 
 /// Display label for a saved Live voice provider spec.
 pub fn live_provider_label(spec: &str) -> &str {
     let trimmed = spec.trim();
+    if is_custom_live_provider(trimmed) {
+        return "Custom (OpenAI Realtime)";
+    }
     LIVE_PROVIDERS
         .iter()
         .find(|(id, _)| id.eq_ignore_ascii_case(trimmed))
@@ -410,7 +437,7 @@ pub fn brain_key_accounts(provider_name: &str, live_provider: &str) -> Vec<&'sta
     out
 }
 
-/// Keys handed to the brain including optional independent Cloud Speech API credentials.
+/// Keys handed to the brain including optional independent Cloud Speech API and Custom Live credentials.
 pub fn brain_key_accounts_with_voice(
     provider_name: &str,
     live_provider: &str,
@@ -418,7 +445,36 @@ pub fn brain_key_accounts_with_voice(
     stt_provider: super::store::VoiceSttProvider,
     has_voice_key: bool,
 ) -> Vec<&'static str> {
+    brain_key_accounts_with_voice_and_live(
+        provider_name,
+        live_provider,
+        voice_local,
+        stt_provider,
+        has_voice_key,
+        false,
+    )
+}
+
+/// Full key-account list including optional dedicated Custom Live API key (`FREEFALL_LIVE_API_KEY`).
+pub fn brain_key_accounts_with_voice_and_live(
+    provider_name: &str,
+    live_provider: &str,
+    voice_local: bool,
+    stt_provider: super::store::VoiceSttProvider,
+    has_voice_key: bool,
+    has_live_key: bool,
+) -> Vec<&'static str> {
     let mut out = brain_key_accounts(provider_name, live_provider);
+    if !voice_local && is_custom_live_provider(live_provider) {
+        let account = if has_live_key {
+            LIVE_API_KEY_ACCOUNT
+        } else {
+            CUSTOM_MODEL_KEY_ACCOUNT
+        };
+        if !out.contains(&account) {
+            out.push(account);
+        }
+    }
     if !voice_local {
         if has_voice_key {
             if !out.contains(&VOICE_STT_KEY_ACCOUNT) {
@@ -535,6 +591,97 @@ pub fn split_stt_url_model(raw: &str) -> Result<(String, Option<String>), &'stat
         return Err(STT_URL_RULE);
     }
     Ok((base.to_string(), Some(sanitize_stt_model(val))))
+}
+
+/// Split optional safe query parameters (`?model=<id>` and/or `?duplex=0|1|true|false`)
+/// from a pasted Custom Live Realtime URL (for example `ws://127.0.0.1:8091/v1/realtime?duplex=1&model=openbmb/MiniCPM-o-4_5`).
+/// Rejects any unknown or credential query parameters (such as `?api_key=...`) so secrets never enter settings.
+pub fn split_live_url_model(raw: &str) -> Result<(String, Option<String>), &'static str> {
+    let v = raw.trim();
+    if v.is_empty() {
+        return Ok((String::new(), None));
+    }
+    if v.chars().count() > MAX_URL_CHARS {
+        return Err(URL_TOO_LONG_RULE);
+    }
+    if v.contains('#') {
+        return Err(LIVE_URL_RULE);
+    }
+    let Some((base, query)) = v.split_once('?') else {
+        return Ok((v.to_string(), None));
+    };
+    if query.is_empty() || query.contains('?') {
+        return Err(LIVE_URL_RULE);
+    }
+    let mut extracted_model: Option<String> = None;
+    let mut kept_duplex: Option<String> = None;
+    for part in query.split('&') {
+        let Some((key, val)) = part.split_once('=') else {
+            return Err(LIVE_URL_RULE);
+        };
+        if key == "model" {
+            let decoded = val
+                .replace("%2F", "/")
+                .replace("%2f", "/")
+                .replace("%3A", ":")
+                .replace("%3a", ":");
+            let ok_val = !decoded.is_empty()
+                && decoded.len() <= 200
+                && decoded
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'));
+            if !ok_val || extracted_model.is_some() {
+                return Err(LIVE_URL_RULE);
+            }
+            extracted_model = Some(sanitize_stt_model(&decoded));
+        } else if key == "duplex" {
+            let low = val.to_ascii_lowercase();
+            if !matches!(low.as_str(), "0" | "1" | "true" | "false") || kept_duplex.is_some() {
+                return Err(LIVE_URL_RULE);
+            }
+            kept_duplex = Some(low);
+        } else {
+            return Err(LIVE_URL_RULE);
+        }
+    }
+    let cleaned_url = match kept_duplex {
+        Some(d) => format!("{base}?duplex={d}"),
+        None => base.to_string(),
+    };
+    Ok((cleaned_url, extracted_model))
+}
+
+/// Validate a Custom Live Realtime API URL (`https://`, `wss://`, or `http://`/`ws://`
+/// on loopback or when `allow_cleartext` is enabled), preserving an optional safe `?duplex=...` flag.
+pub fn validate_live_url(value: &str, allow_cleartext: bool) -> Result<String, &'static str> {
+    let v = value.trim();
+    if v.is_empty() {
+        return Ok(String::new());
+    }
+    let (clean_with_query, _) = split_live_url_model(v)?;
+    let (base, query) = match clean_with_query.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (clean_with_query.as_str(), None),
+    };
+    let validated_base = validate_url(base, true, allow_cleartext, LIVE_URL_RULE, LIVE_URL_TLS_RULE)?;
+    Ok(match query {
+        Some(q) => format!("{validated_base}?{q}"),
+        None => validated_base,
+    })
+}
+
+/// True when `value` is a valid non-loopback cleartext Live URL (`http://` or `ws://`).
+pub fn is_remote_cleartext_live_url(value: &str) -> bool {
+    let Ok(clean) = validate_live_url(value, true) else {
+        return false;
+    };
+    let Some((scheme, _)) = clean.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("ws") {
+        return false;
+    }
+    super::disclosure::url_host(&clean).is_some_and(|h| !super::disclosure::is_loopback(h))
 }
 
 /// Validate a custom Cloud Speech API base URL (`https://...`, `wss://...`, or
@@ -1378,5 +1525,83 @@ mod tests {
             brain_key_accounts(CUSTOM_PROVIDER, ""),
             [CUSTOM_MODEL_KEY_ACCOUNT, "OPENAI_API_KEY"]
         );
+    }
+
+    #[test]
+    fn custom_live_realtime_url_validation_and_key_isolation() {
+        assert!(is_custom_live_provider(CUSTOM_LIVE_SENTINEL));
+        assert!(is_custom_live_provider("custom-realtime:openbmb/MiniCPM-o-4_5"));
+        assert!(!is_custom_live_provider("gemini-live:gemini-4-live"));
+        assert_eq!(
+            live_provider_label("custom-realtime:openbmb/MiniCPM-o-4_5"),
+            "Custom (OpenAI Realtime)"
+        );
+
+        // Extracts ?model=... (including percent-encoded %2F) while preserving safe ?duplex=1.
+        assert_eq!(
+            split_live_url_model("ws://127.0.0.1:8091/v1/realtime?duplex=1&model=openbmb%2FMiniCPM-o-4_5"),
+            Ok((
+                "ws://127.0.0.1:8091/v1/realtime?duplex=1".into(),
+                Some("openbmb/MiniCPM-o-4_5".into())
+            ))
+        );
+        // Rejects credential query params and fragments.
+        assert!(split_live_url_model("ws://127.0.0.1:8091/v1/realtime?api_key=sk-secret").is_err());
+        assert!(split_live_url_model("ws://127.0.0.1:8091/v1/realtime#frag").is_err());
+
+        // Loopback ws:// allowed without allow_cleartext; remote ws:// requires allow_cleartext.
+        assert_eq!(
+            validate_live_url("WS://127.0.0.1:8091/v1/realtime/?duplex=1", false),
+            Ok("ws://127.0.0.1:8091/v1/realtime?duplex=1".into())
+        );
+        assert_eq!(
+            validate_live_url("ws://192.168.1.50:8091/v1/realtime?duplex=1", false),
+            Err(LIVE_URL_TLS_RULE)
+        );
+        assert_eq!(
+            validate_live_url("ws://192.168.1.50:8091/v1/realtime?duplex=1", true),
+            Ok("ws://192.168.1.50:8091/v1/realtime?duplex=1".into())
+        );
+        assert!(is_remote_cleartext_live_url(
+            "ws://192.168.1.50:8091/v1/realtime?duplex=1"
+        ));
+        assert!(!is_remote_cleartext_live_url(
+            "ws://127.0.0.1:8091/v1/realtime?duplex=1"
+        ));
+
+        // Key isolation: dedicated FREEFALL_LIVE_API_KEY takes precedence, falls back to
+        // CUSTOM_OPENAPI_KEY only when unset and voice_local is off, and stays absent when voice_local is on.
+        let with_live_key = brain_key_accounts_with_voice_and_live(
+            "Anthropic",
+            "custom-realtime:openbmb/MiniCPM-o-4_5",
+            false,
+            super::super::store::VoiceSttProvider::Default,
+            false,
+            true,
+        );
+        assert!(with_live_key.contains(&LIVE_API_KEY_ACCOUNT));
+        assert!(!with_live_key.contains(&CUSTOM_MODEL_KEY_ACCOUNT));
+
+        let fallback_custom = brain_key_accounts_with_voice_and_live(
+            "Anthropic",
+            "custom-realtime:openbmb/MiniCPM-o-4_5",
+            false,
+            super::super::store::VoiceSttProvider::Default,
+            false,
+            false,
+        );
+        assert!(fallback_custom.contains(&CUSTOM_MODEL_KEY_ACCOUNT));
+        assert!(!fallback_custom.contains(&LIVE_API_KEY_ACCOUNT));
+
+        let local_voice = brain_key_accounts_with_voice_and_live(
+            "Anthropic",
+            "custom-realtime:openbmb/MiniCPM-o-4_5",
+            true,
+            super::super::store::VoiceSttProvider::Default,
+            false,
+            true,
+        );
+        assert!(!local_voice.contains(&LIVE_API_KEY_ACCOUNT));
+        assert!(!local_voice.contains(&CUSTOM_MODEL_KEY_ACCOUNT));
     }
 }

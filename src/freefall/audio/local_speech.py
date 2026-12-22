@@ -1767,6 +1767,7 @@ _SECRET_ENV_EXACT = frozenset(
         "FREEFALL_OWNER_TOKEN",
         "FREEFALL_APP_KEYS",
         "FREEFALL_STT_API_KEY",
+        "FREEFALL_LIVE_API_KEY",
         "CUSTOM_OPENAPI_KEY",
         "HF_TOKEN",
         "HUGGING_FACE_HUB_TOKEN",

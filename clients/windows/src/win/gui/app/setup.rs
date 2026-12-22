@@ -111,7 +111,10 @@ fn field_id(n: usize) -> FieldId {
         8 => FieldId::CustomModelUrl,
         9 => FieldId::CustomModelAlias,
         10 => FieldId::VocabSpoken,
-        _ => FieldId::VocabTarget,
+        11 => FieldId::VocabTarget,
+        12 => FieldId::LiveUrl,
+        13 => FieldId::LiveModel,
+        _ => FieldId::LiveKey,
     }
 }
 
@@ -129,6 +132,9 @@ fn field_index(id: FieldId) -> usize {
         FieldId::CustomModelAlias => 9,
         FieldId::VocabSpoken => 10,
         FieldId::VocabTarget => 11,
+        FieldId::LiveUrl => 12,
+        FieldId::LiveModel => 13,
+        FieldId::LiveKey => 14,
     }
 }
 
@@ -144,6 +150,9 @@ impl App {
         if keys::has(brain::VOICE_STT_KEY_ACCOUNT) {
             saved.push(brain::VOICE_STT_KEY_ACCOUNT);
         }
+        if keys::has(brain::LIVE_API_KEY_ACCOUNT) {
+            saved.push(brain::LIVE_API_KEY_ACCOUNT);
+        }
         self.saved_keys = saved;
     }
 
@@ -155,7 +164,17 @@ impl App {
         let ollama = disclosure::base_url("ollama", &env, config.as_deref());
         let cloud_live =
             (self.model.live || self.wants_live) && !self.model.local_live && !self.settings.local_live_ready();
-        let live_spec = cloud_live.then_some(self.settings.live_provider.as_str());
+        let effective_live = self.settings.effective_live_provider();
+        let live_spec = cloud_live.then_some(effective_live.as_str());
+        let live_url_owned = if self.settings.is_custom_live() {
+            if !self.settings.live_url.trim().is_empty() {
+                Some(self.settings.live_url.clone())
+            } else {
+                disclosure::base_url("live", &env, config.as_deref())
+            }
+        } else {
+            None
+        };
         let voice_local = self.settings.voice_stays_local();
         let cloud_stt = disclosure::cloud_stt_recipient(
             self.settings.voice_stt_provider,
@@ -172,10 +191,11 @@ impl App {
         };
         let custom_alias =
             (!self.settings.custom_model_alias.trim().is_empty()).then_some(self.settings.custom_model_alias.as_str());
-        let recipients = disclosure::recipients_with_custom(
+        let recipients = disclosure::recipients_with_custom_live(
             &self.settings.provider,
             &self.settings.model,
             live_spec,
+            live_url_owned.as_deref(),
             self.key_saved("OPENAI_API_KEY"),
             ollama.as_deref(),
             custom_url_owned.as_deref(),
@@ -329,12 +349,14 @@ impl App {
     // ---- the brain the app starts ----
 
     fn brain_keys(&self) -> Vec<(String, String)> {
-        brain::brain_key_accounts_with_voice(
+        let effective_live = self.settings.effective_live_provider();
+        brain::brain_key_accounts_with_voice_and_live(
             &self.settings.provider,
-            &self.settings.live_provider,
+            &effective_live,
             self.settings.voice_stays_local(),
             self.settings.voice_stt_provider,
             self.key_saved(brain::VOICE_STT_KEY_ACCOUNT),
+            self.key_saved(brain::LIVE_API_KEY_ACCOUNT),
         )
         .into_iter()
         .map(|a| (a.to_string(), keys::read(a).unwrap_or_default()))
@@ -355,8 +377,18 @@ impl App {
         if self.settings.voice_stt_allow_http {
             keys.push(("__stt_http".into(), "1".into()));
         }
-        if !self.settings.live_provider.is_empty() {
-            keys.push(("__live".into(), self.settings.live_provider.clone()));
+        let effective_live = self.settings.effective_live_provider();
+        if !effective_live.is_empty() {
+            keys.push(("__live".into(), effective_live));
+        }
+        if self.settings.is_custom_live() {
+            let live_url = self.settings.live_url.trim();
+            if !live_url.is_empty() {
+                keys.push(("__live_url".into(), live_url.to_string()));
+            }
+            if self.settings.live_allow_http {
+                keys.push(("__live_http".into(), "1".into()));
+            }
         }
         if let Some(lang) = self.settings.effective_voice_language() {
             keys.push(("__lang".into(), lang.to_string()));
@@ -444,20 +476,47 @@ impl App {
             .stderr(err.map_or_else(Stdio::null, Stdio::from));
         // Prevent stale inherited shell env vars from leaking into local-voice or customized cloud STT modes.
         let mut allow_cleartext_env = false;
+        let effective_live = self.settings.effective_live_provider();
+        if !effective_live.is_empty() {
+            cmd.env("FREEFALL_LIVE_PROVIDER", &effective_live);
+        } else {
+            cmd.env_remove("FREEFALL_LIVE_PROVIDER");
+        }
         if self.settings.voice_stays_local() {
             cmd.env_remove("FREEFALL_STT_BASE_URL");
             cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
-        } else if self.settings.has_custom_cloud_stt(has_voice_key) {
-            if let Some(ref url) = stt_url {
-                cmd.env("FREEFALL_STT_BASE_URL", url);
-                if self.settings.voice_stt_allow_http && brain::is_remote_cleartext_url(url) {
-                    allow_cleartext_env = true;
+            cmd.env_remove("FREEFALL_LIVE_BASE_URL");
+            cmd.env_remove(brain::LIVE_API_KEY_ACCOUNT);
+        } else {
+            if self.settings.has_custom_cloud_stt(has_voice_key) {
+                if let Some(ref url) = stt_url {
+                    cmd.env("FREEFALL_STT_BASE_URL", url);
+                    if self.settings.voice_stt_allow_http && brain::is_remote_cleartext_url(url) {
+                        allow_cleartext_env = true;
+                    }
+                } else {
+                    cmd.env_remove("FREEFALL_STT_BASE_URL");
+                }
+                if !has_voice_key {
+                    cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
+                }
+            }
+            if self.settings.is_custom_live() {
+                let live_url = self.settings.live_url.trim();
+                if !live_url.is_empty() {
+                    cmd.env("FREEFALL_LIVE_BASE_URL", live_url);
+                    if self.settings.live_allow_http && brain::is_remote_cleartext_live_url(live_url) {
+                        allow_cleartext_env = true;
+                    }
+                } else {
+                    cmd.env_remove("FREEFALL_LIVE_BASE_URL");
+                }
+                if !self.key_saved(brain::LIVE_API_KEY_ACCOUNT) {
+                    cmd.env_remove(brain::LIVE_API_KEY_ACCOUNT);
                 }
             } else {
-                cmd.env_remove("FREEFALL_STT_BASE_URL");
-            }
-            if !has_voice_key {
-                cmd.env_remove(brain::VOICE_STT_KEY_ACCOUNT);
+                cmd.env_remove("FREEFALL_LIVE_BASE_URL");
+                cmd.env_remove(brain::LIVE_API_KEY_ACCOUNT);
             }
         }
         if brain::is_custom_provider(&self.settings.provider) {
@@ -853,6 +912,147 @@ impl App {
         self.clear_field(i, FieldId::VoiceSttUrl);
         self.clear_field(i, FieldId::VoiceSttModel);
         self.clear_field(i, FieldId::VoiceSttKey);
+        self.refresh_keys();
+        self.brain_settings_changed();
+    }
+
+    // ---- Custom Live Realtime (Settings > Voice) ----
+
+    fn apply_live_url(&mut self, i: usize, text: &str) -> bool {
+        let allow_cleartext =
+            self.settings.live_allow_http || std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+        let parsed = brain::split_live_url_model(text).and_then(|(base, extracted_model)| {
+            brain::validate_live_url(&base, allow_cleartext).map(|clean| (clean, extracted_model))
+        });
+        match parsed {
+            Ok((clean, extracted_model)) => {
+                let mut changed = false;
+                let fill_model = extracted_model.filter(|_| {
+                    let draft_empty = self
+                        .pages
+                        .get(i)
+                        .and_then(|pg| pg.settings.live_model_draft.as_deref())
+                        .is_none_or(|d| d.trim().is_empty());
+                    self.settings.live_model.trim().is_empty() && draft_empty
+                });
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.live_url_error = None;
+                    pg.settings.live_url_draft = None;
+                    if fill_model.is_some() {
+                        pg.settings.live_model_draft = None;
+                    }
+                }
+                if clean != self.settings.live_url {
+                    self.settings.live_url = clean;
+                    changed = true;
+                }
+                if let Some(model) = fill_model
+                    && model != self.settings.live_model
+                {
+                    self.settings.live_model = model;
+                    changed = true;
+                }
+                if changed {
+                    self.store.save_settings(&self.settings);
+                }
+                changed
+            }
+            Err(msg) => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.live_url_draft = Some(text.to_string());
+                    pg.settings.live_url_error = Some(msg.to_string());
+                }
+                false
+            }
+        }
+    }
+
+    fn apply_live_model(&mut self, i: usize, text: &str) -> bool {
+        if let Some(pg) = self.pages.get_mut(i) {
+            pg.settings.live_model_draft = None;
+        }
+        let clean = brain::sanitize_stt_model(text);
+        if clean != self.settings.live_model {
+            self.settings.live_model = clean;
+            self.store.save_settings(&self.settings);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn flush_live_fields(&mut self, i: usize) -> bool {
+        let mut changed = false;
+        let model = self
+            .field_text(i, FieldId::LiveModel)
+            .or_else(|| self.pages.get(i).and_then(|p| p.settings.live_model_draft.clone()));
+        if let Some(model) = model {
+            changed |= self.apply_live_model(i, &model);
+        }
+        let url = self
+            .field_text(i, FieldId::LiveUrl)
+            .or_else(|| self.pages.get(i).and_then(|p| p.settings.live_url_draft.clone()));
+        if let Some(url) = url {
+            changed |= self.apply_live_url(i, &url);
+        }
+        changed
+    }
+
+    pub(super) fn commit_live_url(&mut self, i: usize, text: &str) {
+        if self.apply_live_url(i, text) {
+            self.brain_settings_changed();
+        }
+    }
+
+    pub(super) fn commit_live_model(&mut self, i: usize, text: &str) {
+        if self.apply_live_model(i, text) {
+            self.brain_settings_changed();
+        }
+    }
+
+    pub(super) fn save_live_key(&mut self, i: usize) {
+        if i >= self.pages.len() {
+            return;
+        }
+        let mut changed = self.flush_live_fields(i);
+        if self.pages[i]
+            .settings
+            .live_key_draft
+            .save(|v| keys::save(brain::LIVE_API_KEY_ACCOUNT, v))
+        {
+            self.clear_field(i, FieldId::LiveKey);
+            self.refresh_keys();
+            changed = true;
+        }
+        if changed {
+            self.brain_settings_changed();
+        }
+    }
+
+    pub(super) fn remove_live_key(&mut self, i: usize) {
+        let _ = keys::delete(brain::LIVE_API_KEY_ACCOUNT);
+        if let Some(pg) = self.pages.get_mut(i) {
+            pg.settings.live_key_draft.clear();
+        }
+        self.clear_field(i, FieldId::LiveKey);
+        self.refresh_keys();
+        self.brain_settings_changed();
+    }
+
+    pub(super) fn reset_live_custom(&mut self, i: usize) {
+        let _ = keys::delete(brain::LIVE_API_KEY_ACCOUNT);
+        self.settings.live_url.clear();
+        self.settings.live_model.clear();
+        self.settings.live_allow_http = false;
+        self.store.save_settings(&self.settings);
+        if let Some(pg) = self.pages.get_mut(i) {
+            pg.settings.live_url_draft = None;
+            pg.settings.live_model_draft = None;
+            pg.settings.live_key_draft.clear();
+            pg.settings.live_url_error = None;
+        }
+        self.clear_field(i, FieldId::LiveUrl);
+        self.clear_field(i, FieldId::LiveModel);
+        self.clear_field(i, FieldId::LiveKey);
         self.refresh_keys();
         self.brain_settings_changed();
     }
@@ -1492,7 +1692,7 @@ impl App {
                 k += 1;
             } else {
                 let mut f = self.pages[i].fields.remove(k);
-                if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
+                if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey | FieldId::LiveKey) {
                     zero_string(&mut f.pushed);
                 }
                 // SAFETY: our own child window and font.
@@ -1616,7 +1816,7 @@ impl App {
                 if inp.value != f.pushed {
                     let text = wide(&inp.value);
                     let _ = SetWindowTextW(f.hwnd, PCWSTR(text.as_ptr()));
-                    if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
+                    if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey | FieldId::LiveKey) {
                         zero_string(&mut f.pushed);
                     }
                     f.pushed = inp.value.clone();
@@ -1640,7 +1840,7 @@ impl App {
             unsafe {
                 let _ = SetWindowTextW(f.hwnd, w!(""));
             }
-            if matches!(id, FieldId::Key | FieldId::VoiceSttKey) {
+            if matches!(id, FieldId::Key | FieldId::VoiceSttKey | FieldId::LiveKey) {
                 zero_string(&mut f.pushed);
             } else {
                 f.pushed.clear();
@@ -1767,6 +1967,37 @@ impl App {
                 let pg = &mut self.pages[i];
                 pg.settings.voice_stt_model_draft = (text != self.settings.voice_stt_model).then_some(text);
             }
+            FieldId::LiveKey => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::LiveKey) {
+                    zero_string(&mut f.pushed);
+                    f.pushed = text.clone();
+                }
+                let was_ready = self.pages[i].settings.live_key_draft.can_save();
+                let had_fail = self.pages[i].settings.live_key_draft.save_failed;
+                zero_string(&mut self.pages[i].settings.live_key_draft.value);
+                self.pages[i].settings.live_key_draft.value = text;
+                self.pages[i].settings.live_key_draft.save_failed = false;
+                if self.pages[i].settings.live_key_draft.can_save() != was_ready || had_fail {
+                    self.layout_page(i);
+                }
+            }
+            FieldId::LiveUrl => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::LiveUrl) {
+                    f.pushed = text.clone();
+                }
+                let pg = &mut self.pages[i];
+                pg.settings.live_url_draft = (text != self.settings.live_url).then_some(text);
+                if pg.settings.live_url_error.take().is_some() {
+                    self.layout_page(i);
+                }
+            }
+            FieldId::LiveModel => {
+                if let Some(f) = self.pages[i].fields.iter_mut().find(|f| f.id == FieldId::LiveModel) {
+                    f.pushed = text.clone();
+                }
+                let pg = &mut self.pages[i];
+                pg.settings.live_model_draft = (text != self.settings.live_model).then_some(text);
+            }
             FieldId::CustomModelUrl => {
                 if let Some(f) = self.pages[i]
                     .fields
@@ -1830,6 +2061,9 @@ impl App {
             FieldId::VoiceSttUrl => self.commit_voice_stt_url(i, &text),
             FieldId::VoiceSttModel => self.commit_voice_stt_model(i, &text),
             FieldId::VoiceSttKey if enter => self.save_voice_stt_key(i),
+            FieldId::LiveUrl => self.commit_live_url(i, &text),
+            FieldId::LiveModel => self.commit_live_model(i, &text),
+            FieldId::LiveKey if enter => self.save_live_key(i),
             FieldId::CustomModelUrl => self.commit_custom_model_url(i, &text),
             FieldId::CustomModelAlias => self.commit_custom_model_alias(i, &text),
             FieldId::Key if enter => match self.pages[i].kind {
@@ -1845,6 +2079,7 @@ impl App {
             | FieldId::AppNote
             | FieldId::HistorySearch
             | FieldId::VoiceSttKey
+            | FieldId::LiveKey
             | FieldId::VocabSpoken
             | FieldId::VocabTarget => {}
         }
@@ -1907,7 +2142,7 @@ impl App {
 
     pub(super) fn destroy_fields(&mut self, i: usize) {
         for mut f in self.pages[i].fields.drain(..) {
-            if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey) {
+            if matches!(f.id, FieldId::Key | FieldId::VoiceSttKey | FieldId::LiveKey) {
                 zero_string(&mut f.pushed);
             }
             // SAFETY: remove our subclass before the parent destroys the child, then free our font.
@@ -2129,6 +2364,30 @@ impl App {
                 self.brain_settings_changed();
                 return;
             }
+            Setting::LiveAllowHttp => {
+                self.settings.live_allow_http = !self.settings.live_allow_http;
+                if self.settings.live_allow_http {
+                    for idx in 0..self.pages.len() {
+                        if self.pages[idx].kind == PageKind::Settings && self.pages[idx].settings.tab == 1 {
+                            let _ = self.flush_live_fields(idx);
+                        }
+                    }
+                } else {
+                    let env_cleartext = std::env::var("FREEFALL_ALLOW_CLEARTEXT_BASE_URL").is_ok_and(|v| v == "1");
+                    if !env_cleartext && brain::is_remote_cleartext_live_url(&self.settings.live_url) {
+                        let prev = std::mem::take(&mut self.settings.live_url);
+                        for pg in self.pages.iter_mut() {
+                            if pg.kind == PageKind::Settings {
+                                pg.settings.live_url_draft = Some(prev.clone());
+                                pg.settings.live_url_error = Some(brain::LIVE_URL_TLS_RULE.to_string());
+                            }
+                        }
+                    }
+                }
+                self.store.save_settings(&self.settings);
+                self.brain_settings_changed();
+                return;
+            }
         }
         self.store.save_settings(&self.settings);
     }
@@ -2164,10 +2423,10 @@ fn read_tail(p: &std::path::Path, n: u64) -> String {
 /// Maximum UTF-16 character count accepted by each native Win32 EDIT control.
 fn field_max_chars(id: FieldId) -> usize {
     match id {
-        FieldId::VoiceSttUrl | FieldId::CustomModelUrl | FieldId::BrainUrl => brain::MAX_URL_CHARS,
-        FieldId::Key | FieldId::VoiceSttKey => 512,
+        FieldId::VoiceSttUrl | FieldId::LiveUrl | FieldId::CustomModelUrl | FieldId::BrainUrl => brain::MAX_URL_CHARS,
+        FieldId::Key | FieldId::VoiceSttKey | FieldId::LiveKey => 512,
         FieldId::CustomModelAlias | FieldId::VocabSpoken | FieldId::VocabTarget => 80,
-        FieldId::Model | FieldId::VoiceSttModel | FieldId::AppNote | FieldId::HistorySearch => 200,
+        FieldId::Model | FieldId::VoiceSttModel | FieldId::LiveModel | FieldId::AppNote | FieldId::HistorySearch => 200,
     }
 }
 

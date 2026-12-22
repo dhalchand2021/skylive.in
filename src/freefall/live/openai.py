@@ -17,11 +17,13 @@ import ssl
 import time
 from typing import Any, AsyncIterator, Sequence
 
+from urllib.parse import urlsplit, urlunsplit
+
 import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from ..config import realtime_ws_url, ws_proxy
+from ..config import check_base_url, realtime_ws_url, ws_proxy
 from ..providers.base import ProviderError
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
@@ -51,7 +53,10 @@ class OpenAIRealtimeBackend:
     prefers_crops = True
     keep_images = 2
     vendor = "openai"
+    allow_unauthenticated = False
+    accept_missing_status = False
     function_call_event = "response.output_item.done"
+    extra_function_call_events: tuple[str, ...] = ()
     text_delta_events: tuple[str, ...] = ("response.output_text.delta", "response.output_audio_transcript.delta")
     audio_delta_events: tuple[str, ...] = ("response.output_audio.delta",)
 
@@ -65,11 +70,14 @@ class OpenAIRealtimeBackend:
         speak: bool = False,
         transcribe: str | None = "gpt-4o-mini-transcribe",
     ):
-        if not api_key:
+        clean_key = (api_key or "").strip() or None
+        if not clean_key and not self.allow_unauthenticated:
             raise ProviderError(f"no {self.vendor} API key")
         self.model = model
-        self.name = f"{self.vendor}-realtime:{model}"
-        self._key = api_key
+        self.name = (
+            f"{self.vendor}-realtime:{model}" if not self.vendor.endswith("-realtime") else f"{self.vendor}:{model}"
+        )
+        self._key = clean_key
         self.base_url = base_url.rstrip("/")
         self.silence_ms = silence_ms
         self.speak = speak
@@ -129,10 +137,11 @@ class OpenAIRealtimeBackend:
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         url = self.url()
         ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.lower().startswith("wss://") else None
+        headers = {"Authorization": f"Bearer {self._key}"} if self._key else None
         self._cm = connect(
             url,
             ssl=ssl_ctx,
-            additional_headers={"Authorization": f"Bearer {self._key}"},
+            additional_headers=headers,
             max_size=16 << 20,
             proxy=ws_proxy(url),
         )
@@ -239,14 +248,23 @@ class OpenAIRealtimeBackend:
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         cancelled_responses: dict[str, None] = {}
+        seen_calls: dict[str, None] = {}
         while True:
             try:
-                ev = json.loads(await self._ws.recv())
+                raw = await self._ws.recv()
             except ConnectionClosed as exc:
                 code = exc.rcvd.code if exc.rcvd is not None else None
                 yield LiveEvent("error", text=f"closed ({code})")
                 yield LiveEvent("closed")
                 return
+            if isinstance(raw, bytes):
+                continue
+            try:
+                ev = json.loads(raw)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(ev, dict):
+                continue
             kind = ev.get("type", "")
             turns = self._turns
             if turns is not None and kind == "session.updated":
@@ -288,19 +306,31 @@ class OpenAIRealtimeBackend:
             elif kind == "input_audio_buffer.committed":
                 if turns is not None and turns.accept(ev.get("item_id", ""), time.monotonic()):
                     await self._respond()
-            elif kind == self.function_call_event:
+            elif kind == self.function_call_event or kind in self.extra_function_call_events:
                 if kind == "response.output_item.done":
                     # The argument stream can end even when the call is interrupted.
                     ev = ev.get("item") or {}
-                    if ev.get("type") != "function_call" or ev.get("status") != "completed":
+                    status_ok = ev.get("status") == "completed" or (
+                        self.accept_missing_status and ev.get("status") is None
+                    )
+                    if ev.get("type") != "function_call" or not status_ok:
                         continue
+                call_id = str(ev.get("call_id") or "")
+                if call_id:
+                    if call_id in seen_calls:
+                        continue
+                    seen_calls[call_id] = None
+                    if len(seen_calls) > 256:
+                        del seen_calls[next(iter(seen_calls))]
                 try:
                     args = json.loads(ev.get("arguments") or "{}")
                 except ValueError:
                     args = {"_raw": ev.get("arguments")}
+                if not isinstance(args, dict):
+                    args = {"_raw": args}
                 if turns is not None:
-                    turns.tool_started(ev.get("call_id", ""))
-                yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
+                    turns.tool_started(call_id)
+                yield LiveEvent("tool_call", call_id=call_id, name=ev.get("name", ""), args=args)
             elif kind == "response.done":
                 self._response_active = False
                 resp = ev.get("response")
@@ -312,7 +342,8 @@ class OpenAIRealtimeBackend:
                     if turns.needs_continuation():
                         await self._respond()
                 if not isinstance(status, str) or not status:
-                    yield LiveEvent("error", text="Realtime response missing status")
+                    if not self.accept_missing_status:
+                        yield LiveEvent("error", text="Realtime response missing status")
                 elif status == "cancelled":
                     response_id = resp.get("id")
                     if isinstance(response_id, str) and response_id:
@@ -351,7 +382,111 @@ class OpenAIRealtimeBackend:
                 pass
 
 
-def create(model: str, config, **kw) -> OpenAIRealtimeBackend:
+_SENSITIVE_QUERY_KEYS = frozenset({"api_key", "apikey", "key", "token", "access_token", "secret"})
+
+
+def _normalize_custom_realtime_base(base_url: str) -> str:
+    """Normalize a self-hosted OpenAI Realtime base URL (for example vLLM-Omni).
+
+    Strips accidental `/chat/completions`, defaults a bare `scheme://host[:port]`
+    to `/v1`, drops any accidental credential query parameters, and preserves
+    explicit paths (`/v1/realtime`, `/api-ws/v1/realtime`) and safe query
+    parameters (for example `?duplex=1`).
+    """
+    from urllib.parse import parse_qsl, urlencode
+
+    parts = urlsplit(base_url.strip())
+    path = parts.path.rstrip("/")
+    if path.lower().endswith("/chat/completions"):
+        path = path[: -len("/chat/completions")].rstrip("/")
+    if not path:
+        path = "/v1"
+    safe_query = urlencode(
+        [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=False) if k.lower() not in _SENSITIVE_QUERY_KEYS]
+    )
+    return urlunsplit((parts.scheme, parts.netloc, path, safe_query, ""))
+
+
+class CustomRealtimeBackend(OpenAIRealtimeBackend):
+    """Self-hosted / private OpenAI-compatible Realtime server (vLLM-Omni, MiniCPM-o, Qwen3-Omni).
+
+    Accepts optional authentication (for loopback/LAN servers without `--api-key`),
+    sends full frames (no OpenAI-specific diff crops), omits OpenAI's proprietary
+    `gpt-4o-mini-transcribe` request, and handles both GA and beta Realtime event names
+    with `call_id` tool deduplication.
+    """
+
+    max_fps = 1.0
+    prefers_crops = False
+    keep_images = 2
+    vendor = "custom-realtime"
+    allow_unauthenticated = True
+    accept_missing_status = True
+    function_call_event = "response.output_item.done"
+    extra_function_call_events = ("response.function_call_arguments.done",)
+    text_delta_events = (
+        *OpenAIRealtimeBackend.text_delta_events,
+        "response.text.delta",
+        "response.audio_transcript.delta",
+    )
+    audio_delta_events = (*OpenAIRealtimeBackend.audio_delta_events, "response.audio.delta")
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        api_key: str | None = None,
+        base_url: str,
+        silence_ms: int = 300,
+        speak: bool = False,
+        transcribe: str | None = None,
+    ):
+        clean_model = (model or "").strip()
+        if not clean_model:
+            raise ProviderError("custom-realtime requires a model name (set Live model in Settings > Voice)")
+        clean_url = (base_url or "").strip()
+        if not clean_url:
+            raise ProviderError(
+                "no base URL for custom-realtime (set Live API URL in Settings > Voice or FREEFALL_LIVE_BASE_URL)"
+            )
+        check_base_url("custom-realtime", clean_url, allow_ws=True)
+        super().__init__(
+            clean_model,
+            api_key=api_key,
+            base_url=clean_url,
+            silence_ms=silence_ms,
+            speak=speak,
+            transcribe=transcribe,
+        )
+
+    def url(self) -> str:
+        return realtime_ws_url(_normalize_custom_realtime_base(self.base_url), self.model)
+
+    async def send_frame(self, frame: Frame, note: str = "") -> bool:
+        if "crop" in frame.meta:
+            return False
+        ok = await super().send_frame(frame, note)
+        self.prefers_crops = False  # keep full-frame mode for private Realtime servers
+        return ok
+
+
+def create(model: str, config, *, vendor: str = "openai", **kw) -> OpenAIRealtimeBackend:
+    if vendor in ("custom-realtime", "openai-compatible"):
+        has_override = getattr(config, "has_live_base_url_override", None)
+        if callable(has_override) and has_override():
+            base_url = config.live_base_url_for("custom-realtime")
+        elif vendor == "openai-compatible":
+            base_url = config.base_url("openai-compatible")
+        else:
+            base_url = config.base_url("custom-realtime")
+        live_key_fn = getattr(config, "live_api_key", None)
+        api_key = live_key_fn("custom-realtime") if callable(live_key_fn) else config.api_key("custom-realtime")
+        return CustomRealtimeBackend(
+            model,
+            api_key=api_key,
+            base_url=base_url,
+            **kw,
+        )
     return OpenAIRealtimeBackend(
         model or "gpt-realtime-2.1",
         api_key=config.api_key("openai"),

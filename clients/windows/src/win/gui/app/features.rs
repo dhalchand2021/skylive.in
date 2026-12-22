@@ -687,12 +687,20 @@ impl App {
                 self.relayout();
                 return;
             }
+            if self.settings.is_custom_live() && !self.settings.custom_live_ready() {
+                self.model.notice = Some("Custom Live needs a Live API URL and model name in Settings > Voice.".into());
+                self.relayout();
+                return;
+            }
+            // Refresh disclosure with the requested Live provider BEFORE starting audio/screen
+            // streaming so any newly configured remote Live server gets explicit consent first.
+            self.wants_live = true;
+            self.refresh_disclosure();
             if !self.model.consent {
                 self.model.notice = Some("Read what is sent and to whom, then press I understand.".into());
                 self.relayout();
                 return;
             }
-            self.wants_live = true;
             if self.mic_test.is_recording() {
                 self.stop_mic_test_if_recording();
             }
@@ -714,8 +722,8 @@ impl App {
             ) {
                 Ok(cap) => {
                     self.mic = Some(cap);
-                    let provider =
-                        (!self.settings.live_provider.trim().is_empty()).then(|| self.settings.live_provider.clone());
+                    let effective_live = self.settings.effective_live_provider();
+                    let provider = (!effective_live.is_empty()).then_some(effective_live);
                     let _ = self.send_worker(WorkerCmd::LiveStart {
                         provider,
                         speak: Some(self.settings.voice_on),
@@ -1771,19 +1779,56 @@ impl App {
                 }
             }
             Hit::PickLiveProvider => {
+                let flushed = if self.settings.is_custom_live() {
+                    self.flush_live_fields(i)
+                } else {
+                    false
+                };
                 let names: Vec<&str> = brain::LIVE_PROVIDERS.iter().map(|(_, label)| *label).collect();
-                let cur = brain::LIVE_PROVIDERS
-                    .iter()
-                    .position(|(spec, _)| spec.eq_ignore_ascii_case(self.settings.live_provider.trim()));
+                let cur = if self.settings.is_custom_live() {
+                    brain::LIVE_PROVIDERS
+                        .iter()
+                        .position(|(spec, _)| brain::is_custom_live_provider(spec))
+                } else {
+                    brain::LIVE_PROVIDERS
+                        .iter()
+                        .position(|(spec, _)| spec.eq_ignore_ascii_case(self.settings.live_provider.trim()))
+                };
+                let mut changed = flushed;
                 if let Some(sel) = self.popup(i, hit, &names, cur)
                     && let Some(&(spec, _)) = brain::LIVE_PROVIDERS.get(sel)
-                    && !self.settings.live_provider.eq_ignore_ascii_case(spec)
+                    && cur != Some(sel)
                 {
                     self.settings.live_provider = spec.to_string();
+                    if !brain::is_custom_live_provider(spec)
+                        && let Some(pg) = self.pages.get_mut(i)
+                    {
+                        pg.settings.live_url_error = None;
+                        pg.settings.live_key_draft.clear();
+                    }
                     self.store.save_settings(&self.settings);
+                    changed = true;
+                }
+                if changed {
                     self.brain_settings_changed();
                 }
             }
+            Hit::SaveLiveKey => self.save_live_key(i),
+            Hit::ReplaceLiveKey => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.live_key_draft.begin_replacement();
+                }
+                self.layout_page(i);
+                self.focus_field(i, FieldId::LiveKey);
+            }
+            Hit::CancelLiveKeyReplace => {
+                if let Some(pg) = self.pages.get_mut(i) {
+                    pg.settings.live_key_draft.clear();
+                }
+                self.clear_field(i, FieldId::LiveKey);
+            }
+            Hit::RemoveLiveKey => self.remove_live_key(i),
+            Hit::ResetLiveCustom => self.reset_live_custom(i),
             Hit::PickVoiceSttProvider => {
                 let flushed = self.flush_voice_stt_fields(i);
                 let names: Vec<&str> = VoiceSttProvider::ALL.iter().map(|p| p.title()).collect();
@@ -1949,8 +1994,12 @@ impl App {
             Hit::Tab(t) => {
                 if self.pages[i].settings.tab == 1 && t != 1 {
                     self.stop_mic_test_if_recording();
-                    let changed = self.flush_voice_stt_fields(i);
+                    let mut changed = self.flush_voice_stt_fields(i);
+                    if self.settings.is_custom_live() {
+                        changed |= self.flush_live_fields(i);
+                    }
                     self.pages[i].settings.voice_key_draft.clear();
+                    self.pages[i].settings.live_key_draft.clear();
                     if changed {
                         self.brain_settings_changed();
                     }

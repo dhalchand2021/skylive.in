@@ -1564,6 +1564,38 @@ const ZH: &[(&str, &str)] = &[
     ("OpenAI Realtime", "OpenAI 实时"),
     ("Qwen Omni", "通义千问 Omni"),
     ("Doubao Seed", "豆包 Seed"),
+    ("Custom (OpenAI Realtime)", "自定义（OpenAI 实时协议）"),
+    ("Live API URL", "实时接口地址"),
+    ("Live model", "实时模型名称"),
+    ("Live API key", "实时 API Key"),
+    (
+        "Supports https://, wss://, or ws:// (e.g. vLLM-Omni /v1/realtime).",
+        "支持 https://、wss:// 或 ws://（如 vLLM-Omni 的 /v1/realtime）。",
+    ),
+    (
+        "Allow http:// or ws:// for private or LAN Live servers. Leave off to require https:// or wss://.",
+        "允许私有或局域网实时服务使用 http:// 或 ws://；关闭时仅允许 https:// 或 wss://。",
+    ),
+    (
+        "Model name served by your Realtime endpoint (e.g. openbmb/MiniCPM-o-4_5).",
+        "实时服务端点提供的模型名称（例如 openbmb/MiniCPM-o-4_5）。",
+    ),
+    (
+        "Optional. Leave blank for unauthenticated local servers or to reuse CUSTOM_OPENAPI_KEY.",
+        "可选。本地免鉴权服务或复用 CUSTOM_OPENAPI_KEY 时留空即可。",
+    ),
+    (
+        "Enter an http://, https://, ws:// or wss:// URL without a username, password or fragment (optional ?duplex=1 or ?model=...).",
+        "请输入 http://、https://、ws:// 或 wss:// 地址，且不要包含用户名、密码或 # 片段（支持可选 ?duplex=1 或 ?model=...）。",
+    ),
+    (
+        "Use https:// or wss:// for a remote Live server, or turn on Allow HTTP for private networks.",
+        "远程实时服务请使用 https:// 或 wss://，或为私有内网开启“允许 HTTP（不加密）”。",
+    ),
+    (
+        "Custom Live needs a Live API URL and model name in Settings > Voice.",
+        "自定义实时模式需要先在“设置 > 语音”中填写实时接口地址和模型名称。",
+    ),
     (
         "Model used when Live mode is on (paused while Voice stays on this PC is on).",
         "开启实时模式时使用的语音模型（开启“语音留在本机”时暂停生效）。",
@@ -2064,5 +2096,9 @@ mod tests {
             z("Filtered (hallucination, 35 ms) — no command triggered."),
             "已过滤（静音幻觉，35 ms）— 未触发任何操作。"
         );
+        assert_eq!(z("Custom (OpenAI Realtime)"), "自定义（OpenAI 实时协议）");
+        assert_eq!(z("Live API URL"), "实时接口地址");
+        assert_eq!(z("Live model"), "实时模型名称");
+        assert_eq!(z("Live API key"), "实时 API Key");
     }
 }

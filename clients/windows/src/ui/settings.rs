@@ -51,6 +51,11 @@ pub struct View {
     /// Settings > Privacy > Notes for one app: chosen app + draft note text.
     pub note_app: String,
     pub note_draft: String,
+    /// Settings > Voice > Custom Live Realtime: uncommitted drafts & inline URL validation note.
+    pub live_url_draft: Option<String>,
+    pub live_model_draft: Option<String>,
+    pub live_key_draft: Draft,
+    pub live_url_error: Option<String>,
     /// Settings > Voice > Cloud speech API: uncommitted drafts & inline URL validation note.
     pub voice_stt_url_draft: Option<String>,
     pub voice_stt_model_draft: Option<String>,
@@ -654,16 +659,114 @@ pub fn layout(settings: &Settings, model: &Model, facts: &Facts, v: &View, p: &P
                 );
                 f.row("Format", None, Trailing::Text("24 kHz mono, 40 ms chunks"));
                 let live_label = brain::live_provider_label(&settings.live_provider);
+                let live_key_saved = (facts.key_saved)(brain::LIVE_API_KEY_ACCOUNT);
+                let live_custom_dirty = settings.has_custom_live_config(live_key_saved)
+                    || v.live_url_draft.is_some()
+                    || v.live_model_draft.is_some()
+                    || v.live_url_error.is_some();
+                let mut live_ctls = vec![Ctl::Popup {
+                    text: live_label,
+                    w: 210.0,
+                    mono: false,
+                    hit: Hit::PickLiveProvider,
+                }];
+                if settings.is_custom_live() && live_custom_dirty {
+                    live_ctls.push(Ctl::Button {
+                        text: "Reset",
+                        hit: Hit::ResetLiveCustom,
+                        enabled: true,
+                    });
+                }
                 f.row(
                     "Live voice",
                     Some("Model used when Live mode is on (paused while Voice stays on this PC is on)."),
-                    Trailing::Controls(vec![Ctl::Popup {
-                        text: live_label,
-                        w: 190.0,
-                        mono: false,
-                        hit: Hit::PickLiveProvider,
-                    }]),
+                    Trailing::Controls(live_ctls),
                 );
+                if settings.is_custom_live() {
+                    let live_url_val = v.live_url_draft.as_deref().unwrap_or(&settings.live_url);
+                    let live_model_val = v.live_model_draft.as_deref().unwrap_or(&settings.live_model);
+                    f.row(
+                        "Live API URL",
+                        Some("Supports https://, wss://, or ws:// (e.g. vLLM-Omni /v1/realtime)."),
+                        Trailing::Controls(vec![Ctl::Field {
+                            id: FieldId::LiveUrl,
+                            w: 310.0,
+                            secret: false,
+                            mono: true,
+                            placeholder: "ws://127.0.0.1:8091/v1/realtime",
+                            value: live_url_val,
+                        }]),
+                    );
+                    if let Some(err) = v.live_url_error.as_deref() {
+                        f.error_row(err);
+                    }
+                    f.row(
+                        "Allow HTTP (unencrypted)",
+                        Some("Allow http:// or ws:// for private or LAN Live servers. Leave off to require https:// or wss://."),
+                        Trailing::Switch(settings.live_allow_http, Some(Setting::LiveAllowHttp)),
+                    );
+                    f.row(
+                        "Live model",
+                        Some("Model name served by your Realtime endpoint (e.g. openbmb/MiniCPM-o-4_5)."),
+                        Trailing::Controls(vec![Ctl::Field {
+                            id: FieldId::LiveModel,
+                            w: 310.0,
+                            secret: false,
+                            mono: true,
+                            placeholder: "openbmb/MiniCPM-o-4_5",
+                            value: live_model_val,
+                        }]),
+                    );
+                    if live_key_saved && !v.live_key_draft.replacing {
+                        f.row(
+                            "Live API key",
+                            Some("Saved in Credential Manager"),
+                            Trailing::Controls(vec![
+                                Ctl::Button {
+                                    text: "Replace",
+                                    hit: Hit::ReplaceLiveKey,
+                                    enabled: true,
+                                },
+                                Ctl::Button {
+                                    text: "Remove",
+                                    hit: Hit::RemoveLiveKey,
+                                    enabled: true,
+                                },
+                            ]),
+                        );
+                    } else {
+                        let mut key_ctls = vec![
+                            Ctl::Field {
+                                id: FieldId::LiveKey,
+                                w: if live_key_saved { 142.0 } else { 204.0 },
+                                secret: true,
+                                mono: false,
+                                placeholder: "Paste the key",
+                                value: &v.live_key_draft.value,
+                            },
+                            Ctl::Button {
+                                text: "Save",
+                                hit: Hit::SaveLiveKey,
+                                enabled: v.live_key_draft.can_save(),
+                            },
+                        ];
+                        if live_key_saved {
+                            key_ctls.push(Ctl::Button {
+                                text: "Cancel",
+                                hit: Hit::CancelLiveKeyReplace,
+                                enabled: true,
+                            });
+                        }
+                        f.row(
+                            "Live API key",
+                            Some("Optional. Leave blank for unauthenticated local servers or to reuse CUSTOM_OPENAPI_KEY."),
+                            Trailing::Controls(key_ctls),
+                        );
+                    }
+                    if v.live_key_draft.save_failed {
+                        f.row("Could not save to Credential Manager. Try again.", None, Trailing::None);
+                    }
+                }
                 f.row(
                     "Filter speaker echo (AEC)",
                     Some("Cancels PC audio during voice capture and lets you interrupt spoken replies by speaking."),
@@ -2416,5 +2519,93 @@ mod tests {
             y += HEIGHT * 0.5;
         }
         assert!(found_local_live, "expected Allow local Live voice toggle in Voice tab");
+    }
+
+    #[test]
+    fn custom_live_realtime_fields_appear_only_when_selected() {
+        let m = Model::new("Ctrl+Space", true, Vec::new());
+        let f = facts();
+
+        // Default Gemini Live hides Custom Live inputs.
+        let def = Settings::default();
+        let s_def = layout(
+            &def,
+            &m,
+            &f,
+            &View {
+                tab: 1,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(s_def.inputs.iter().all(|i| i.id != FieldId::LiveUrl));
+        assert!(s_def.inputs.iter().all(|i| i.id != FieldId::LiveModel));
+        assert!(s_def.inputs.iter().all(|i| i.id != FieldId::LiveKey));
+
+        // Selecting Custom (OpenAI Realtime) reveals LiveUrl, LiveAllowHttp, LiveModel, LiveKey, and ResetLiveCustom.
+        let custom = Settings {
+            live_provider: brain::CUSTOM_LIVE_SENTINEL.into(),
+            live_url: "ws://127.0.0.1:8091/v1/realtime?duplex=1".into(),
+            live_model: "openbmb/MiniCPM-o-4_5".into(),
+            ..Settings::default()
+        };
+        let s_custom = layout(
+            &custom,
+            &m,
+            &f,
+            &View {
+                tab: 1,
+                live_url_error: Some(brain::LIVE_URL_TLS_RULE.into()),
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(s_custom.hits.iter().any(|(_, h)| *h == Hit::ResetLiveCustom));
+        assert!(
+            s_custom
+                .hits
+                .iter()
+                .any(|(_, h)| *h == Hit::Toggle(Setting::LiveAllowHttp))
+        );
+        assert!(s_custom.inputs.iter().any(|i| i.id == FieldId::LiveUrl));
+        assert!(s_custom.texts().contains(&brain::LIVE_URL_TLS_RULE));
+
+        let s_custom_low = layout(
+            &custom,
+            &m,
+            &f,
+            &View {
+                tab: 1,
+                scroll: 220.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(s_custom_low.inputs.iter().any(|i| i.id == FieldId::LiveModel));
+        assert!(s_custom_low.inputs.iter().any(|i| i.id == FieldId::LiveKey && i.secret));
+
+        // Saved Live API key collapses input to Replace / Remove buttons.
+        let f_saved = Facts {
+            key_saved: &|acc| acc == brain::LIVE_API_KEY_ACCOUNT,
+            ..f
+        };
+        let s_saved = layout(
+            &custom,
+            &m,
+            &f_saved,
+            &View {
+                tab: 1,
+                scroll: 220.0,
+                ..View::default()
+            },
+            &Palette::light(),
+            &Estimate,
+        );
+        assert!(s_saved.hits.iter().any(|(_, h)| *h == Hit::ReplaceLiveKey));
+        assert!(s_saved.hits.iter().any(|(_, h)| *h == Hit::RemoveLiveKey));
+        assert!(s_saved.inputs.iter().all(|i| i.id != FieldId::LiveKey));
     }
 }

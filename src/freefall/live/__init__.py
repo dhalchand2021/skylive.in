@@ -34,6 +34,8 @@ LIVE_VENDORS = {
     "openai-realtime": "openai",
     "realtime": "openai",
     "openai": "openai",
+    "custom-realtime": "openai",
+    "openai-compatible": "openai",
     "qwen": "qwen",
     "qwen-omni": "qwen",
     "dashscope": "qwen",
@@ -50,6 +52,8 @@ def make_backend(spec: str | None, config, *, speak: bool = False, **kw) -> Live
     # Only the OpenAI-compatible backends negotiate voice output on connect.
     if mod in ("openai", "qwen"):
         kw["speak"] = speak
+    if mod == "openai":
+        kw["vendor"] = vendor
     return module.create(model, config, **kw)
 
 

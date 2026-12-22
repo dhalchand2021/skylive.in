@@ -242,6 +242,69 @@ pub fn recipients_with_stt(
     )
 }
 
+/// Who receives voice/screen frames when Custom (OpenAI Realtime) Live mode is active.
+/// Returns `None` for loopback servers (`127.0.0.1`, `localhost`, `::1`) or non-custom Live providers.
+pub fn custom_live_recipient(live_provider: Option<&str>, live_url: &str) -> Option<String> {
+    let spec = live_provider?;
+    if !brain::is_custom_live_provider(spec) {
+        return None;
+    }
+    let url = live_url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    match url_host(url) {
+        None => Some(format!("the Live server at {url}")),
+        Some(h) if is_loopback(h) => None,
+        Some(h) => {
+            let lower = h.to_ascii_lowercase();
+            let clean = lower.trim_end_matches('.');
+            Some(match clean {
+                "api.openai.com" => "OpenAI".into(),
+                "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" => "Alibaba Cloud".into(),
+                _ => format!(
+                    "the Live server at {}",
+                    url_host_port(url).unwrap_or_else(|| h.to_string())
+                ),
+            })
+        }
+    }
+}
+
+/// Full recipients list including any remote Custom private server, Custom Live server, and Cloud Speech API.
+#[allow(clippy::too_many_arguments)]
+pub fn recipients_with_custom_live(
+    provider: &str,
+    model: &str,
+    live_provider: Option<&str>,
+    live_url: Option<&str>,
+    openai_key: bool,
+    local_base_url: Option<&str>,
+    custom_base_url: Option<&str>,
+    custom_alias: Option<&str>,
+    voice_local: bool,
+    cloud_stt: Option<String>,
+) -> Vec<String> {
+    let mut out = recipients_with_custom(
+        provider,
+        model,
+        live_provider,
+        openai_key,
+        local_base_url,
+        custom_base_url,
+        custom_alias,
+        voice_local,
+        cloud_stt,
+    );
+    if !voice_local
+        && let Some(r) = custom_live_recipient(live_provider, live_url.unwrap_or(""))
+        && !out.contains(&r)
+    {
+        out.push(r);
+    }
+    out
+}
+
 /// Full recipients list including any remote Custom private server and Cloud Speech API.
 #[allow(clippy::too_many_arguments)]
 pub fn recipients_with_custom(
@@ -729,5 +792,56 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn custom_live_recipient_discloses_remote_host_and_omits_loopback() {
+        assert_eq!(
+            custom_live_recipient(
+                Some("custom-realtime:openbmb/MiniCPM-o-4_5"),
+                "ws://127.0.0.1:8091/v1/realtime?duplex=1"
+            ),
+            None
+        );
+        assert_eq!(
+            custom_live_recipient(
+                Some("custom-realtime:openbmb/MiniCPM-o-4_5"),
+                "ws://192.168.1.50:8091/v1/realtime?duplex=1"
+            ),
+            Some("the Live server at 192.168.1.50:8091".into())
+        );
+        assert_eq!(
+            custom_live_recipient(Some("gemini-live:gemini-4-live"), "ws://192.168.1.50:8091/v1"),
+            None
+        );
+
+        let r = recipients_with_custom_live(
+            "Local",
+            "qwen3-vl:8b",
+            Some("custom-realtime:openbmb/MiniCPM-o-4_5"),
+            Some("ws://192.168.1.50:8091/v1/realtime"),
+            false,
+            Some("http://127.0.0.1:11434/v1"),
+            None,
+            None,
+            false,
+            None,
+        );
+        assert_eq!(r, vec!["the Live server at 192.168.1.50:8091"]);
+
+        // Voice stays on this PC hides cloud/remote Live recipient.
+        let r_local = recipients_with_custom_live(
+            "Local",
+            "qwen3-vl:8b",
+            Some("custom-realtime:openbmb/MiniCPM-o-4_5"),
+            Some("ws://192.168.1.50:8091/v1/realtime"),
+            false,
+            Some("http://127.0.0.1:11434/v1"),
+            None,
+            None,
+            true,
+            None,
+        );
+        assert!(r_local.is_empty());
     }
 }

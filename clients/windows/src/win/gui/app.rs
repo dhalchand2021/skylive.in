@@ -1907,14 +1907,19 @@ impl App {
         if self.pages[i].kind == PageKind::Settings && self.pages[i].settings.tab == 1 {
             self.stop_mic_test_if_recording();
         }
-        let voice_changed = self.pages[i].kind == PageKind::Settings
+        let mut voice_changed = self.pages[i].kind == PageKind::Settings
             && self.pages[i].settings.tab == 1
             && self.flush_voice_stt_fields(i);
+        if self.pages[i].kind == PageKind::Settings && self.pages[i].settings.tab == 1 && self.settings.is_custom_live()
+        {
+            voice_changed |= self.flush_live_fields(i);
+        }
         let custom_changed = ((self.pages[i].kind == PageKind::Settings && self.pages[i].settings.tab == 2)
             || self.pages[i].kind == PageKind::Onboarding)
             && crate::ui::brain::is_custom_provider(&self.settings.provider)
             && self.flush_custom_model_fields(i);
         self.pages[i].settings.voice_key_draft.clear();
+        self.pages[i].settings.live_key_draft.clear();
         self.pages[i].settings.draft.clear();
         self.pages[i].setup.draft.clear();
         self.destroy_fields(i);

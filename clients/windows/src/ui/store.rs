@@ -456,6 +456,15 @@ pub struct Settings {
     pub voice_rate: f32,
     /// Live mode model spec (`gemini-live:gemini-4-live` default).
     pub live_provider: String,
+    /// Optional custom base URL for Custom (OpenAI Realtime) Live mode (e.g. `ws://127.0.0.1:8091/v1/realtime`).
+    #[serde(default)]
+    pub live_url: String,
+    /// Model id for Custom (OpenAI Realtime) Live mode (e.g. `openbmb/MiniCPM-o-4_5`).
+    #[serde(default)]
+    pub live_model: String,
+    /// Explicitly allow unencrypted `http://` or `ws://` for a remote Custom Live server on private networks.
+    #[serde(default)]
+    pub live_allow_http: bool,
     /// Opt-in daily signed release check.
     pub update_daily: bool,
     /// Start the brain when nothing answers at the brain URL.
@@ -524,6 +533,9 @@ impl Default for Settings {
             voice_name: String::new(),
             voice_rate: 0.5,
             live_provider: "gemini-live:gemini-4-live".into(),
+            live_url: String::new(),
+            live_model: String::new(),
+            live_allow_http: false,
             update_daily: false,
             start_brain: true,
             brain: freefall_client_core::protocol::DEFAULT_BRAIN_URL.to_string(),
@@ -587,6 +599,30 @@ impl Settings {
         self.custom_model_alias = super::brain::sanitize_custom_alias(&self.custom_model_alias);
         self.custom_model_name = super::brain::sanitize_custom_model_name(&self.custom_model_name);
         self.speech_model = sanitize_speech_model(&self.speech_model);
+        self.live_model = super::brain::sanitize_stt_model(&self.live_model);
+        if let Ok((base, extracted_model)) = super::brain::split_live_url_model(&self.live_url) {
+            self.live_url =
+                super::brain::validate_live_url(&base, self.live_allow_http || allow_cleartext).unwrap_or_default();
+            if self.live_model.is_empty()
+                && !self.live_url.is_empty()
+                && let Some(m) = extracted_model
+            {
+                self.live_model = m;
+            }
+        } else {
+            self.live_url.clear();
+        }
+        if super::brain::is_custom_live_provider(&self.live_provider) {
+            if self.live_model.is_empty()
+                && let Some((_, embedded)) = self.live_provider.trim().split_once(':')
+            {
+                let clean = super::brain::sanitize_stt_model(embedded);
+                if !clean.is_empty() {
+                    self.live_model = clean;
+                }
+            }
+            self.live_provider = super::brain::CUSTOM_LIVE_SENTINEL.to_string();
+        }
         if super::brain::is_custom_provider(&self.provider) {
             let clean_model = super::brain::sanitize_custom_model_name(&self.model);
             if clean_model.is_empty() && !self.custom_model_name.is_empty() {
@@ -662,6 +698,35 @@ impl Settings {
         } else {
             None
         }
+    }
+
+    /// True when Live voice is set to Custom (OpenAI Realtime).
+    pub fn is_custom_live(&self) -> bool {
+        super::brain::is_custom_live_provider(&self.live_provider)
+    }
+
+    /// Effective Live provider spec sent to the brain (`live.start` and `FREEFALL_LIVE_PROVIDER`).
+    pub fn effective_live_provider(&self) -> String {
+        if self.is_custom_live() {
+            let model = self.live_model.trim();
+            if model.is_empty() {
+                super::brain::CUSTOM_LIVE_SENTINEL.to_string()
+            } else {
+                format!("{}:{model}", super::brain::CUSTOM_LIVE_VENDOR)
+            }
+        } else {
+            self.live_provider.trim().to_string()
+        }
+    }
+
+    /// True when Custom (OpenAI Realtime) Live mode has both a valid URL and a model name.
+    pub fn custom_live_ready(&self) -> bool {
+        !self.live_url.trim().is_empty() && !self.live_model.trim().is_empty()
+    }
+
+    /// True when any custom Live Realtime field (URL, model, allow_http, or dedicated key) is set.
+    pub fn has_custom_live_config(&self, has_live_key: bool) -> bool {
+        !self.live_url.trim().is_empty() || !self.live_model.trim().is_empty() || self.live_allow_http || has_live_key
     }
 
     /// True when any independent cloud speech API setting (provider, URL, model or key) is configured.
@@ -1362,5 +1427,45 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(zh_whisper.effective_voice_language(), None);
+    }
+
+    #[test]
+    fn custom_live_settings_sanitize_and_roundtrip_compatibly() {
+        // Legacy settings.json without live_url/live_model/live_allow_http deserializes cleanly.
+        let legacy: Settings = serde_json::from_str(r#"{"live_provider":"gemini-live:gemini-4-live"}"#).unwrap();
+        assert!(!legacy.is_custom_live());
+        assert_eq!(legacy.live_url, "");
+        assert_eq!(legacy.live_model, "");
+        assert!(!legacy.live_allow_http);
+
+        // Pasted URL with ?duplex=1&model=... splits cleanly when allow_http is enabled.
+        let custom = Settings {
+            live_provider: "custom-realtime:".into(),
+            live_url: "ws://192.168.1.50:8091/v1/realtime?duplex=1&model=openbmb/MiniCPM-o-4_5".into(),
+            live_model: String::new(),
+            live_allow_http: true,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert!(custom.is_custom_live());
+        assert_eq!(custom.live_url, "ws://192.168.1.50:8091/v1/realtime?duplex=1");
+        assert_eq!(custom.live_model, "openbmb/MiniCPM-o-4_5");
+        assert!(custom.custom_live_ready());
+        assert_eq!(
+            custom.effective_live_provider(),
+            "custom-realtime:openbmb/MiniCPM-o-4_5"
+        );
+
+        // Remote ws:// without live_allow_http is dropped by sanitized().
+        let blocked = Settings {
+            live_provider: "custom-realtime:".into(),
+            live_url: "ws://192.168.1.50:8091/v1/realtime".into(),
+            live_model: "openbmb/MiniCPM-o-4_5".into(),
+            live_allow_http: false,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(blocked.live_url, "");
+        assert!(!blocked.custom_live_ready());
     }
 }
