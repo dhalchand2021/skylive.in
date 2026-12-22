@@ -66,3 +66,62 @@ def test_stop_cancels_the_planner_before_waiting_for_speech_cleanup(monkeypatch,
             await session.close()
 
     asyncio.run(asyncio.wait_for(run(), 3))
+
+
+@pytest.mark.parametrize("disconnect", [False, True], ids=["stop", "disconnect"])
+@pytest.mark.parametrize("released", [False, True], ids=["recording", "at-release"])
+def test_cancel_waits_for_early_cleanup_without_delaying_planner_cancel(monkeypatch, disconnect, released):
+    async def run():
+        started, finished = asyncio.Event(), asyncio.Event()
+        cleaning, allow_cleanup = asyncio.Event(), asyncio.Event()
+        planning, planner_cancelled = asyncio.Event(), asyncio.Event()
+
+        async def plan():
+            planning.set()
+            try:
+                await asyncio.Future()
+            finally:
+                planner_cancelled.set()
+
+        async def transcribe(pcm, rate):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cleaning.set()
+                await allow_cleanup.wait()
+                finished.set()
+
+        monkeypatch.setattr("freefall.server.session.make_stt", lambda *_: SimpleNamespace(transcribe=transcribe))
+        s = Session(Config(stt="fake", stt_early="on"))
+
+        async def cancel():
+            if released:
+                # No yield between key release and Stop: listen() has not taken the early run yet.
+                await s.receive(json.dumps({"type": "input.audio.end", "data": {}}))
+            if disconnect:
+                await s.close()
+            else:
+                await s.receive(json.dumps({"type": "computer.input.nack", "data": {"scope": "escape"}}))
+            assert finished.is_set()
+
+        s.job = asyncio.create_task(plan())
+        try:
+            # Speech followed by a pause starts recognition before key release.
+            await s.receive(HEADER.pack(2, 0, 1) + b"\x00\x20" * 7200 + bytes(14400))
+            await asyncio.gather(started.wait(), planning.wait())
+            stopping = asyncio.create_task(cancel())
+            try:
+                await asyncio.gather(cleaning.wait(), planner_cancelled.wait())
+                assert not stopping.done()
+            finally:
+                allow_cleanup.set()
+                await stopping
+            assert s.job.cancelled()
+            if released:
+                assert s.transcription.cancelled()
+        finally:
+            if not disconnect:
+                await s.close()
+
+    asyncio.run(asyncio.wait_for(run(), 3))
