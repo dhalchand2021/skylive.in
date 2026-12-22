@@ -326,6 +326,119 @@ fn full_screen_capture_sends_the_primary_display() {
     assert!(f.width as f64 <= bounds[2] && f.width <= 1920 && f.height > 0);
 }
 
+/// Each test runs on a thread of its own, and windows-rs keeps the WinRT
+/// factories it has used for the whole process. The COM apartment must
+/// outlive the thread that first called win::init: when it did not, the
+/// second thread to make a capture backend crashed the whole test process
+/// with an access violation.
+#[test]
+fn the_capture_backend_can_be_made_again_after_its_first_thread_exits() {
+    if !enabled() {
+        return;
+    }
+    for _ in 0..2 {
+        std::thread::spawn(|| {
+            win::init().unwrap();
+            win::capture::WinCapture::new(None).map(drop)
+        })
+        .join()
+        .expect("the thread ended")
+        .expect("a capture backend");
+    }
+}
+
+/// The running fixture's binding, its window's handle and `[left, top, right, bottom]`.
+fn fixture_window(fx: &Fixture) -> (TargetBinding, isize, [i32; 4]) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let found = win::probe::windows()
+            .into_iter()
+            .find(|(_, w)| w.owner.pid == fx.pid && w.on_screen);
+        if let Some((hwnd, w)) = found {
+            let [x, y, width, height] = w.rect.map(|v| v as i32);
+            return (w.owner, hwnd, [x, y, x + width, y + height]);
+        }
+        assert!(Instant::now() < deadline, "the fixture has no window");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// One Private-mode frame of the fixture, as the session would send it.
+fn private_frame(capture: &mut dyn Capture, target: TargetBinding) -> Frame {
+    let scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let bounds = capture.display_bounds(1).unwrap();
+    let plan = privacy::plan_capture(&scope, bounds, &capture.windows()).unwrap();
+    let f = capture.grab(1, &plan).unwrap();
+    assert_eq!(f.owner, Some(target));
+    f
+}
+
+/// Captures the fixture, changes it with `change`, and captures it again. The
+/// open capture must then show what a capture started afterwards shows.
+/// Nothing is sent to the fixture's input.
+fn capture_keeps_up_with(change: impl FnOnce(isize, [i32; 4])) {
+    win::init().unwrap();
+    let fx = fixture();
+    let (target, hwnd, rect) = fixture_window(&fx);
+    let mut open = win::capture::WinCapture::new(Some(target)).unwrap();
+    let before = private_frame(&mut open, target);
+    change(hwnd, rect);
+    let after = private_frame(&mut open, target);
+    let fresh = private_frame(&mut win::capture::WinCapture::new(Some(target)).unwrap(), target);
+    assert!(before.jpeg != fresh.jpeg, "the change is not visible");
+    assert_eq!((after.width, after.height), (fresh.width, fresh.height));
+    assert!(
+        after.jpeg == fresh.jpeg,
+        "the open capture does not show the window as it is now"
+    );
+}
+
+/// Windows only sends a frame when the window changed, and a capture's
+/// buffers keep the size it started with. A window made larger must still be
+/// captured whole at once, not cut off at its old size until it next redraws.
+#[test]
+fn a_window_that_grows_is_captured_whole_without_waiting_for_a_redraw() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos};
+    capture_keeps_up_with(|hwnd, [left, top, right, bottom]| {
+        let (wider, taller) = (right - left + 240, bottom - top + 160);
+        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: resizes the fixture's own window.
+        unsafe { SetWindowPos(win::probe::hwnd(hwnd), None, 0, 0, wider, taller, flags) }.unwrap();
+        std::thread::sleep(Duration::from_millis(700)); // repainted, and still again
+    });
+}
+
+/// More changes than the frame pool has buffers, then stillness: the frame
+/// must show the last one. Windows keeps the frames nobody took and drops
+/// the new ones, so reading the pool only when a frame is wanted shows an
+/// early change instead.
+#[test]
+fn after_several_changes_the_frame_shows_the_last_one() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, SW_HIDE, SW_SHOW, ShowWindow};
+    capture_keeps_up_with(|hwnd, _| {
+        // Hide, show, hide, show, hide the button (control id 3), slowly
+        // enough that each is a frame of its own.
+        for i in 0..5 {
+            // SAFETY: shows or hides the fixture's own button.
+            unsafe {
+                let button = GetDlgItem(Some(win::probe::hwnd(hwnd)), 3).unwrap();
+                let _ = ShowWindow(button, if i % 2 == 0 { SW_HIDE } else { SW_SHOW });
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    });
+}
+
 #[test]
 fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     if !enabled() {
