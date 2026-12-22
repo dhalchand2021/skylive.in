@@ -64,8 +64,11 @@ batch never runs and held keys are let go.
 
 Esc twice may not reach Freefall while a window running as administrator
 has focus: Windows does not pass input meant for an elevated window to a
-non-elevated process's hooks. Click a normal window first, or close the
-terminal running `freefall-windows`. The client says so before the first frame.
+non-elevated process's hooks. The same holds for a UAC prompt or the lock
+screen (the secure desktop). So while one has focus, the client counts it
+as the user taking over and the agent stops acting until a normal window
+has focus again. To stop for good, close the terminal running
+`freefall-windows`. The client says so before the first frame.
 
 Drive mode needs a consent UI the headless binary does not have, so
 `freefall-windows` refuses `--mode drive` today (TODO in

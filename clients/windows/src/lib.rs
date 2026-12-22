@@ -51,8 +51,8 @@ pub fn disclosure(a: &Args) -> String {
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
          Windows draws a yellow border around what is shared. Press Esc twice to stop everything. \
-         Esc twice may not reach Freefall while a window running as administrator has focus; \
-         click another window first, or close this terminal to stop.",
+         Esc twice may not reach Freefall while a window running as administrator has focus, \
+         so the agent stops acting until you click a normal window; close this terminal to stop for good.",
         a.brain
     )
 }
