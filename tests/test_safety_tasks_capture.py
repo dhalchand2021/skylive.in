@@ -1146,6 +1146,20 @@ def test_fit_and_downscale():
     assert encode_jpeg(img)[:2] == b"\xff\xd8"
 
 
+def test_fit_size_never_returns_a_zero_or_negative_edge():
+    """A frame size that fits to zero cannot be resized or grabbed: PIL
+    refuses a 0-size image and a grab region with a zero edge fails. A
+    display that reports no area, or a max_edge of 0, must come out as 1x1
+    instead of an exception inside the capture loop."""
+    assert fit_size(0, 0, 1280) == (1, 1)
+    assert fit_size(0, 900, 1280) == (1, 900)
+    assert fit_size(1600, 0, 1280) == (1280, 1)
+    assert fit_size(-8, -8, 1280) == (1, 1)
+    assert fit_size(1000, 800, 0) == (1, 1)
+    assert fit_size(1000, 800, -5) == (1, 1)
+    assert fit_size(0, 0, 0) == (1, 1)
+
+
 def test_change_gate():
     g = ChangeGate(threshold=2.0, heartbeat_s=1.0)
     black = Image.new("RGB", (200, 100), "black")
