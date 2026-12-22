@@ -74,7 +74,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky, separate_cjk
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -1559,7 +1559,8 @@ def editor_text_area(el: dict, app: str | None) -> bool:
     app = (app or "").lower()
     if app not in EDITOR_APPS or str(el.get("role") or "") not in MULTILINE_ROLES:
         return False
-    around = [n.replace("_", " ") for n in element_surroundings(el)]  # "terminal_output" is a terminal
+    # "terminal_output" and "内置Terminal" both read as a terminal.
+    around = [separate_cjk(normalize(n).replace("_", " ")) for n in element_surroundings(el)]
     if any(CHAT_LIKE.search(n) or TERMINAL_LIKE.search(n) for n in around):
         return False
     if app in CODE_EDITOR_APPS:

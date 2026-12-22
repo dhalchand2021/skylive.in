@@ -23,7 +23,7 @@ from freefall.server.dispatch import SessionBrain
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import EDITOR_APPS, SafetyGate, return_may_send
+from freefall.safety.gate import EDITOR_APPS, SafetyGate, editor_text_area, return_may_send
 
 from brain_host import as_brain_host
 from test_elements import client, payload
@@ -659,3 +659,39 @@ def test_the_cli_reads_the_bundle_id_only_when_one_app_takes_the_keys(front, ref
     brain._refocus_target = refocus
     brain.cfg = BrainConfig(app_client=app_client)
     assert asyncio.run(brain.front_bundle()) == expect
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        el(1, "AXTextArea", "AI助手Chat", 0, 0),
+        el(1, "AXTextArea", "内置Terminal", 0, 0),
+        el(1, "AXTextArea", "调试Console", 0, 0),
+        el(1, "AXTextArea", "代码Copilot", 0, 0),
+        el(1, "AXTextArea", "AIチャットPrompt", 0, 0),
+        el(1, "AXTextArea", "내장Terminal", 0, 0),
+        el(1, "AXTextArea", "Source Editor", 0, 0, ancestor="内置Terminal"),
+        el(1, "AXTextArea", "Editor content", 0, 0, ancestor="AI助手Chat"),
+    ],
+)
+def test_cjk_adjacent_chat_and_terminal_boxes_ask_on_return(monkeypatch, field):
+    for app in ("com.apple.Notes", "com.microsoft.VSCode"):
+        assert not editor_text_area(field, app), (field, app)
+        assert return_may_send(field, app), (field, app)
+        v = verdict(monkeypatch, "press return", field, app=app)
+        assert v.action == "confirm" and "where Return may send" in v.reason, (field, app, v)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        el(1, "AXTextArea", "文档Notes", 0, 0),
+        el(1, "AXTextArea", "中文Wechat", 0, 0),
+        el(1, "AXTextArea", "中文Seashell", 0, 0),
+        el(1, "AXTextArea", "内置Terminals", 0, 0),
+    ],
+)
+def test_cjk_adjacent_non_chat_document_areas_still_allow_return(monkeypatch, field):
+    assert editor_text_area(field, "com.apple.Notes"), field
+    assert not return_may_send(field, "com.apple.Notes"), field
+    assert verdict(monkeypatch, "press return", field, app="com.apple.Notes").action == "allow"

@@ -362,3 +362,56 @@ def test_gate_runs_ordinary_tasks_that_only_look_risky(task, decider):
     v, slow, elapsed = asyncio.run(gate_verdict(task, decider))
     assert v.action == "allow", (task, v)
     check_backend(v, slow, elapsed, decider)
+
+
+# ------------------------------------------- CJK/Kana/Hangul word boundaries
+# Han, Kana and Hangul letters match \w in Python regex, so \b missed English
+# (or Cyrillic/Latin) keywords written directly next to them with no space.
+CJK_ADJACENT_RISKY = [
+    "确认Send",
+    "点Delete",
+    "确认Pay",
+    "确认Submit",
+    "Sendする",
+    "Delete確認",
+    "Pay하기",
+    "確認Ｓｅｎｄ",
+    "确认Ѕеnd",  # Cyrillic lookalikes adjacent to Han
+    "日々Send",
+    "确认envía",
+]
+
+
+@pytest.mark.parametrize("text", CJK_ADJACENT_RISKY)
+def test_cjk_adjacent_risk_words_match_and_trigger_floor(text):
+    assert risky(text) and offline_score(text) == 4.0, text
+    assert floor_asks(text), text
+
+
+CJK_ADJACENT_SAFE = [
+    "确认Sender",
+    "中文Payload",
+    "确认Postcard",
+    "确认Formatting",
+    "确认Deleted Items",
+    "pagó确认",
+    "确认pagó",
+    "Sender確認",
+    "Payload하기",
+]
+
+
+@pytest.mark.parametrize("text", CJK_ADJACENT_SAFE)
+def test_cjk_adjacent_longer_words_do_not_match(text):
+    assert not risky(text) and offline_score(text) < 4.0, text
+    assert not floor_asks(text), text
+
+
+def test_cjk_adjacent_mild_and_imperative_words():
+    assert local.risk_level("点击Save") == 2.0
+    assert local.risk_level("点击Quit") == 2.0
+    assert local.risk_level("点击Ｓａｖｅ") == 2.0
+    assert local.risk_level("点击Saver") == 0.0
+    assert local.imperative("帮我open")
+    assert local.imperative("请search一下")
+    assert local.imperative("schließe das Fenster")  # German ß kept intact

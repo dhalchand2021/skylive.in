@@ -509,3 +509,44 @@ def test_brain_still_asks_before_send(monkeypatch):
     ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "hi"\npress #3\ndone "sent"\n'))
     assert risk == ["Proposed action: press #3"]
     assert "press #3" not in ran  # the floor asked and the test refused
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "填写PIN",
+        "输入Key",
+        "输入Keys",
+        "填写DOB",
+        "填写ID",
+        "填写IDs",
+        "PINを入力",
+        "Key입력",
+        "确认Send",
+        "点Delete",
+    ],
+)
+def test_cjk_adjacent_sensitive_field_names_never_take_the_fast_path(name):
+    assert not fast_name_ok(name), name
+    field = el(3, "AXTextField", name)
+    for line in ("press #3", 'type #3 "x"'):
+        v, calls = element_verdict(field, line)
+        assert not v.fast and calls == 1, (name, line)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "填写Spin",
+        "输入Keynote",
+        "内置Monkey",
+        "输入Idiom",
+        "输入Valid",
+        "确认Sender",
+        "中文Payload",
+    ],
+)
+def test_cjk_adjacent_benign_lookalikes_still_take_the_fast_path(name):
+    assert fast_name_ok(name), name
+    v, calls = element_verdict(el(3, "AXTextField", name), 'type #3 "x"')
+    assert v.fast and calls == 0, name

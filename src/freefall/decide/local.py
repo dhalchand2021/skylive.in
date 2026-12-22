@@ -160,6 +160,26 @@ _LOOKALIKES = str.maketrans(
 )
 
 
+# Han, Kana and Hangul letters are word characters (`\w`), so `\b` misses a
+# Latin or Cyrillic keyword written directly next to them without a space
+# ("确认Send", "PINを入力", "Key입력"). Separating script transitions with a
+# space lets `\b` match whole words while still rejecting longer words
+# ("确认Sender", "填写Spin", "中文Payload").
+_CJK = (
+    r"\u1100-\u11ff\u3005-\u3007\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff"
+    r"\u3130-\u318f\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff"
+    r"\ua960-\ua97f\uac00-\ud7af\ud7b0-\ud7ff\uf900-\ufaff"
+    r"\uff66-\uff9f\U00020000-\U000323af"
+)
+_CJK_BOUNDARY = re.compile(rf"(?<=[{_CJK}])(?=[^\W_{_CJK}])|(?<=[^\W_{_CJK}])(?=[{_CJK}])")
+
+
+def separate_cjk(text: str) -> str:
+    """Insert spaces between CJK/Kana/Hangul and other word characters so
+    regex `\\b` word boundaries match adjacent keywords."""
+    return _CJK_BOUNDARY.sub(" ", text)
+
+
 def normalize(text: str) -> str:
     """The text as a reader sees it: compatibility forms folded (fullwidth
     Ｓｅｎｄ, math 𝐒𝐞𝐧𝐝 and ligatures become Send; decomposed accents are
@@ -184,8 +204,8 @@ _MARKED_SAFE = re.compile(r"\bpagó\b")
 def readings(text: str) -> list[str]:
     """`text` the four ways `risky` reads it: normalized, without combining
     marks, and both with Cyrillic and Greek lookalike letters taken as Latin."""
-    n = normalize(text)
-    s = strip_marks(n)
+    n = separate_cjk(normalize(text))
+    s = separate_cjk(strip_marks(n))
     return [n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES)]
 
 
@@ -202,16 +222,18 @@ def risky(text: str) -> bool:
 
     An underscore is read as a space: it is a word character, so the word
     boundary never found the word in an accessibility id such as
-    `send_button`, the only name an unlabelled icon button has."""
-    n = normalize(text).replace("_", " ")
-    for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
+    `send_button`, the only name an unlabelled icon button has. CJK/Kana/Hangul
+    transitions are separated the same way so `确认Send` matches `send`."""
+    n = separate_cjk(normalize(text).replace("_", " "))
+    for t in (n, separate_cjk(strip_marks(_MARKED_SAFE.sub(" ", n)))):
         if _match(t) or _match(t.translate(_LOOKALIKES)):
             return True
     return False
 
 
 def imperative(text: str) -> bool:
-    return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
+    t = separate_cjk(text)
+    return bool(IMPERATIVE.search(t) or IMPERATIVE_I18N.search(t) or IMPERATIVE_I18N_PLAIN.search(t))
 
 
 def risk_level(text: str, levels: int = 5) -> float:
@@ -219,7 +241,7 @@ def risk_level(text: str, levels: int = 5) -> float:
     top = levels - 1
     if risky(text):
         return float(top)
-    if MILD.search(text):
+    if MILD.search(separate_cjk(normalize(text))):
         return float(max(1, top // 2))
     return 0.0
 
