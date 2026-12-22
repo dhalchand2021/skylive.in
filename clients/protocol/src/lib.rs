@@ -8,6 +8,7 @@
 //! every field of every client-to-brain payload.
 
 pub mod brain;
+pub use brain::SafetyOutcome;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -393,6 +394,23 @@ pub struct Commands {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SafetyEvent {
+    pub cmd_id: String,
+    #[serde(default)]
+    pub risk: Option<f64>,
+    #[serde(default)]
+    pub outcome: Option<SafetyOutcome>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub target: Option<Target>,
+    #[serde(default)]
+    pub frame_seq: Option<u32>,
+    #[serde(default)]
+    pub withdrawn: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ConfirmRequest {
     pub confirm_id: String,
     #[serde(default)]
@@ -436,6 +454,8 @@ pub enum BrainEvent {
     SessionCreated(SessionCreated),
     Label(LabelUpdated),
     Commands(Commands),
+    SafetyStarted(SafetyEvent),
+    SafetyFinished(SafetyEvent),
     ConfirmRequest(ConfirmRequest),
     Say(Say),
     Error(ErrorEvent),
@@ -464,6 +484,8 @@ impl BrainEvent {
                 }
                 BrainEvent::Commands(batch)
             }
+            ev::SAFETY_STARTED => BrainEvent::SafetyStarted(data(&env)?),
+            ev::SAFETY_FINISHED => BrainEvent::SafetyFinished(data(&env)?),
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
@@ -527,5 +549,36 @@ mod tests {
             BrainEvent::parse(r#"{"type":"clock.report","data":{"cmd_id":"c"}}"#).unwrap(),
             BrainEvent::Other("clock.report".into())
         );
+    }
+
+    #[test]
+    fn parses_safety_started_and_finished_events() {
+        let started = r#"{"type":"computer.safety.started","id":"e1","session":"s","ts":1,
+            "data":{"cmd_id":"0002","target":{"x":734,"y":144,"display":1},"frame_seq":18}}"#;
+        match BrainEvent::parse(started).unwrap() {
+            BrainEvent::SafetyStarted(s) => {
+                assert_eq!(s.cmd_id, "0002");
+                assert_eq!(s.frame_seq, Some(18));
+                assert_eq!(
+                    s.target,
+                    Some(Target {
+                        x: 734.0,
+                        y: 144.0,
+                        display: Some(1)
+                    })
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        let withdrawn = r#"{"type":"computer.safety.finished","id":"e2","session":"s","ts":2,
+            "data":{"cmd_id":"0002","withdrawn":true}}"#;
+        match BrainEvent::parse(withdrawn).unwrap() {
+            BrainEvent::SafetyFinished(s) => {
+                assert_eq!(s.cmd_id, "0002");
+                assert_eq!(s.withdrawn, Some(true));
+                assert_eq!(s.outcome, None);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

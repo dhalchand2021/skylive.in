@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
 use crate::consent;
+use crate::cue::CueSink;
 use crate::disclosure;
 use crate::fakes;
 use crate::owner;
@@ -168,6 +169,8 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Optional on-screen target cue driven by safety/command events.
+    pub cue: Option<Box<dyn CueSink>>,
 }
 
 impl RunHooks {
@@ -179,6 +182,7 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            cue: None,
         }
     }
 }
@@ -237,6 +241,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(cue) = hooks.cue.take() {
+        c.set_cue(cue);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {

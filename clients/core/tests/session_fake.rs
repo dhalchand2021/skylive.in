@@ -1042,3 +1042,147 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn safety_started_drives_target_cue_and_withdrawn_hides_it() {
+    use freefall_client_core::cue::{CueKind, CueState, RecordingCue};
+
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let rec = RecordingCue::new();
+    c.set_cue(Box::new(rec.clone()));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+
+    brain.say(
+        ev::SAFETY_STARTED,
+        json!({"cmd_id": "c1", "target": {"x": 100, "y": 50, "display": 1}, "frame_seq": 1}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        c.cue_state(),
+        &CueState::Shown {
+            cmd_id: "c1".into(),
+            kind: CueKind::Preview,
+            point: [100.5, 50.5],
+            display: Some(1),
+        }
+    );
+
+    brain.say(ev::SAFETY_FINISHED, json!({"cmd_id": "c1", "withdrawn": true}));
+    c.pump(T).unwrap();
+    assert_eq!(c.cue_state(), &CueState::Hidden);
+    assert_eq!(rec.states().len(), 2);
+}
+
+#[test]
+fn target_cue_tracks_confirm_acting_and_hides_on_task_done() {
+    use freefall_client_core::cue::{CueKind, CueState, RecordingCue};
+
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.cfg.confirm = ConfirmPolicy::Approve;
+    let rec = RecordingCue::new();
+    c.set_cue(Box::new(rec.clone()));
+    h.tree.borrow_mut().push(button("Send", [20, 30, 60, 20], true));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    brain.expect(ev::AX_ELEMENTS);
+
+    brain.say(
+        ev::SAFETY_STARTED,
+        json!({"cmd_id": "c2", "target": {"x": 50, "y": 40, "display": 1}, "frame_seq": 1}),
+    );
+    c.pump(T).unwrap();
+    brain.say(
+        ev::CONFIRM_REQUEST,
+        json!({"confirm_id": "cf1", "cmd_id": "c2", "summary": "press #1", "countdown_s": 30}),
+    );
+    c.pump(T).unwrap();
+    brain.expect(ev::CONFIRM_REPLY);
+
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c2", "line": "press #1", "frame_seq": 1, "element": {"table": "t1", "n": 1}}]),
+    );
+    assert_eq!(r[0]["ok"], true);
+    assert!(matches!(
+        c.cue_state(),
+        CueState::Shown {
+            cmd_id,
+            kind: CueKind::Acting,
+            ..
+        } if cmd_id == "c2"
+    ));
+
+    brain.say(
+        ev::TASK_UPDATED,
+        json!({"task_id": 1, "state": "done", "title": "send"}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(c.cue_state(), &CueState::Hidden);
+
+    let kinds: Vec<Option<CueKind>> = rec
+        .states()
+        .iter()
+        .map(|s| match s {
+            CueState::Hidden => None,
+            CueState::Shown { kind, .. } => Some(*kind),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            Some(CueKind::Preview),
+            Some(CueKind::Confirm),
+            Some(CueKind::Acting),
+            None
+        ]
+    );
+}
+
+#[test]
+fn target_cue_hides_on_escape_twice_and_client_drop() {
+    use freefall_client_core::cue::{CueState, RecordingCue};
+
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let rec = RecordingCue::new();
+    c.set_cue(Box::new(rec.clone()));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+
+    brain.say(
+        ev::SAFETY_STARTED,
+        json!({"cmd_id": "c1", "target": {"x": 20, "y": 20, "display": 1}, "frame_seq": 1}),
+    );
+    c.pump(T).unwrap();
+    assert!(matches!(c.cue_state(), CueState::Shown { .. }));
+
+    // Esc twice clears the cue immediately.
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    assert_eq!(c.cue_state(), &CueState::Hidden);
+    brain.expect(ev::INPUT_NACK);
+
+    // Dropping a client while a cue is shown hides it on drop.
+    let (mut c2, mut brain2, _h2) = session(Mode::DryRun, false);
+    let rec2 = RecordingCue::new();
+    c2.set_cue(Box::new(rec2.clone()));
+    assert!(c2.capture_once().unwrap());
+    brain2.expect("media");
+    brain2.expect(ev::FRAME_META);
+    brain2.say(
+        ev::SAFETY_STARTED,
+        json!({"cmd_id": "c9", "target": {"x": 10, "y": 10, "display": 1}, "frame_seq": 1}),
+    );
+    c2.pump(T).unwrap();
+    drop(c2);
+    assert_eq!(rec2.states().last(), Some(&CueState::Hidden));
+}

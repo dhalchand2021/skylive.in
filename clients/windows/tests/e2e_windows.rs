@@ -426,3 +426,70 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+#[test]
+fn target_cue_is_excluded_from_capture_and_never_blocks_background_press() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::cue::{CueKind, CueSink, CueState};
+    use windows::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE;
+
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+
+    let mut cue = win::cue::WindowCue::start().expect("start capture-excluded target cue");
+    assert_eq!(
+        cue.display_affinity(),
+        Some(WDA_EXCLUDEFROMCAPTURE.0),
+        "target cue must carry WDA_EXCLUDEFROMCAPTURE"
+    );
+    assert!(!cue.is_visible(), "cue starts hidden");
+
+    // Place the cue directly over the fixture's "Press me" button (fixture sits at 120,120; button at +100,+110 140x34).
+    cue.apply(&CueState::Shown {
+        cmd_id: "e2e-cue".into(),
+        kind: CueKind::Preview,
+        point: [290.0, 247.0],
+        display: Some(1),
+    });
+    assert!(cue.wait_applied(Duration::from_secs(3)), "cue rendered on UI thread");
+    assert!(cue.is_visible(), "cue is visible on screen");
+    assert_eq!(cue.display_affinity(), Some(WDA_EXCLUDEFROMCAPTURE.0));
+
+    // A full-screen capture still succeeds cleanly while the cue is visible.
+    let mut full = win::backends(None, false).unwrap();
+    let bounds = full.capture.display_bounds(1).unwrap();
+    let plan = privacy::plan_capture(&CaptureScope::FullScreen { display: 1 }, bounds, &[]).unwrap();
+    let frame = full.capture.grab(1, &plan).unwrap();
+    assert_eq!(&frame.jpeg[..2], &[0xFF, 0xD8]);
+
+    // A Background UIA press on the fixture still lands while the cue sits over the button.
+    let mut bg = win::backends(Some(target), true).unwrap();
+    let tree = bg.ax.tree(target, bounds, [frame.width, frame.height]).unwrap();
+    let (table, _) = privacy::element_table(&tree, target, [frame.width, frame.height]);
+    let button = table
+        .iter()
+        .find(|e| e.title.as_deref() == Some("Press me"))
+        .unwrap_or_else(|| panic!("no button in {table:?}"));
+    bg.ax.act(target, button, &AxAction::Press).unwrap();
+    let pressed = fx
+        .out
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fixture saw no press while cue was shown");
+    assert_eq!(pressed, "pressed name=");
+
+    // Hiding the cue hides the Win32 window cleanly.
+    cue.apply(&CueState::Hidden);
+    assert!(cue.wait_applied(Duration::from_secs(3)));
+    assert!(!cue.is_visible(), "cue hid cleanly");
+}

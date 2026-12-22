@@ -215,7 +215,12 @@ fn every_brain_example_parses() {
         for kind in def["x-events"].as_array().into_iter().flatten() {
             for example in def["examples"].as_array().into_iter().flatten() {
                 let env = json!({"type": kind, "id": "e", "session": "s", "ts": 1.0, "data": example});
-                BrainEvent::parse(&env.to_string()).unwrap_or_else(|e| panic!("{name} {kind}: {e}"));
+                let parsed_event = BrainEvent::parse(&env.to_string()).unwrap_or_else(|e| panic!("{name} {kind}: {e}"));
+                if kind == ev::SAFETY_STARTED {
+                    assert!(matches!(parsed_event, BrainEvent::SafetyStarted(_)));
+                } else if kind == ev::SAFETY_FINISHED {
+                    assert!(matches!(parsed_event, BrainEvent::SafetyFinished(_)));
+                }
                 parsed += 1;
             }
         }

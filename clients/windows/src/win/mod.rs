@@ -3,6 +3,7 @@
 
 pub mod ax;
 pub mod capture;
+pub mod cue;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
