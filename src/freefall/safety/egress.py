@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from ..config import Config, _is_loopback, split_spec
+from ..config import Config, _is_loopback, check_http_decider_url, split_spec
 
 # Deciders that never call out: the offline keyword check and the test fake.
 OFFLINE_DECIDERS = frozenset({"local", "heuristic", "none", "fake"})
@@ -54,6 +54,12 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
             return True
         if vendor == "structured":  # structured:<provider spec>
             return bool(rest) and is_local("provider", rest, cfg)
+        if vendor == "http":
+            try:
+                check_http_decider_url(rest)
+            except ValueError:
+                return False
+            return True
         return vendor in SELF_HOSTED and _loopback_server(cfg, vendor)
     if vendor in OFFLINE_PROVIDERS:
         return True

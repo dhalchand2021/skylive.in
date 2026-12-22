@@ -99,6 +99,24 @@ For choice add choice (exact option) and probabilities (object mapping every opt
 to a number from 0 to 1). For score add score (number from 0 to levels minus 1)."""
 
 
+def question_payload(questions, *, text="", state=None):
+    """Build the JSON request body shared by structured and HTTP deciders."""
+    return {
+        "text": text,
+        "state": state,
+        "questions": [
+            {
+                "name": q.name,
+                "type": q.kind,
+                "instructions": q.instructions,
+                "options": q.options,
+                "levels": (q.levels or 5) if q.kind == "score" else None,
+            }
+            for q in questions
+        ],
+    }
+
+
 class StructuredDecider:
     def __init__(self, provider: Provider):
         self.provider = provider
@@ -109,20 +127,7 @@ class StructuredDecider:
             return []
         validate(questions)
         start = perf_counter()
-        payload = {
-            "text": text,
-            "state": state,
-            "questions": [
-                {
-                    "name": q.name,
-                    "type": q.kind,
-                    "instructions": q.instructions,
-                    "options": q.options,
-                    "levels": (q.levels or 5) if q.kind == "score" else None,
-                }
-                for q in questions
-            ],
-        }
+        payload = question_payload(questions, text=text, state=state)
         messages = [Message("system", _PROMPT), Message("user", json.dumps(payload))]
         chunks = [
             chunk

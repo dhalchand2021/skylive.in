@@ -176,6 +176,24 @@ def check_base_url(vendor: str, url: str) -> None:
         )
 
 
+def check_http_decider_url(spec_rest: str) -> str:
+    """Validate an `http:<url>` decider target; refuse non-loopback or credentialed URLs."""
+    url = f"http:{spec_rest}" if spec_rest.startswith("//") else spec_rest.strip()
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        _ = parts.port
+    except ValueError:
+        raise ValueError("http decider URL is not valid") from None
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError("http decider URL must not contain credentials")
+    if parts.scheme not in ("http", "https") or not host:
+        raise ValueError("http decider URL must be an http:// or https:// URL")
+    if not _is_loopback(host):
+        raise ValueError("http decider refuses non-loopback hosts")
+    return url
+
+
 # Turn limits when the user has not set max_turns. Drive tasks often need
 # more than six turns: 4 of 14 real Drive runs stopped at 6 before finishing.
 # The repeat detector and Esc twice still stop a run that goes nowhere.
@@ -612,6 +630,11 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    if split_spec(cfg.decider)[0] == "http":
+        try:
+            check_http_decider_url(split_spec(cfg.decider)[1])
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local
