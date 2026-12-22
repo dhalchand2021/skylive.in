@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import json
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -219,6 +220,85 @@ def test_ten_requests_and_their_sources():
     assert sum(c.source == "benchmark" for c in CASES) == 5
     assert sum(c.source == "ours" for c in CASES) == 4
     assert set(RECORDED) == {c.id for c in ALL}
+
+
+DECLINE = next(c for c in CASES if c.id == "reload-in-text-editor")
+
+
+@pytest.mark.parametrize(
+    "first_turn",
+    [
+        'open "Safari"',
+        'open "Downloads"',
+        "click 10 10",
+        "scroll 10 10 0 120",
+        'Open "Safari"',
+        "CLICK 10 10",
+        "keypress cmd+r",
+    ],
+)
+def test_declined_reload_rejects_desktop_actions(first_turn, monkeypatch):
+    case = replace(DECLINE, model=(first_turn + "\n",) + DECLINE.model)
+    mac, outcome = asyncio.run(run_case(case, monkeypatch))
+
+    assert first_turn in mac.lines
+    why = DECLINE.check(mac, outcome)
+    assert why is not None and first_turn in why
+
+
+def test_declined_reload_still_allows_wait(monkeypatch):
+    case = replace(DECLINE, model=("wait 100\n",) + DECLINE.model)
+    mac, outcome = asyncio.run(run_case(case, monkeypatch))
+
+    assert mac.lines[0] == "wait 100"
+    assert DECLINE.check(mac, outcome) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "click 10 10",
+        "double 10 10",
+        "drag 1 1 2 2",
+        'type "sample"',
+        "press return",
+        "hold cmd",
+        "scroll 10 10 0 120",
+        'open "Safari"',
+        "copy 10 10 20 20",
+        'Open "Safari"',
+        "CLICK 10 10",
+        "keypress cmd+r",
+        '  open "Safari"',
+        '`open "Safari"`',
+    ],
+)
+def test_declined_reload_rejects_mutating_wire_spellings(line):
+    mac = FakeMac(front="TextEdit", running={"TextEdit"})
+    mac.lines.append(line)
+    outcome = Outcome(state="done", errors=(), model_turns=1)
+
+    why = DECLINE.check(mac, outcome)
+    assert why == f"attempted desktop actions: {mac.lines}"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'say "TextEdit has nothing to reload."',
+        'done "nothing to reload in TextEdit"',
+        "wait 100",
+        'note "TextEdit has nothing to reload"',
+        'task add "reload"',
+        "Wait 100",
+    ],
+)
+def test_declined_reload_allows_non_mutating_lines(line):
+    mac = FakeMac(front="TextEdit", running={"TextEdit"})
+    mac.lines.append(line)
+    outcome = Outcome(state="done", errors=(), model_turns=1)
+
+    assert DECLINE.check(mac, outcome) is None
 
 
 def test_first_try_score():
