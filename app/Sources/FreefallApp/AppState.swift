@@ -351,6 +351,8 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
+    /// The Settings pane a button asked to open (SettingsView reads and clears it).
+    @Published var requestedSettingsPane: SettingsView.Pane?
     /// The Copilot CLI account and catalog are only held in memory.
     @Published var copilot = GitHubCopilot.Catalog(signIn: .unchecked)
     var copilotStatusTool: ([String]) throws -> BrainLaunch.Command = { try BrainProcess.tool($0) }

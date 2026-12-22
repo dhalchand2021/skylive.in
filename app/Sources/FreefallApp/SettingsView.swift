@@ -65,6 +65,16 @@ struct SettingsView: View {
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
+        // A button elsewhere asked for a pane ("Choose model" -> Models): the
+        // window is reused, so the request is read when it shows and when it changes.
+        .onAppear { openRequestedPane() }
+        .onChange(of: state.requestedSettingsPane) { _, _ in openRequestedPane() }
+    }
+
+    func openRequestedPane() {
+        guard let requested = state.requestedSettingsPane else { return }
+        pane = requested
+        state.requestedSettingsPane = nil
     }
 
     var general: some View {

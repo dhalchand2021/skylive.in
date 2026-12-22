@@ -105,7 +105,10 @@ struct PopoverView: View {
             Spacer(minLength: 0)
             if failed && state.waitingForCopilotModel {
                 // Retrying cannot help: the user picks a Copilot model first.
-                Button("Choose model") { openSettings() }.buttonStyle(LinkButton())
+                Button("Choose model") {
+                    state.requestedSettingsPane = .models
+                    openSettings()
+                }.buttonStyle(LinkButton())
             } else if failed {
                 Button("Retry") { state.connect() }.buttonStyle(LinkButton())
             }

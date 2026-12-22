@@ -46,9 +46,16 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
 
 @MainActor
 @Suite struct GitHubCopilotModelTests {
-    let suite = "ai.freefall.copilot-tests.\(UUID().uuidString)"
+    /// One settings suite per test, named after it: tests run in parallel, and
+    /// a fixed name (unlike a UUID) leaves no new file behind on every run.
+    private func suiteName(_ test: String) -> String { "ai.freefall.copilot-tests.\(test.prefix { $0 != "(" })" }
 
-    private func store() -> UserDefaults { UserDefaults(suiteName: suite)! }
+    private func store(_ test: String = #function) -> UserDefaults {
+        UserDefaults().removePersistentDomain(forName: suiteName(test))
+        return UserDefaults(suiteName: suiteName(test))!
+    }
+
+    private func forget(_ test: String = #function) { UserDefaults().removePersistentDomain(forName: suiteName(test)) }
 
     private func state(_ store: UserDefaults) -> AppState {
         let s = AppState(store: store)
@@ -67,7 +74,7 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
 
     @Test func signedInAndSignedOutRechecksDoNotSwitchOrRestartTheModel() async throws {
         let defaults = store()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { forget() }
         defaults.set("Demo", forKey: "provider")
         defaults.set("demo", forKey: "model")
         let s = state(defaults)
@@ -102,7 +109,7 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
 
     @Test func anExplicitCopilotChoiceSurvivesRelaunchAndTheChatGPTToggle() {
         let defaults = store()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { forget() }
         defaults.set("OpenAI", forKey: "provider")
         defaults.set("saved-openai-model", forKey: "model")
         let s = state(defaults)
@@ -139,7 +146,7 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
         KeychainStore.service = "ai.freefall.copilot-tests"  // never the real keys
         AppState.keyPresence.clear()
         let defaults = store()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { forget() }
         let s = state(defaults)
         #expect(s.providerPickedForMe, "a fresh install starts on the app's own pick")
         s.applyBrainSettings = {}
@@ -183,7 +190,7 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
 
     @Test func aSavedModelStillInTheCatalogConnectsAfterTheLaunchCheck() async throws {
         let defaults = store()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { forget() }
         defaults.set(GitHubCopilot.providerName, forKey: "provider")
         defaults.set("custom-copilot-model", forKey: "model")
         let s = state(defaults)
@@ -214,7 +221,7 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
 
     @Test func choosingAModelResumesAConnectionWaitingForSelection() {
         let defaults = store()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { forget() }
         defaults.set(GitHubCopilot.providerName, forKey: "provider")
         let s = state(defaults)
         s.copilot = GitHubCopilot.decode(exitCode: 0, output: catalogOutput)
@@ -229,7 +236,7 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
 
     @Test func aMissingOrStaleModelNeedsAnExplicitChoice() {
         let defaults = store()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { forget() }
         defaults.set(GitHubCopilot.providerName, forKey: "provider")
         let s = state(defaults)
         s.copilot = GitHubCopilot.decode(exitCode: 0, output: catalogOutput)
@@ -245,7 +252,7 @@ private let signedOutOutput = #"{"vendor":"github-copilot","status":"signed-out"
 
     @Test func onboardingListsCopilotWithTheSignedInAgentsAndKeepsItsSetupErrorVisible() async {
         let defaults = store()
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer { forget() }
         let s = state(defaults)
         // Missing, like any agent CLI that is not on this Mac: not shown.
         s.copilot = .init(signIn: .missing)
