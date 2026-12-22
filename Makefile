@@ -176,9 +176,17 @@ build-clients:
 TOOLS_BIN := .tools/bin
 TPY := .tools/venv/bin
 # The pinned toolchain's own folder first on PATH, so cargo, rustc, clippy and
-# rustfmt all come from it (a Homebrew Rust on PATH has no Windows std).
-TOOLCHAIN_BIN = $(dir $(shell rustup which --toolchain $(RUST_TOOLCHAIN) cargo))
-CARGO = PATH="$(TOOLCHAIN_BIN):$$PATH" cargo
+# rustfmt all come from it (a Homebrew Rust on PATH has no Windows std). The
+# folder is taken in the shell from a quoted variable, because make's dir()
+# splits its argument on whitespace: a toolchain under a path with a space in it
+# lost the first word of that path. ${t%cargo} drops the executable and keeps
+# every space. When rustup or the pinned toolchain is missing the variable is
+# empty, and an empty entry on PATH is the current folder: a file named cargo in
+# a checkout would run. So the prefix is only added when there is a path to add,
+# and CARGO stops with the install line instead of resolving something else.
+TOOLCHAIN_CARGO := $(shell rustup which --toolchain $(RUST_TOOLCHAIN) cargo 2>/dev/null)
+TOOLCHAIN_ENV = $(if $(TOOLCHAIN_CARGO),PATH="$$(t='$(TOOLCHAIN_CARGO)'; printf '%s' "$${t%cargo}"):$$PATH" ,)
+CARGO = $(if $(TOOLCHAIN_CARGO),$(TOOLCHAIN_ENV)cargo,$(error no pinned Rust toolchain: run rustup toolchain install $(RUST_TOOLCHAIN) --profile minimal --component clippy --component rustfmt --no-self-update))
 # Line coverage of the brain on macOS was 81.11% on 15 Dec 2026; the floor
 # sits one point under it. Raise it when coverage goes up, never lower it.
 # Linux and Windows skip the macOS-only modules, so they report coverage
@@ -283,7 +291,7 @@ ci-deps: tools-python tools-cargo-deny
 	@if [ -f scripts/brain-lock.txt ]; then \
 		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r scripts/brain-lock.txt; fi
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
-	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
+	$(TOOLCHAIN_ENV)$(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
 
 # Workflows: actionlint, zizmor, and our policy (no pull_request_target,
 # actions pinned by commit, read-only token by default, a timeout on every
