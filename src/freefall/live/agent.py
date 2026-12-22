@@ -27,8 +27,10 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
+from ..brain.prompt import MAC_OPEN_GUIDANCE
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..platforms import resolve_platform
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -316,7 +318,18 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        prompt = LIVE_PROMPT
+        if (
+            not getattr(self.s, "local", True)
+            and resolve_platform(self.s.platform) == "macos"
+            and self.s.mode in ("background", "drive")
+            and not self.s.target_app
+        ):
+            prompt += (
+                f"\nUse act(lines) for these commands. {MAC_OPEN_GUIDANCE} "
+                "Wait for the tool result before reporting success. In Background mode the app may stay behind."
+            )
+        await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from PIL import Image
 
+from freefall.brain.prompt import MAC_OPEN_GUIDANCE, system_prompt
 from freefall.config import Config
 from freefall.elements import ElementStore
 from freefall.live import Resolver, make_backend, match_ax
@@ -1407,3 +1408,39 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+@pytest.mark.parametrize(
+    "platform,local,mode,target,advertised",
+    [
+        ("macos", False, "background", None, True),
+        ("macos", False, "drive", None, True),
+        ("macos", False, "guide", None, False),
+        ("macos", False, "background", "com.example.fixture", False),
+        ("macos", True, "drive", None, False),
+        ("windows", False, "drive", None, False),
+        ("linux", False, "background", None, False),
+    ],
+)
+def test_live_open_guidance(platform, local, mode, target, advertised):
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="local"), ws=None if local else AsyncMock())
+        s.platform, s.mode, s.target_app = platform, mode, target
+        backend = FakeLiveBackend()
+        agent = LiveAgent(s, backend, None, None)
+        await agent.start()
+        try:
+            assert (MAC_OPEN_GUIDANCE in backend.system) == advertised
+            if advertised:
+                assert MAC_OPEN_GUIDANCE in system_prompt(platform=platform, app_client=True)
+            for line in ('open "TextEdit"', 'open "Downloads"'):
+                assert (line in backend.system) == advertised
+                if advertised:
+                    s.live_act = AsyncMock(return_value=[f"{line} (ok)"])
+                    result = await agent.tool_act([line])
+                    assert result["ok"]
+                    s.live_act.assert_awaited_once_with([line])
+        finally:
+            await agent.close()
+
+    asyncio.run(run())
