@@ -176,6 +176,27 @@ def check_base_url(vendor: str, url: str) -> None:
         )
 
 
+def check_loopback_url(url: str, *, what: str = "URL") -> str:
+    """Return `url` if it is http(s) on this computer with no credentials.
+
+    Same host rule as `_is_loopback` (localhost, 127.0.0.0/8, ::1). The error
+    never echoes the URL, which may name a private endpoint.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        _ = parts.port  # raises on a malformed port
+    except ValueError:
+        raise ValueError(f"{what} is not a valid URL") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise ValueError(f"{what} must be an http:// or https:// URL on this computer")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError(f"{what} must not contain credentials")
+    if not _is_loopback(host):
+        raise ValueError(f"{what} only talks to a server on this computer (loopback)")
+    return url
+
+
 # Turn limits when the user has not set max_turns. Drive tasks often need
 # more than six turns: 4 of 14 real Drive runs stopped at 6 before finishing.
 # The repeat detector and Esc twice still stop a run that goes nowhere.
@@ -612,6 +633,13 @@ def load_config(
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    # public #1461: an http: decider URL is refused at load, before any connection.
+    kind, rest = split_spec(cfg.decider)
+    if kind == "http":
+        try:
+            check_loopback_url(rest, what="the http: decider URL")
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
     from .safety.egress import keep_local
