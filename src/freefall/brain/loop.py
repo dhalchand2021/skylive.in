@@ -1648,9 +1648,15 @@ class Brain:
         try:
             img = Image.open(BytesIO(frame.jpeg))
             crop = img.crop(box)
-            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+            # scale comes from the short edge: a short edge means the target
+            # is too small to read in the frame, so magnify it. The long edge
+            # is kept within the frame width: a 2500 px wide zoom of a wide
+            # strip (the macOS Dock) is located worse, not better.
+            short = max(1, min(crop.width, crop.height))
+            long_ = max(1, max(crop.width, crop.height))
+            scale = min(4.0, 100 / short)
+            scale = min(scale, frame.width / long_)
+            crop = crop.resize((max(1, int(crop.width * scale)), max(1, int(crop.height * scale))))
             buf = BytesIO()
             crop.convert("RGB").save(buf, "JPEG", quality=80)
             self.extra_images.append(
