@@ -48,6 +48,15 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// Password fields on screen now, `[x, y, w, h]` in global points, to
+    /// black out of the next frame: their bounds only, never a value.
+    /// `target` is the bound app in Private mode, None for full screen.
+    /// Err holds the frame (nothing is sent): the backend could not tell
+    /// whether the focused element is a password field. Default: none,
+    /// for a backend that does not mask.
+    fn secure_fields(&mut self, _target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
+        Ok(Vec::new())
+    }
 }
 
 pub trait Input {

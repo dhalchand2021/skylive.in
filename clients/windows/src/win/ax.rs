@@ -16,7 +16,10 @@
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use std::time::{Duration, Instant};
+
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
@@ -27,6 +30,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 use windows::core::BSTR;
 
 use super::probe;
@@ -74,6 +78,8 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+    /// The last scan for password fields: when, of which windows, their rects.
+    secure_scan: Option<(Instant, Vec<isize>, Vec<[f64; 4]>)>,
 }
 
 impl WinAx {
@@ -100,6 +106,7 @@ impl WinAx {
                 cache,
                 store: Vec::new(),
                 last: Vec::new(),
+                secure_scan: None,
             })
         }
     }
@@ -230,6 +237,10 @@ impl Accessibility for WinAx {
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
 
+    fn secure_fields(&mut self, target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
+        self.secure(target)
+    }
+
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
@@ -283,5 +294,95 @@ impl Accessibility for WinAx {
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+fn screen_rect(e: &IUIAutomationElement) -> Option<[f64; 4]> {
+    // SAFETY: a live read of an element's bounds.
+    unsafe { e.CurrentBoundingRectangle() }.ok().map(|r| {
+        [
+            r.left as f64,
+            r.top as f64,
+            (r.right - r.left) as f64,
+            (r.bottom - r.top) as f64,
+        ]
+    })
+}
+
+impl WinAx {
+    /// Password fields under `roots` (window handles): bounds only, at most
+    /// SECURE_SCAN_LIMIT, reused for SECURE_SCAN_TTL_MS. Best effort: a
+    /// window that cannot be read adds nothing.
+    fn scan_secure(&mut self, roots: Vec<isize>) -> Vec<[f64; 4]> {
+        if let Some((at, of, rects)) = &self.secure_scan
+            && *of == roots
+            && at.elapsed() < Duration::from_millis(uia::SECURE_SCAN_TTL_MS)
+        {
+            return rects.clone();
+        }
+        let mut rects = Vec::new();
+        // SAFETY: UIA finds on windows from this thread's client; only
+        // IsPassword and the bounds of the matches are read.
+        unsafe {
+            if let Ok(is_password) = self
+                .uia
+                .CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true))
+            {
+                for root in &roots {
+                    let Ok(found) = self
+                        .uia
+                        .ElementFromHandle(probe::hwnd(*root))
+                        .and_then(|w| w.FindAll(TreeScope_Subtree, &is_password))
+                    else {
+                        continue;
+                    };
+                    for i in 0..found.Length().unwrap_or(0) {
+                        if rects.len() >= uia::SECURE_SCAN_LIMIT {
+                            break;
+                        }
+                        if let Some(r) = found.GetElement(i).ok().and_then(|e| screen_rect(&e))
+                            && uia::maskable(r)
+                        {
+                            rects.push(r);
+                        }
+                    }
+                }
+            }
+        }
+        self.secure_scan = Some((Instant::now(), roots, rects.clone()));
+        rects
+    }
+
+    /// See `Accessibility::secure_fields`.
+    fn secure(&mut self, target: Option<TargetBinding>) -> Result<Vec<[f64; 4]>, String> {
+        // The focused element, whatever process it is in: fails closed.
+        // SAFETY: live reads of IsPassword and the bounds, never a value.
+        let focused = unsafe { self.uia.GetFocusedElement() }.ok().map(|e| uia::FocusedRead {
+            is_password: unsafe { e.CurrentIsPassword() }.ok().map(|b| b.as_bool()),
+            rect: screen_rect(&e),
+        });
+        let mut rects: Vec<[f64; 4]> = uia::focused_secure(focused.as_ref())?.into_iter().collect();
+        // The other password fields: of the target's windows in Private
+        // mode, of the window in front on the full screen.
+        let roots: Vec<isize> = match target {
+            Some(t) => winlist::paint_order(&probe::windows(), t)
+                .into_iter()
+                .filter_map(|(hwnd, _)| {
+                    let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
+                    (pid == t.pid).then_some(root)
+                })
+                .collect(),
+            None => {
+                // SAFETY: no arguments; a null handle means no window in front.
+                let front = unsafe { GetForegroundWindow() };
+                if front.0.is_null() {
+                    Vec::new()
+                } else {
+                    vec![front.0 as isize]
+                }
+            }
+        };
+        rects.extend(self.scan_secure(roots));
+        Ok(rects)
     }
 }

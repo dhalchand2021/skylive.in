@@ -309,9 +309,60 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     })
 }
 
+/// Why a frame is held (not sent): see `focused_secure`.
+pub const HOLD_UNKNOWN: &str = "the focused element may be a password field and could not be checked";
+pub const HOLD_NO_BOUNDS: &str = "the focused password field has no bounds";
+/// Password fields blacked out per scan, and how long a scan is reused.
+pub const SECURE_SCAN_LIMIT: usize = 32;
+pub const SECURE_SCAN_TTL_MS: u64 = 1000;
+
+/// What the backend read of the focused element. Never a value.
+#[derive(Debug, Clone, Default)]
+pub struct FocusedRead {
+    /// IsPassword; None when the read failed.
+    pub is_password: Option<bool>,
+    /// Its bounds in screen pixels; None when the read failed.
+    pub rect: Option<[f64; 4]>,
+}
+
+/// A rect that can be blacked out: finite, with an area.
+pub fn maskable(r: [f64; 4]) -> bool {
+    r.iter().all(|v| v.is_finite()) && r[2] > 0.0 && r[3] > 0.0
+}
+
+/// The focused element fails closed, as on macOS (SecureFieldMask): Ok(Some)
+/// is a password field to black out, Ok(None) is not a password field, and
+/// Err holds the frame. `read` is None when UI Automation gave no focused
+/// element at all.
+pub fn focused_secure(read: Option<&FocusedRead>) -> Result<Option<[f64; 4]>, &'static str> {
+    match read.ok_or(HOLD_UNKNOWN)?.is_password.ok_or(HOLD_UNKNOWN)? {
+        false => Ok(None),
+        true => read
+            .and_then(|r| r.rect)
+            .filter(|r| maskable(*r))
+            .map(Some)
+            .ok_or(HOLD_NO_BOUNDS),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_focused_password_field_is_masked_or_the_frame_is_held() {
+        let read = |is_password, rect| FocusedRead { is_password, rect };
+        let r = [10.0, 20.0, 200.0, 24.0];
+        assert_eq!(focused_secure(Some(&read(Some(true), Some(r)))), Ok(Some(r)));
+        assert_eq!(focused_secure(Some(&read(Some(false), None))), Ok(None));
+        // No focused element, or it cannot say whether it is a password field.
+        assert_eq!(focused_secure(None), Err(HOLD_UNKNOWN));
+        assert_eq!(focused_secure(Some(&read(None, Some(r)))), Err(HOLD_UNKNOWN));
+        // A password field that cannot be placed.
+        for bad in [None, Some([0.0, 0.0, 0.0, 24.0]), Some([f64::NAN, 0.0, 5.0, 5.0])] {
+            assert_eq!(focused_secure(Some(&read(Some(true), bad))), Err(HOLD_NO_BOUNDS));
+        }
+    }
     use freefall_client_core::privacy::element_table;
 
     #[test]

@@ -301,13 +301,26 @@ impl<T: Transport> Client<T> {
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
-        let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
+        let mut plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
                 self.log.push(format!("no frame: {why:?}"));
                 return Ok(false);
             }
         };
+        // Password fields are blacked out of the frame. When the backend
+        // cannot tell whether the focused element is one, no frame is sent.
+        let bound = self.cfg.scope.binding();
+        match self.b.ax.secure_fields(bound) {
+            Ok(rects) => plan.mask = rects,
+            Err(why) => {
+                let line = format!("frame held: {why}");
+                if self.log.last() != Some(&line) {
+                    self.log.push(line);
+                }
+                return Ok(false);
+            }
+        }
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();

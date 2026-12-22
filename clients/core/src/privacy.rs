@@ -63,6 +63,9 @@ pub struct CapturePlan {
     pub keep: Option<Vec<[f64; 4]>>,
     /// Private mode: number of the target's windows in the frame.
     pub windows: Option<u32>,
+    /// Password fields (global points) to black out before the frame is
+    /// encoded. The session fills it from `Accessibility::secure_fields`.
+    pub mask: Vec<[f64; 4]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +119,7 @@ pub fn plan_capture(
                 region: display_bounds,
                 keep: None,
                 windows: None,
+                mask: Vec::new(),
             });
         }
         CaptureScope::Private { binding, .. } => *binding,
@@ -142,6 +146,7 @@ pub fn plan_capture(
         region,
         windows: Some(mine.len() as u32),
         keep: Some(mine),
+        mask: Vec::new(),
     })
 }
 
@@ -374,7 +379,8 @@ mod tests {
             CapturePlan {
                 region: [0.0, 0.0, 1920.0, 1080.0],
                 keep: None,
-                windows: None
+                windows: None,
+                mask: Vec::new(),
             }
         );
     }

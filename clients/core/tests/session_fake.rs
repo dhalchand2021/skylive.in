@@ -1042,3 +1042,28 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
 }
+
+#[test]
+fn password_fields_are_blacked_out_of_the_frame_by_the_backend() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    *h.secure.borrow_mut() = vec![[40.0, 60.0, 200.0, 24.0]];
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    assert_eq!(*h.masks.borrow(), vec![vec![[40.0, 60.0, 200.0, 24.0]]]);
+}
+
+#[test]
+fn no_frame_is_sent_while_the_focused_field_cannot_be_checked() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    while !brain.idle() {}
+    *h.secure_fail.borrow_mut() = Some("the focused element could not be checked".into());
+    assert!(!c.capture_once().unwrap());
+    assert!(!c.capture_once().unwrap());
+    assert!(brain.idle(), "nothing sent");
+    assert_eq!(*h.grabs.borrow(), 0, "nothing captured");
+    let held: Vec<_> = c.log.iter().filter(|l| l.starts_with("frame held: ")).collect();
+    assert_eq!(held.len(), 1, "said once, not every tick");
+    // It can be checked again: frames resume.
+    *h.secure_fail.borrow_mut() = None;
+    assert!(c.capture_once().unwrap());
+}
