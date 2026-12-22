@@ -29,8 +29,9 @@ def _cgimage_to_pil(cgimage) -> Image.Image:
     h = Q.CGImageGetHeight(cgimage)
     bpr = Q.CGImageGetBytesPerRow(cgimage)
     data = Q.CGDataProviderCopyData(Q.CGImageGetDataProvider(cgimage))
-    img = Image.frombuffer("RGBA", (w, h), bytes(data), "raw", "BGRA", bpr, 1)
-    return img.convert("RGB")
+    # PyObjC exposes the provider data as a buffer. Skip alpha while decoding
+    # into an owned RGB image, keeping Quartz's row stride for padded frames.
+    return Image.frombytes("RGB", (w, h), data, "raw", "BGRX", bpr, 1)
 
 
 def _wait(fn, timeout: float = 5.0):
