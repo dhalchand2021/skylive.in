@@ -401,7 +401,10 @@ class LiveAgent:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
             last_seq = f.seq
-            if self.frame_held(f):
+            # A headless Qwen session never gets audio. Avoid decoding every
+            # frame when the provider already knows it cannot send it.
+            can_send = getattr(self.backend, "can_send_screen", None)
+            if self.frame_held(f) or (can_send is not None and not can_send(f)):
                 self.metrics.frames_skipped += 1
                 continue
             try:
@@ -413,14 +416,23 @@ class LiveAgent:
             if box is None:
                 self.metrics.frames_skipped += 1
                 continue
-            send, note = f, ""
-            if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
-                send, note = self._crop(f, img, box)
-                self.metrics.crops_sent += 1
-            if await self.backend.send_frame(send, note):
+            # Some providers need the decoded full screen and a hold check
+            # that stays valid across asynchronous encoding and queued writes.
+            send_screen = getattr(self.backend, "send_screen", None)
+            if send_screen is not None:
+                sent = await send_screen(f, img, self.frame_held)
+            else:
+                send, note = f, ""
+                if self.backend.prefers_crops and prev is not None and frac < self.crop_below:
+                    send, note = self._crop(f, img, box)
+                    self.metrics.crops_sent += 1
+                sent = await self.backend.send_frame(send, note)
+            if sent:
                 self.metrics.frames_sent += 1
                 last_sent = time.monotonic()
                 prev = img
+            elif send_screen is not None:
+                self.metrics.frames_skipped += 1
 
     def _crop(self, f: Frame, img: Image.Image, box) -> tuple[Frame, str]:
         x0, y0, x1, y1 = box

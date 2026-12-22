@@ -217,6 +217,65 @@ def test_openai_dispatches_only_completed_function_calls():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("state", ["new", "closed_before_audio", "closed_after_audio"])
+def test_qwen_send_frame_requires_a_connection(monkeypatch, state):
+    from freefall.providers.base import ProviderError
+
+    monkeypatch.setattr("freefall.live.openai.connect", Mock(return_value=AsyncMock()))
+
+    async def run():
+        backend = QwenOmniBackend(api_key="k")
+        if state != "new":
+            await backend.connect("sys", [])
+            if state == "closed_after_audio":
+                await backend.send_audio(tone(0.03), 24000)
+            await backend.close()
+        with pytest.raises(ProviderError, match="not connected"):
+            await backend.send_frame(Frame(jpeg(16, 16), 16, 16, t=0))
+        assert backend.frames_sent == 0
+
+    asyncio.run(run())
+
+
+def test_qwen_waits_for_audio_on_each_connection(monkeypatch):
+    sockets = [AsyncMock(), AsyncMock()]
+    monkeypatch.setattr("freefall.live.openai.connect", Mock(side_effect=sockets))
+
+    async def run():
+        backend = QwenOmniBackend(api_key="k")
+        frame = Frame(jpeg(16, 16), 16, 16, t=0)
+        for count, connection in enumerate(sockets):
+            await backend.connect("sys", [])
+            ws = connection.__aenter__.return_value
+            assert not await backend.send_frame(frame)
+            assert backend.frames_sent == count
+            await backend.send_audio(tone(0.03), 24000)
+            assert await backend.send_frame(frame)
+            assert backend.frames_sent == count + 1
+            events = [json.loads(call.args[0])["type"] for call in ws.send.await_args_list]
+            assert events == ["session.update", "input_audio_buffer.append", "input_image_buffer.append"]
+            await backend.close()
+
+    asyncio.run(run())
+
+
+def test_qwen_empty_or_failed_audio_does_not_enable_images():
+    async def run():
+        backend = QwenOmniBackend(api_key="k")
+        backend._ws = AsyncMock()
+        await backend.send_audio(b"", 24000)
+        backend._ws.send.assert_not_awaited()
+        backend._ws.send.side_effect = OSError("send failed")
+        with pytest.raises(OSError, match="send failed"):
+            await backend.send_audio(tone(0.03), 24000)
+        backend._ws.send.side_effect = None
+        assert not await backend.send_frame(Frame(jpeg(16, 16), 16, 16, t=0))
+        assert backend.frames_sent == 0
+        backend._ws.send.assert_awaited_once()
+
+    asyncio.run(run())
+
+
 def test_qwen_dispatches_on_arguments_done():
     b = QwenOmniBackend(api_key="k")
     call = dict(type="response.function_call_arguments.done", call_id="c1", name="say", arguments='{"text":"hi"}')
