@@ -13,6 +13,7 @@ Specs:
                                  e.g. jev:openrouter:typesafe/jev-1.14
   nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
                                  vLLM or SGLang server (text only, no key)
+  bivia[:<model>]                Articul8 Bivia Decision API (optional)
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ DECIDERS: dict[str, str] = {
     "jev": "jev",
     "typesafe": "jev",
     "nemotron": "nemotron",
+    "bivia": "bivia",
 }
 
 
