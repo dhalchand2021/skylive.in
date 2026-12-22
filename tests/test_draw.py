@@ -360,6 +360,24 @@ def test_guide_answers_in_writing_and_draws(monkeypatch):
     asyncio.run(run())
 
 
+def test_guide_retries_a_refused_answer_before_reporting_done(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    planner = FakeProvider(script=['answer "Use Search."\ndone "explained"\n', 'say "Use Search."\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client(capabilities=(), target=None) as (ws, s):
+            await send(ws, "input.text.append", text="where do I search")
+            lines = await answer_all(ws, 1)
+            await until(ws, "task.updated", state="done")
+            assert lines == ['say "Use Search."']
+            assert len(planner.calls) == 2
+            assert "cannot draw" in planner.calls[1]["messages"][1].content
+            assert "Use Search." in s.guide_history[-1][1]
+
+    asyncio.run(run())
+
+
 def test_a_client_without_draw_gets_only_v1_lines(monkeypatch):
     as_brain_host(monkeypatch, "macos")
     planner = FakeProvider(script=['box 4 10 80 16 "Here"\ncircle 40 18 12\nsay "done"\n'])

@@ -5,6 +5,7 @@ planner is the scripted fake provider and the test plays the client.
 """
 
 import asyncio
+from contextlib import closing
 
 import pytest
 
@@ -220,6 +221,42 @@ def test_inspect_gets_another_turn_then_the_answer_ends_the_run():
     result = asyncio.run(brain.run("where do I search"))
     assert result.status == "done" and result.turns == 2
     assert rec.seen[-2:] == ['say "It is the field on the left."', "point 40 18"]  # no table: pixels stay
+
+
+@pytest.mark.parametrize("reply", ['say "Use Search."', "point 40 18", "circle 40 18 12"])
+@pytest.mark.parametrize("before", [True, False])
+def test_refused_card_does_not_discard_a_supported_guide_reply(reply, before):
+    card = 'answer "Use Search."'
+    lines = [reply, card] if before else [card, reply]
+    brain, rec = guide_brain(["\n".join([*lines, 'done "explained"']) + "\n"])
+    brain.cfg.draw = False
+    with closing(brain.tasks):
+        result = asyncio.run(brain.run("where do I search"))
+    assert result.status == "done" and result.turns == 1
+    assert rec.seen == [reply, 'done "explained"']
+
+
+@pytest.mark.parametrize("ending", ['done "explained"\\n', ""])
+@pytest.mark.parametrize("extra", ['note "looked for Search"', "wait 10", "clear"])
+@pytest.mark.parametrize("before", [True, False])
+def test_guide_bookkeeping_is_not_a_reply_to_a_refused_card(extra, before, ending):
+    card = 'answer "Use Search."'
+    lines = [extra, card] if before else [card, extra]
+    brain, rec = guide_brain(["\n".join(lines) + "\n" + ending, 'say "Use Search."\n'])
+    brain.cfg.draw = False
+    with closing(brain.tasks):
+        result = asyncio.run(brain.run("where do I search"))
+    assert result.status == "done" and result.turns == 2
+    assert rec.seen == [extra, 'say "Use Search."']
+
+
+def test_repeated_refused_cards_do_not_claim_success():
+    brain, rec = guide_brain(['answer "Use Search."\ndone "explained"\n'] * 3)
+    brain.cfg.draw = False
+    with closing(brain.tasks):
+        result = asyncio.run(brain.run("where do I search"))
+    assert result.status == "max_turns" and result.turns == 3
+    assert rec.seen == []
 
 
 def test_a_turn_of_only_refused_lines_gets_another_turn():

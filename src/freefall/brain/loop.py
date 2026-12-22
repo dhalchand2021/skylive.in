@@ -31,6 +31,7 @@ from ..commands import (
     MAX_STROKES_PER_TURN,
     MUTATING,
     NORM1000,
+    SHOW_VERBS,
     Command,
     LineParser,
     Rejected,
@@ -499,6 +500,7 @@ class Brain:
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
+        self._answer_refused = self._guide_reply = False
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         # Mouse drawing this turn (commands.MAX_STROKES_PER_TURN, MAX_STROKE_POINTS):
@@ -668,6 +670,10 @@ class Brain:
             return True
         if not self.cfg.guide and not self._releasing and (self._refused_turn or self._type_too_long(cmd)):
             return True  # a type line too long for this backend, and the rest of its turn
+        # A done after a refused answer would mark an empty Guide turn as
+        # shown. Let the planner see the refusal and try a supported reply.
+        if self.cfg.guide and cmd.verb == "done" and self._answer_refused and not self._guide_reply:
+            return True
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
 
     def _lets_go(self, cmd: Command) -> bool:
@@ -743,6 +749,10 @@ class Brain:
                 self._log("background_refused", line=cmd.raw)
             self._finish_timing(timing)
             return
+        if cmd.verb == "done":
+            self.confirmed.append(f"{cmd.as_written} (skipped: the answer was not shown)")
+            self._finish_timing(timing)
+            return
         self.confirmed.append(f"{cmd.as_written} (refused: guide mode never acts)")
         self.feedback.append(
             f"{cmd.as_written} refused: Guide mode never acts. Show it with point, circle or arrow "
@@ -766,6 +776,8 @@ class Brain:
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
         timing.extra["soft"] = True
+        if cmd.verb in ("answer", "el_answer"):
+            self._answer_refused = True
         self.confirmed.append(f"{cmd.as_written} (not drawn: {why})")
         self.feedback.append(f"{cmd.as_written} not drawn: {why}")
         self.print(f"  NOT DRAWN {cmd.raw}: {why}")
@@ -1351,6 +1363,8 @@ class Brain:
             self._finish_timing(timing)
             return
         self._showed = True
+        if self.cfg.guide and (cmd.verb == "say" or (cmd.verb in SHOW_VERBS and cmd.verb != "clear")):
+            self._guide_reply = True
         if cmd.verb == "inspect":
             self._inspected = True
         cmd = self._snap(cmd)
@@ -2406,6 +2420,7 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
+            self._answer_refused = self._guide_reply = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
@@ -2491,7 +2506,9 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
-            if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
+            # A note, wait or clear may run even when the answer cannot be shown.
+            showed = self._guide_reply if self._answer_refused else self._showed
+            if self.cfg.guide and showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
                 # A turn whose lines were all refused gets another turn, with
