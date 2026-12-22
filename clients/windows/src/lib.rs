@@ -57,14 +57,37 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
+fn parse_command(args: &[String]) -> Result<Option<Args>, String> {
+    runner::parse_with_local(args, "--list-apps")
+}
+
+#[test]
+fn local_flag_is_only_special_in_option_position() {
+    let parse = |args: &[&str]| parse_command(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(parse(&["--list-apps"]), Ok(None));
+    let request = parse(&["--text", "--list-apps"]).unwrap().unwrap();
+    assert_eq!(request.text.as_deref(), Some("--list-apps"));
+    let private = parse(&["--private", "--list-apps", "--fake"]).unwrap().unwrap();
+    assert_eq!(private.private.as_deref(), Some("--list-apps"));
+    assert_eq!(parse(&["--text", "--list-apps", "--help"]).unwrap_err(), runner::USAGE);
+    for args in [["--fake", "--list-apps"], ["--list-apps", "--fake"]] {
+        assert_eq!(parse(&args).unwrap_err(), "use --list-apps on its own");
+    }
+}
+
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let a = match runner::parse_args(&args) {
-        Ok(a) => a,
+    // A local query only. Never start the brain, capture, or install hooks.
+    let a = match parse_command(&args) {
+        Ok(None) => return runner::exit_code(list_apps()),
+        Ok(Some(a)) => a,
         Err(e) => {
             eprintln!("{e}");
+            if e.ends_with(runner::USAGE) {
+                eprintln!("       freefall-windows --list-apps    list local names for --private");
+            }
             return 2;
         }
     };
@@ -78,6 +101,31 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+#[cfg(windows)]
+fn list_apps() -> Result<(), String> {
+    use std::io::Write;
+
+    win::init()?;
+    let names = winlist::private_app_names(
+        &win::probe::raw_windows(),
+        &win::probe::start_time,
+        &win::probe::image_path,
+    );
+    if names.is_empty() {
+        eprintln!("No apps found for --private. Open or restore an app window and try again.");
+    }
+    let mut out = std::io::stdout().lock();
+    for name in names {
+        writeln!(out, "{name}").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn list_apps() -> Result<(), String> {
+    Err("--list-apps requires Windows".into())
 }
 
 /// A real run, with the bundled brain started first when none listens
