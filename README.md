@@ -208,6 +208,65 @@ freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voi
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### Local GigaAM v4
+
+GigaAM v4 recognizes Russian and English locally. `--stt gigaam:v4` uses a
+sherpa-onnx offline transducer export: each partial request decodes a snapshot
+of the recording. `--stt gigaam:v4-stream` uses the official streaming ONNX
+encoder with persistent frontend, encoder and RNN-T decoder caches. Incoming
+audio is processed once, with continuous resampling to 16 kHz and a final flush
+at utterance end. Both modes keep audio local and refuse cloud Live mode; the
+recognized request can still go to your chosen planner.
+
+For offline mode, install `pip install -e ".[gigaam]"` and set
+`FREEFALL_GIGAAM_DIR` to a local sherpa GigaAM v4 export containing
+`encoder.int8.onnx`, `decoder.onnx`, `joiner.onnx`, and `tokens.txt`.
+The default directory is `~/.cache/freefall/gigaam-v4`.
+
+Streaming mode is experimental: install `pip install -e ".[gigaam-stream]"`
+and set `FREEFALL_GIGAAM_STREAM_DIR` to a directory containing one official
+fixed-context v4 RNN-T ONNX export. The runtime reads `streaming.json` (or the
+single generated `v4_rnnt_<context>ms.streaming.json` manifest), its frontend and step
+graphs (including external weights), the matching e2e decoder/joint graphs,
+and `v4_rnnt_<context>ms_e2e_tokenizer.model`. Use only a trusted export because
+ONNX Runtime may load external weight sidecars referenced inside a graph.
+Offline sherpa graphs cannot be used in this mode.
+No weights are bundled or downloaded by Freefall. Exporting the model requires
+the upstream conversion tools in a separate environment with enough RAM and
+disk space; Freefall's inference environment does not need PyTorch or GigaAM's
+Python package. The export contract is pinned to
+[GigaAM commit 323ca698](https://github.com/salute-developers/GigaAM/tree/323ca6982c2238f9a7dd728e769dce09e1bcb908).
+In that conversion environment:
+
+```python
+import gigaam
+
+model = gigaam.load_model("v4_rnnt", device="cpu", fp16_encoder=False,
+                          streaming=True, future_context_ms=640)
+model.to_onnx("gigaam-v4-stream", dynamic_context=False)
+```
+
+Then, in the Freefall environment:
+
+```bash
+export FREEFALL_GIGAAM_STREAM_DIR=/path/to/gigaam-v4-stream
+freefall run --voice-file command.wav --stt gigaam:v4-stream --decider local
+freefall serve --stt gigaam:v4-stream --decider local
+```
+
+Offline tests cover chunk ordering, cancellation, cache and final-flush
+contracts against fake ONNX sessions. A Windows CPU smoke test with the
+640 ms export produced the same final text when feeding three synthetic
+Russian, English and mixed recordings in 480-sample chunks, 4096-sample
+chunks or one buffer each. This small check does not measure live accuracy
+or Apple Silicon latency.
+
+For Russian voice commands, Freefall resolves known app names in the final
+transcript before dispatch. For example, “Открой гитхаб дисктоп” targets
+`GitHub Desktop`. “Открой в браузере гитап десктоп” keeps the browser instruction
+for the planner. The rule skips dictation, quotations and multi-step requests.
+Raw recognizer output is preserved for backend comparisons.
+
 ### Voice that stays on your Mac
 
 `--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
@@ -398,6 +457,24 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 Decision models (`--decider`): `openai:gpt-6-luna` (OpenAI Decisions API), `structured:<provider string>` (JSON answers from any provider above), `jev` (TypeSafe), `jev:openrouter:typesafe/jev-1.14` (Jev through OpenRouter's Decisions API, same OpenRouter key as the planner), `nemotron` (NVIDIA Nemotron 3.5 Decision 8B on your own vLLM or SGLang server, no key, text only: frames are not sent, the safety gate keeps its offline check as a floor, a malformed or empty reply asks instead of running, and Live mode's `check` tool and MCP `decide` do not work; `FREEFALL_NEMOTRON_BASE_URL`, default `http://127.0.0.1:8000/v1`), `local` (offline heuristics, used when no key is set).
 
+### Early voice scroll (CLI, opt in)
+
+Try `freefall run --voice --stt parakeet:v3 --decider local --early-scroll`
+in dry-run after installing the local speech model. Two consecutive partials
+must agree on one default scroll at the pointer (screen center if unavailable).
+Say “scroll down”, “scroll up”, “прокрути вниз” or “листай вверх”. The same
+direction can be worded differently. The local rule accepts these commands
+directly. A configured decision service must approve both addressing and
+completeness for an early start. The scroll goes through the usual safety
+gate and executor without a planner request. All other tasks wait for the
+final transcript and still use the configured planner, which may be remote.
+
+This flag requires local STT and checks partials every 250 ms by default.
+Repeated decoding costs CPU. Only enable live input if an occasional wrong
+scroll is acceptable: a correction can stop a pending scroll, but cannot undo
+one already posted. A longer request beginning with a stable scroll may
+end after that single action. Leave the flag off for multi-step requests.
+
 With `run --voice`, Freefall keeps listening if speech-to-text fails or the decision model cannot tell whether you were addressing it. While waiting for the first request, it reports each kind of failure once and points you to `--stt` or `--decider`.
 
 With `run --voice-file`, the decision model checks whether you were addressing Freefall. If the model gives no answer, Freefall skips that utterance and keeps listening. When the file ends without an accepted request, the command exits with code 3 if transcription or a decision failed, or code 1 for silence or background speech alone.
@@ -579,3 +656,19 @@ make test                     # Python tests, then Swift tests (CI runs the same
 MIT. See [LICENSE](LICENSE).
 
 The optional pointer lane talks to [Dexter-1 0.8B](https://huggingface.co/SteelmanLabs/Dexter-1-0.8B) by Steelman Labs, whose model and [server code](https://github.com/Steelman-Labs/dexter) are licensed under Apache 2.0. Neither is bundled; you run the server yourself.
+
+### Optional local GigaAM-Dev speech (Python)
+
+For Russian developer dictation, install the optional CPU runtime with
+`python -m pip install ".[gigaam-gguf]"` in the source checkout. Get
+`GigaAM-Dev-Q8_0.gguf` or `GigaAM-Dev-10K-Q8_0.gguf` from the
+[model card](https://huggingface.co/alesha-pro/GigaAM-Dev-GGUF).
+Keep the original filename in `~/.freefall/models/gigaam-dev` or point
+`FREEFALL_GGUF_DIR` at its directory. Freefall checks SHA-256 on first use.
+No model download or fallback to cloud speech happens at runtime.
+
+Try `freefall run --voice-file request.wav --stt gigaam-gguf:dev --decider local`.
+Use `gigaam-gguf:dev-10k` for the larger technical vocabulary. Both variants
+may render ordinary words as product names. Check the transcript in dry-run.
+The runtime decodes complete PCM snapshots, including partial requests.
+The planner can still receive text and screenshots according to your config.

@@ -681,6 +681,14 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
             "or Settings > Voice, or set stt to choose a hosted one)",
             None,
         )
+    if vendor == "gigaam-gguf":
+        from .audio.dev_speech import DevSpeech
+
+        try:
+            DevSpeech(split_spec(cfg.stt)[1])
+        except ValueError as exc:
+            return f"{cfg.stt}, local speech unavailable", str(exc)
+        return f"{cfg.stt}, local weights found (verified on first use)", None
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)
@@ -946,6 +954,12 @@ async def _run_async(args, cfg: Config) -> int:
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
+    if live and getattr(args, "local_navigation", False) and sys.platform == "win32":
+        from .windows_focus import still_target
+
+        target = os.environ.get("FREEFALL_NAV_TARGET")
+        if target:
+            executor.target_matches = lambda: still_target(target, args.text.startswith("scroll "))
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
 
     def capture_lost() -> None:
@@ -1073,12 +1087,28 @@ async def _run_async(args, cfg: Config) -> int:
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
+        local = None
+        if getattr(args, "local_navigation", False):
+            from .navigation import decide
+
+            local = decide(task_text, platform="macos" if sys.platform == "darwin" else "windows")
+            if local is None:
+                out("No local navigation match. No action taken.")
+                return 1
         # The database outlives this process. A new request owns its notes,
         # even if a previous command left an unfinished task active.
         request = tasks.add(task_text, activate=True)
         brain.note_task_id = request.id
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        if local:
+            navigation = local.intent
+        elif getattr(args, "early_scroll", False):
+            from .audio.voice import voice_scroll
+
+            navigation = voice_scroll(task_text)
+        else:
+            navigation = None
+        result = await brain.run_navigation(task_text, navigation) if navigation else await brain.run(task_text)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -1129,7 +1159,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
     (possibly a partial, before the user finished speaking)."""
     from .audio import VoicePipeline, make_stt, mic_chunks, wav_chunks
     from .audio.stt import missing_key
-    from .audio.voice import TranscriptionFailed, VoiceDecisionFailed
+    from .audio.voice import TranscriptionFailed, VoiceDecisionFailed, voice_scroll
     from .audio.early import early_enabled
 
     if split_spec(cfg.stt)[0] == "off":
@@ -1152,6 +1182,8 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         )
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
+    early_scroll = getattr(args, "early_scroll", False)
+
     def on_intent(text: str) -> None:
         out(f"voice intent: {text!r}")
         brain.task_from_partial = True
@@ -1160,12 +1192,20 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     def on_final(text: str) -> None:
         out(f"voice final: {text!r}")
+        if early_scroll and first.done() and not first.cancelled() and first.exception() is None:
+            original = voice_scroll(first.result())
+            if original and original != voice_scroll(text):
+                # Stop an outstanding gate check. Already posted input cannot be recalled.
+                brain.interrupt("voice scroll revised")
         brain.add_utterance(text)
 
     pipe = VoicePipeline(
         stt,
         decider,
-        partial_every_s=cfg.partial_every_s,
+        partial_every_s=min(cfg.partial_every_s, 0.08 if hasattr(stt, "create_stream") else 0.25)
+        if early_scroll
+        else cfg.partial_every_s,
+        early_scroll=early_scroll,
         on_intent=on_intent,
         on_final=on_final,
         early=early_enabled(cfg),
@@ -1235,6 +1275,17 @@ def cmd_run(args) -> int:
     if args.voice_file is not None and not args.voice_file.strip():
         print("error: --voice-file requires a nonblank WAV path", file=sys.stderr)
         return 2
+    if getattr(args, "local_navigation", False):
+        if not args.text or args.voice or args.voice_file:
+            print("--local-navigation takes a final --text command", file=sys.stderr)
+            return 2
+        cfg.decider = "local"
+    if getattr(args, "early_scroll", False):
+        from .audio.stt import voice_stays_local
+
+        if not (args.voice or args.voice_file) or not voice_stays_local(cfg):
+            print("--early-scroll requires --voice or --voice-file and local speech recognition", file=sys.stderr)
+            return 2
     if args.voice or args.voice_file:
         from .audio import local_speech
 
@@ -1474,7 +1525,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
     )
     r.add_argument("--text", help="task text")
+    r.add_argument(
+        "--local-navigation",
+        action="store_true",
+        help="allow only built-in scroll, tab and zoom commands; never fall back to a planner",
+    )
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
+    r.add_argument(
+        "--early-scroll",
+        action="store_true",
+        help="allow one early scroll on two matching local speech snapshots; other tasks wait for the final transcript",
+    )
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument(
         "--stt",
