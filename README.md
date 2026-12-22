@@ -331,7 +331,9 @@ Run `freefall serve` with the app connected and the MCP server drives the app th
 
 ## MCP registry
 
-The `server.json` at the repo root is the manifest for the official MCP registry. The project build produces the Python package named in `pyproject.toml`, at the same version as that file and `freefall.__version__`. `packages[].identifier` and both `version` fields in `server.json` match that build. A maintainer keeps those fields in step with the build, then runs `mcp-publisher publish` from the repo root.
+<!-- mcp-name: io.github.walidboulanouar/freefall -->
+
+The `server.json` at the repo root is the manifest for the official MCP registry. The project build produces the Python package named in `pyproject.toml`, at the same version as that file and `freefall.__version__`. `packages[].identifier` and both `version` fields in `server.json` match that build. This README is the package description on PyPI, so it carries the `mcp-name` marker above; the registry checks that marker for ownership of a PyPI package. A maintainer keeps those fields in step with the build, then runs `mcp-publisher publish` from the repo root.
 
 ## Use any model
 
