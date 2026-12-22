@@ -35,6 +35,15 @@ pub struct Args {
     pub yes: bool,
 }
 
+/// Platform-specific options must not split a shared flag from its value.
+pub fn takes_value(flag: &str) -> bool {
+    matches!(flag, "--brain" | "--text" | "--mode" | "--private" | "--seconds")
+}
+
+fn is_client_flag(flag: &str) -> bool {
+    takes_value(flag) || matches!(flag, "--fake" | "--yes" | "--help" | "-h")
+}
+
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
@@ -47,7 +56,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
+        // A missing value must never consume --fake and select the real desktop.
+        let mut value = || match it.next() {
+            Some(v) if flag == "--text" && v.trim().is_empty() => Err("--text needs a non-empty request".into()),
+            Some(v) if !v.trim().is_empty() && !is_client_flag(v) => Ok(v.clone()),
+            _ => Err(format!("{flag} needs a value")),
+        };
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
@@ -75,9 +89,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // screen session would answer every acting line with no_target_app (#1155).
     if a.mode == Mode::Background && a.private.is_none() {
         return Err("background mode acts on one app: add --private APP, for example --private notepad".into());
-    }
-    if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
-        return Err("--text needs a non-empty request".into());
     }
     Ok(a)
 }
@@ -754,6 +765,43 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn missing_values_cannot_swallow_client_flags() {
+        // A newly advertised flag must not silently become the preceding option's value.
+        let flags = USAGE.split([' ', '[', ']']).filter(|word| word.starts_with("--"));
+        for flag in flags.chain(["--help", "-h"]) {
+            for option in ["--text", "--private", "--brain", "--mode", "--seconds"] {
+                assert_eq!(parse_args(&s(&[option, flag])), Err(format!("{option} needs a value")));
+            }
+        }
+    }
+
+    #[test]
+    fn blank_option_values_are_rejected_without_trimming_valid_text() {
+        for blank in ["", " \t "] {
+            for option in ["--private", "--brain", "--mode", "--seconds"] {
+                let args = s(&["--fake", "--text", "hi", option, blank]);
+                assert_eq!(parse_args(&args), Err(format!("{option} needs a value")));
+            }
+            let args = s(&["--mode", "background", "--private", blank]);
+            assert_eq!(parse_args(&args), Err("--private needs a value".into()));
+            let args = s(&["--text", blank, "--text", "later"]);
+            assert_eq!(parse_args(&args), Err("--text needs a non-empty request".into()));
+        }
+        let args = parse_args(&s(&["--fake", "--private", "My Editor", "--text", "  hello  "])).unwrap();
+        assert_eq!(args.private.as_deref(), Some("My Editor"));
+        assert_eq!(args.text.as_deref(), Some("  hello  "));
+    }
+
+    #[test]
+    fn flags_inside_request_text_are_literal() {
+        for text in ["-1", "--example", "explain --fake"] {
+            let args = parse_args(&s(&["--text", text, "--fake"])).unwrap();
+            assert!(args.fake);
+            assert_eq!(args.text.as_deref(), Some(text));
+        }
     }
 
     #[test]
