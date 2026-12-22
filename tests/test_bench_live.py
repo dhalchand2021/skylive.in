@@ -2,7 +2,8 @@
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -168,6 +169,66 @@ def run(mode="planner", i=1, client="headless", ok=True, **ms):
     for k, v in ms.items():
         setattr(r, k, v)
     return r
+
+
+@pytest.mark.parametrize("client", bench_live.CLIENTS)
+@pytest.mark.parametrize(
+    "search_s, open_s, verified",
+    [
+        (0.25, 0.5, True),
+        (0.25, 0.75, False),  # exactly at the deadline
+        (0.25, 0.7504, False),  # still rounds to 1000 ms in the report
+        (1.225, 0.75, False),  # the second read should never start
+    ],
+)
+def test_verification_uses_label_completion_time(monkeypatch, tmp_path, client, search_s, open_s, verified):
+    from freefall.privacy import FrameGuard
+
+    bench = make_bench(tmp_path)
+    now = 0.0
+    reads = []
+    clock = SimpleNamespace(now=lambda: now)
+    session = SimpleNamespace(
+        clock=clock,
+        ring=SimpleNamespace(newest=lambda: SimpleNamespace(jpeg=b"fixture")),
+        receive=AsyncMock(),
+        stop=AsyncMock(),
+        acted=[],
+        action_times=[],
+        job=None,
+        live=None,
+        last_error=None,
+    )
+
+    async def read_label(ident):
+        nonlocal now
+        reads.append(ident)
+        if ident == "result-label":
+            now += search_s
+            return bench_live.EXPECT_SEARCH
+        now += open_s
+        return bench_live.EXPECT_OPEN
+
+    proc = Mock(returncode=None, wait=AsyncMock())
+    monkeypatch.setattr(bench_live, "time", SimpleNamespace(monotonic=clock.now))
+    monkeypatch.setattr(bench_live, "assert_private", AsyncMock(return_value=FrameGuard()))
+    monkeypatch.setattr(bench, "fixture_up", AsyncMock())
+    monkeypatch.setattr(bench, "client_up", AsyncMock(return_value=(proc, session, Mock())))
+    monkeypatch.setattr(bench, "stream_audio", AsyncMock())
+    monkeypatch.setattr(bench, "read_label", read_label)
+
+    result = asyncio.run(
+        bench.run_one(
+            "planner", 7, b"", 24000, (0, 0), live_provider="fake", planner="fake", timeout_s=1, client=client
+        )
+    )
+    assert reads == (["result-label", "opened-label"] if search_s < 1 else ["result-label"])
+    assert result.search_done == (search_s if search_s < 1 else None)
+    assert result.verified == (search_s + open_s if verified else None)
+    row = bench_live.summary([result])[0]
+    assert row["runs"] == 1 and row["verified"] == int(verified)
+    assert row["failed_runs"] == ([] if verified else [7])
+    assert row["end_to_verified_ms"]["n"] == int(verified)
 
 
 def test_p95_is_nearest_rank_and_skips_missing_values():

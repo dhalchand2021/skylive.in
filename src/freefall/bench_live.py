@@ -365,17 +365,26 @@ class Bench:
             if mode == "planner":
                 await audio
                 await s.receive(json.dumps({"type": "input.audio.end", "data": {}}))
-            deadline = time.monotonic() + timeout_s
-            while time.monotonic() < deadline:
-                if guard.tripped:
-                    raise GuardTripped(guard.tripped)
-                if r.search_done is None and (await self.read_label("result-label")) == EXPECT_SEARCH:
-                    r.search_done = s.clock.now()
-                if (await self.read_label("opened-label")) == EXPECT_OPEN:
-                    r.verified = s.clock.now()
+            # A label read can outlast the polling window. Use the same
+            # monotonic session timestamp for the deadline check and the result.
+            deadline = s.clock.now() + timeout_s
+            while not guard.tripped and s.clock.now() < deadline:
+                if r.search_done is None:
+                    result = await self.read_label("result-label")
+                    observed = s.clock.now()
+                    if observed >= deadline or guard.tripped:
+                        break
+                    if result == EXPECT_SEARCH:
+                        r.search_done = observed
+                opened = await self.read_label("opened-label")
+                observed = s.clock.now()
+                if observed >= deadline or guard.tripped:
+                    break
+                if opened == EXPECT_OPEN:
+                    r.verified = observed
                     r.ok = True
                     break
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(min(0.05, deadline - observed))
             stop.set()
             if guard.tripped:
                 raise GuardTripped(guard.tripped)
