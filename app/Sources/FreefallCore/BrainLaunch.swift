@@ -57,6 +57,8 @@ public enum BrainLaunch {
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
+        Provider(name: CustomServer.name, vendor: "openai-compatible", keyAccount: nil,
+                 defaultModel: "", keyHint: "Configure endpoints in Settings > Models"),
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
@@ -68,6 +70,7 @@ public enum BrainLaunch {
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+        if name == CustomServer.name { return [] }  // AppState scopes custom accounts to the saved endpoints.
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
@@ -97,8 +100,18 @@ public enum BrainLaunch {
     /// leaves a brain with stale keys behind. A brain started by hand keeps
     /// its own environment; this is only the app's launch.
     public static func childEnvironment(base: [String: String], keys: [String: String],
-                                        ownerToken: String? = nil) -> [String: String] {
+                                        ownerToken: String? = nil, settings: [String: String] = [:]) -> [String: String] {
         var env = base.filter { !isInheritedAPIKeyEnv($0.key) }
+        if !settings.isEmpty {
+            // Only the destinations and per-URL HTTP consent from the saved
+            // Custom services apply. An absent speech service must stay off.
+            for service in CustomServer.Service.allCases {
+                for suffix in ["_BASE_URL", "_ALLOW_HTTP"] {
+                    let name = service.prefix + suffix
+                    env[name] = settings[name]
+                }
+            }
+        }
         env.removeValue(forKey: ownerTokenEnv)  // only the token made for this launch
         let given = keys.filter { !$0.value.isEmpty }
         for (k, v) in given { env[k] = v }

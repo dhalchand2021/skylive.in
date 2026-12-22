@@ -28,7 +28,7 @@ public enum KeychainStore {
         )
     }
 
-    /// Only for handing the key to the brain process the app starts; never shown in the UI.
+    /// Only for local brain and connection test processes the app starts; never shown in the UI.
     public static func read(account: String) -> String? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account, kSecReturnData as String: true,

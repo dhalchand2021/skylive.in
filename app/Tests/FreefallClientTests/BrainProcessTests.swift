@@ -38,10 +38,11 @@ import Testing
     }
 
     /// `ensure` calls back on the main queue; wait for it from any thread.
-    func ensure(_ b: BrainProcess, url: String, spec: String, keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
+    func ensure(_ b: BrainProcess, url: String, spec: String, arguments: [String] = [],
+                settings: [String: String] = [:], keys: @escaping () -> [String: String]) -> BrainProcess.Outcome {
         let lock = NSLock()
         var out: BrainProcess.Outcome?
-        b.ensure(brainURL: url, providerSpec: spec, keys: keys) { o in lock.withLock { out = o } }
+        b.ensure(brainURL: url, providerSpec: spec, arguments: arguments, settings: settings, keys: keys) { o in lock.withLock { out = o } }
         let deadline = Date().addingTimeInterval(30)
         while lock.withLock({ out }) == nil, Date() < deadline {
             if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
@@ -243,6 +244,36 @@ import Testing
         #expect(!b.running)
         Thread.sleep(forTimeInterval: 0.3)
         #expect(!BrainProcess.listening(host: "127.0.0.1", port: port))
+    }
+
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func customPlannerOnlyReachesManagedChild() throws {
+        let b = repoBrain("custom-planner")
+        defer { b.stop() }
+        let url = "ws://127.0.0.1:\(freePort())/v1/session"
+        let planner = try #require(CustomServer(service: .llm, endpoint: "https://planner.example/v1", model: "vision"))
+        let speech = try #require(CustomServer(service: .stt, endpoint: "http://speech.example/v1", model: "speech"))
+        b.baseEnvironment.merge(speech.environment) { _, new in new }
+        b.baseEnvironment[CustomServer.speechKey] = "inherited"
+        b.baseEnvironment[BrainLaunch.ownerTokenEnv] = "stale"
+        let flags = ["--decider", "local", "--stt", "off"]
+        let outcome = ensure(b, url: url, spec: "openai-compatible:vision", arguments: flags,
+                             settings: planner.environment, keys: { [CustomServer.modelKey: Self.syntheticKey] })
+        #expect(outcome == .started)
+        let child = try #require(b.process)
+        let env = try #require(child.environment)
+        #expect(env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] == planner.baseURL)
+        #expect(env[CustomServer.modelKey] == Self.syntheticKey)
+        #expect(env["FREEFALL_APP_KEYS"] == CustomServer.modelKey)
+        #expect(env["FREEFALL_EXIT_WITH_APP"] == "1")
+        #expect(env[CustomServer.speechKey] == nil)
+        #expect(speech.environment.keys.allSatisfy { env[$0] == nil })
+        let endpoint = try #require(URL(string: url))
+        let owner = try #require(b.ownerToken(for: endpoint))
+        #expect(owner != "stale" && env[BrainLaunch.ownerTokenEnv] == owner)
+        let argv = arguments(of: child.processIdentifier)
+        #expect(Array(argv.suffix(flags.count)) == flags)
+        #expect(argv.contains("openai-compatible:vision"))
+        #expect(!argv.joined().contains(Self.syntheticKey) && !b.logTail().contains(Self.syntheticKey))
     }
 
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func keychainKeyReachesTheChildOnly() throws {

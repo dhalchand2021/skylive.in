@@ -126,6 +126,7 @@ def _key_vendor(spec: str) -> str | None:
         "lmstudio",
         "vllm",
         "openai-compatible",
+        "remote-stt",  # Custom transcription servers may be keyless.
         "whisper-local",
         "chatgpt",
         "codex",
@@ -1565,6 +1566,10 @@ def build_parser() -> argparse.ArgumentParser:
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
     serve.set_defaults(func=cmd_serve)
+    test = sub.add_parser("test-connection", help="check one custom model using synthetic input")
+    test.add_argument("service", choices=("llm", "stt"))
+    test.add_argument("--model", required=True)
+    test.set_defaults(func=cmd_test_connection)
     speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
@@ -1871,6 +1876,14 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+
+
+def cmd_test_connection(args):
+    import asyncio
+
+    from .connection_test import probe
+
+    print(asyncio.run(probe(args.service, args.model)))
 
 
 def cmd_speech_model(args):

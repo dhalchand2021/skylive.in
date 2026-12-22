@@ -127,11 +127,14 @@ public enum CLIProbe {
         public var output: String
     }
 
-    /// nil when it could not start or ran past `timeout` (its whole process
-    /// group is then stopped). `onStart` gets the process id (tests).
+    /// nil on launch failure, cancellation or timeout. The deadline covers
+    /// startup and exit. Cancellation and timeout stop the whole process group.
     public static func run(_ executable: String, _ arguments: [String], environment: [String: String],
                            directory: String, timeout: TimeInterval, limit: Int = 64 * 1024,
+                           includeStderr: Bool = true, cancellation: Progress? = nil,
                            onStart: (pid_t) -> Void = { _ in }) -> Result? {
+        let deadline = DispatchTime.now() + timeout
+        guard cancellation?.isCancelled != true else { return nil }
         var fds: [Int32] = [-1, -1]
         guard pipe(&fds) == 0 else { return nil }
         let (readEnd, writeEnd) = (fds[0], fds[1])
@@ -141,7 +144,11 @@ public enum CLIProbe {
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, writeEnd, 1)
-        posix_spawn_file_actions_adddup2(&actions, writeEnd, 2)
+        if includeStderr {
+            posix_spawn_file_actions_adddup2(&actions, writeEnd, 2)
+        } else {
+            posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        }
         posix_spawn_file_actions_addchdir_np(&actions, directory)
 
         var attr: posix_spawnattr_t?
@@ -199,16 +206,26 @@ public enum CLIProbe {
             ended.signal()
         }
 
-        if ended.wait(timeout: .now() + timeout) == .timedOut {
+        // Only cancellable callers need short waits. The worker that owns
+        // the child also stops it, so late cancellation cannot target a retry.
+        func waitForExit() -> Bool {
+            guard let cancellation else { return ended.wait(timeout: deadline) == .success }
+            while !cancellation.isCancelled && DispatchTime.now() < deadline {
+                if ended.wait(timeout: min(deadline, .now() + .milliseconds(25))) == .success { return true }
+            }
+            return false
+        }
+        if !waitForExit() {
             stopGroup(pid, waitingFor: ended)
             _ = eof.wait(timeout: .now() + 1)
             return nil
         }
         // Exited. A child it left behind may still hold the pipe: give it a
         // moment, then stop the group so nothing stays running.
-        if eof.wait(timeout: .now() + 0.3) == .timedOut {
+        if eof.wait(timeout: min(deadline, .now() + 0.3)) == .timedOut {
             killpg(pid, SIGKILL)
-            _ = eof.wait(timeout: .now() + 1)
+            _ = eof.wait(timeout: min(deadline, .now() + 1))
+            if DispatchTime.now() >= deadline { return nil }
         }
         lock.lock()
         defer { lock.unlock() }
