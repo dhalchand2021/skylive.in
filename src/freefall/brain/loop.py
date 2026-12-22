@@ -1776,6 +1776,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            frame_size=getattr(self.provider, "frame_size_in_prompt", True),
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1795,6 +1796,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            note=getattr(self.provider, "prompt_note", ""),
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(

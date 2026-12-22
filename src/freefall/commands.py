@@ -713,4 +713,8 @@ def model_space(model: str) -> str:
     name = model.rsplit("/", 1)[-1]
     if re.match(r"(?:qwen3-vl|qwen3\.5|holo-?3(?:\.\d+)?)(?:$|[:-])", name):
         return NORM1000
+    # Mistral 5 and Mistral Large point on a 0-1000 grid too; asked for pixels
+    # they miss nearly every target. Mistral Medium points in pixels.
+    if name.startswith(("mistral-5", "mistral-large")):
+        return NORM1000
     return NORM1000 if "gemini" in model else PIXELS

@@ -481,3 +481,67 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_mistral_stream_keeps_only_text_parts(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                # Reasoning models send content as parts; thinking never reaches the parser.
+                {
+                    "choices": [
+                        {"delta": {"content": [{"type": "thinking", "thinking": [{"type": "text", "text": "x"}]}]}}
+                    ]
+                },
+                {"choices": [{"delta": {"content": [{"type": "text", "text": "click 1 "}]}}]},
+                {"choices": [{"delta": {"content": "2\n"}}], "usage": {"prompt_tokens": 9, "completion_tokens": 3}},
+            ]
+        )
+    )
+    p = get_provider("mistral:mistral-medium-latest", cfg_with(monkeypatch, MISTRAL_API_KEY="m"))
+    assert p.name == "mistral:mistral-medium-latest"
+    assert "".join(collect(p)) == "click 1 2\n"
+    assert str(seen[0].url) == "https://api.mistral.ai/v1/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer m"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "mistral-medium-latest" and body["stream"] is True
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (9, 3)
+    assert get_provider("mistralai:mistral-small-latest", Config()).vendor == "mistral"
+
+
+@pytest.mark.parametrize(
+    "part", [{"type": "text"}, {"type": "text", "text": None}, {"type": "text", "text": 7}, "loose", None]
+)
+def test_mistral_stream_skips_a_text_part_without_text(mock, monkeypatch, part):
+    thinking = {"type": "thinking", "thinking": [{"type": "text", "text": "x"}], "text": "hidden"}
+    mixed = [thinking, part, {"type": "text", "text": "click 1 2\n"}]
+    mock(lambda r: sse([{"choices": [{"delta": {"content": mixed}}]}]))
+    p = get_provider("mistral:mistral-medium-latest", cfg_with(monkeypatch, MISTRAL_API_KEY="m"))
+    assert "".join(collect(p)) == "click 1 2\n"
+
+
+@pytest.mark.parametrize(
+    "model, temperature",
+    [("mistral-medium-latest", 0.2), ("mistral-5-nano", None), ("mistral-5-flash", None), ("mistral-5-0-flash", None)],
+)
+def test_mistral_5_is_asked_without_a_temperature(mock, monkeypatch, model, temperature):
+    """The Mistral 5 models answer HTTP 400 for any temperature but 1.0."""
+    seen = mock(lambda r: sse([{"choices": [{"delta": {"content": "wait 1\n"}}]}]))
+    collect(get_provider(f"mistral:{model}", cfg_with(monkeypatch, MISTRAL_API_KEY="m")))
+    body = json.loads(seen[0].content)
+    assert body.get("temperature") == temperature
+    assert body.get("reasoning_effort") == (None if temperature else "low")
+    # Mistral 5's thinking counts against max_tokens, so it gets room for it.
+    assert body["max_tokens"] == (50 if temperature else 1650)
+
+
+def test_mistral_needs_its_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="MISTRAL_API_KEY"):
+        collect(get_provider("mistral:mistral-small-latest", Config()))
+    assert seen == []
+    from freefall.server.dispatch import MissingKey
+
+    assert str(MissingKey("mistral", "MISTRAL_API_KEY")).startswith("No key for Mistral. ")

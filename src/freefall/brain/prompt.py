@@ -261,6 +261,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    note: str = "",
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -279,6 +280,8 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    note: a rule only this model needs (a provider's `prompt_note`); never in
+    Guide mode, where the user does the steps.
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -297,7 +300,8 @@ def system_prompt(
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
         return prompt + el + seen + _language_hint(language)
     el = (ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
-    return prompt + el + (POINT_PROMPT if pointer else "") + seen + _language_hint(language)
+    rule = f"\n{note}\n" if note else ""
+    return prompt + el + (POINT_PROMPT if pointer else "") + seen + rule + _language_hint(language)
 
 
 def build_context(
@@ -320,6 +324,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    frame_size: bool = True,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -340,10 +345,13 @@ def build_context(
                 "and sends, deletes, payments and credentials still need the user's confirmation):"
             )
             lines.extend(f"- {line}" for line in app_lines)
-    screen = f"Screenshot: {frame.width}x{frame.height} px"
-    if d is not None:
-        unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
-        screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
+    if grid and not frame_size:  # the size misleads some grid models (MistralProvider.frame_size_in_prompt)
+        screen = "Screenshot" + (f" of display {d.display_id}" if d is not None else "")
+    else:
+        screen = f"Screenshot: {frame.width}x{frame.height} px"
+        if d is not None:
+            unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
+            screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
     if grid:
         screen += "; write every X Y on the 0-1000 grid"
