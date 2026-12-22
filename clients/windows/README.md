@@ -4,6 +4,93 @@ The Windows client: the shared Rust core (`../core`) plus real Windows
 backends. One binary, `freefall-windows`, talks to the brain over the loopback
 WebSocket like the macOS app does.
 
+## Installing v0.3.0
+
+1. Download `Freefall-windows-x64.msi` from the
+   [v0.3.0 release page](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.0).
+2. Open the MSI and follow the setup pages. The final page shows where
+   Freefall was installed. Installing v0.3.0 over v0.2.0 upgrades it in place.
+3. Open **Freefall** from the Start menu. The shortcut starts the bundled
+   brain and opens a prompt for dry-run tasks, which show the planned actions
+   without clicking or typing. If the brain fails to start, open the
+   **Freefall brain** window from the taskbar to see the error.
+
+## Older installers (v0.2.0)
+
+The `Freefall-windows-x64.msi` on the
+[v0.2.0 release page](https://github.com/walidboulanouar/freefall/releases/tag/v0.2.0)
+has no setup dialogs or Start menu shortcut. A progress window that closes
+can mean the install succeeded: check for `C:\Program Files\Freefall` and
+Freefall in Settings > Apps > Installed apps. Opening the MSI again can
+reconfigure an existing installation and close just as quickly. See
+[#920](https://github.com/walidboulanouar/freefall/issues/920) and
+[#925](https://github.com/walidboulanouar/freefall/issues/925).
+
+To check the installed release without a model key, start its bundled brain
+in PowerShell:
+
+```powershell
+& "C:\Program Files\Freefall\freefall-brain.cmd" --provider fake:demo --decider local
+```
+
+Leave that terminal open. In a second PowerShell terminal, you can check that
+the client connects to the brain without capturing your desktop:
+
+```powershell
+& "C:\Program Files\Freefall\bin\freefall-windows.exe" --fake
+$LASTEXITCODE
+```
+
+Exit code 0 confirms that the client established a session and sent a
+fixture frame. Then, to check real display capture, run:
+
+```powershell
+& "C:\Program Files\Freefall\bin\freefall-windows.exe" --mode dry-run --text "Run the offline demo"
+```
+
+This captures the primary display and sends it only to the local brain. The
+scripted model makes no cloud request, and dry-run posts no clicks or keys.
+Press Esc twice to stop. Stop the brain with Ctrl+C in its terminal when
+finished. To use your configured model later, start the brain without the
+`--provider fake:demo --decider local` overrides; that model receives the
+task and captured screen. The full launcher path matters: v0.2.0 puts only
+`bin` on PATH, while `freefall-brain.cmd` lives one directory above it.
+
+If port 8765 is already in use, choose an unused port with `--port 8799` on
+the brain and `--brain ws://127.0.0.1:8799/v1/session` on either client
+command. Another program listening on the default port can produce a
+misleading HTTP 404. See
+[#1048](https://github.com/walidboulanouar/freefall/issues/1048).
+
+If installation did fail, collect a verbose log from the folder containing
+the MSI (this runs the installer again):
+
+```powershell
+msiexec.exe /i ".\Freefall-windows-x64.msi" /L*V "$env:TEMP\freefall-install.log" /norestart
+```
+
+Installation success and brain startup are separate checks. Smart App
+Control can block unsigned parts of the v0.2.0 runtime even after the MSI
+installs successfully; see
+[#810](https://github.com/walidboulanouar/freefall/issues/810). Keep Windows
+security protections enabled and include the exact startup error when
+reporting a failure. The newer packaging still has unsigned components,
+as explained below.
+
+## ChatGPT plans on Windows
+
+Codex CLI supports signing in with a ChatGPT plan, but Freefall's `chatgpt:`
+provider currently refuses Windows because its executable ownership check
+is POSIX-only. An existing Codex login or an explicit `FREEFALL_CODEX_BIN`
+does not bypass that check. See
+[#282](https://github.com/walidboulanouar/freefall/issues/282) and the proposed
+Windows trust checks in [#633](https://github.com/walidboulanouar/freefall/pull/633).
+Until Windows support is merged and released, use another supported
+provider or the offline demo. Building the current `main` does not by
+itself enable this provider on Windows.
+
+## Running the client
+
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
                  [--mode dry-run|background|guide] [--private APP] [--seconds N]
@@ -195,8 +282,8 @@ and `freefall-windows` both work by name in a new terminal (public #1105).
   the MSI's own database and fails unless it ships `freefall.cmd`, both
   `freefall-brain.cmd` copies, the client, the brain's `python.exe` and
   `LICENSE.txt`, the Start menu entry running `freefall.cmd`, the PATH entry,
-  the setup pages and the upgrade code. The v0.2.0 MSI had no launchers, no
-  Start menu entry and no setup pages (public #1440, #1462). The same script
+  the setup pages and the upgrade code. The v0.2.0 MSI had no Start menu
+  entry or setup pages (public #1440, #1462). The same script
   runs locally with msitools: `python3 scripts/ci/check_msi.py tables <msi>`.
 - **No Visual C++ runtime needed.** The client links the C runtime in
   (`+crt-static`): a clean Windows has no Visual C++ runtime, and the
