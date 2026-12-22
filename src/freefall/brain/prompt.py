@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from ..commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
-from ..platforms import PLATFORM_NAMES, local_platform, resolve_platform
+from ..platforms import PLATFORM_NAMES, resolve_platform
 from ..types import Frame
 
 # Sequences in a user's note that could pass for prompt structure: code fences,
@@ -315,6 +315,7 @@ def build_context(
     cursor_px: tuple[int, int] | None = None,
     hints: list[str] | None = None,
     dry_run: bool = False,
+    platform: str | None = None,
     space: str = "pixels",
     elements: list[str] | None = None,
     elements_truncated: bool = False,
@@ -342,7 +343,7 @@ def build_context(
             lines.extend(f"- {line}" for line in app_lines)
     screen = f"Screenshot: {frame.width}x{frame.height} px"
     if d is not None:
-        unit = "px" if local_platform() == "windows" else "pt"  # the brain's own capture on Windows
+        unit = "pt" if resolve_platform(platform) == "macos" else "px"  # points only on macOS; pc display coords are physical px
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
     if grid:

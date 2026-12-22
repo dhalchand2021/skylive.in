@@ -778,7 +778,7 @@ def cmd_doctor(args) -> int:
         from .capture.displays import cursor_position, list_displays
 
         print("\nDisplays:")
-        unit = "px" if sys.platform == "win32" else "pt"
+        unit = "pt" if sys.platform == "darwin" else "px"  # points only on macOS
         for d in list_displays():
             main = " main" if d.is_main else ""
             print(
@@ -966,7 +966,7 @@ async def _run_async(args, cfg: Config) -> int:
         gate=ChangeGate(cfg.change_threshold, cfg.heartbeat_s),
         on_capture_lost=capture_lost,
     )
-    unit = "px" if sys.platform == "win32" else "pt"
+    unit = "pt" if sys.platform == "darwin" else "px"  # points only on macOS
     out(
         f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated"
