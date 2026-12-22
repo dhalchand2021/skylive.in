@@ -455,6 +455,12 @@ def test_region_request_rejects_spoken_and_routine_only_flags():
             await s.receive(
                 json.dumps({"type": "input.text.append", "data": {"text": "hi", "routine_only": True, "region": reg}})
             )
+        with pytest.raises(ValueError, match="invalid region"):
+            await s.receive(json.dumps({"type": "input.text.append", "data": {"text": "hi", "region": None}}))
+        with pytest.raises(ValueError, match="invalid spoken flag"):
+            await s.receive(
+                json.dumps({"type": "input.text.append", "data": {"text": "hi", "spoken": True, "region": None}})
+            )
         assert s.job is None
 
     asyncio.run(run())

@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var askRegionHotkey: Hotkey?
     let regionSelector = RegionSelectionController()
     private var regionCaptureTask: Task<Void, Never>?
+    private var regionCaptureID = UUID()
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -106,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
         state.shortcutsChanged = { [weak self] in self?.registerShortcuts() }
+        state.cancelRegionSelection = { [weak self] in self?.cancelRegionSelector() }
         registerShortcuts()
         state.recordStatus()  // what `freefall-client doctor` reports for this app, not for a terminal
         // Look for a signed-in Codex CLI up front, so a user on the Demo model
@@ -330,14 +332,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             : (held ? SystemShortcuts.note(talk) : (regionHeld ? c.askRegion.map(SystemShortcuts.note) : nil))
     }
 
+    func cancelRegionSelector() {
+        regionCaptureID = UUID()
+        regionCaptureTask?.cancel()
+        regionCaptureTask = nil
+        regionSelector.close()
+    }
+
     /// Freeze the display under the pointer in a `sharingType = .none` overlay
     /// so the user can drag a box or click a window, mark it up, blur parts,
     /// and ask about that area alone. Esc cancels with nothing sent.
     func openRegionSelector() {
         if regionSelector.isOpen || regionCaptureTask != nil {
-            regionCaptureTask?.cancel()
-            regionCaptureTask = nil
-            regionSelector.close()
+            cancelRegionSelector()
             return
         }
         guard state.disclosureAccepted else {
@@ -355,28 +362,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let mode = state.captureMode
         let targetApp = state.sharedApp
         let includeOwn = state.letModelSeeFreefall
+        let captureID = UUID()
+        regionCaptureID = captureID
         regionCaptureTask = Task { [weak self] in
             guard let self else { return }
-            defer { Task { @MainActor [weak self] in self?.regionCaptureTask = nil } }
             do {
                 let capture = try await ScreenCapturer.captureFrozenDisplay(
                     at: pointer, mode: mode, targetApp: targetApp, includeOwnWindows: includeOwn
                 )
-                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.regionCaptureID == captureID else { return }
+                    self.regionCaptureTask = nil
+                    guard self.state.captureMode == mode, self.state.sharedApp == targetApp else { return }
                     self.regionSelector.show(capture: capture, onAsk: { [weak self] text, crop in
-                        self?.state.askRegion(text, crop: crop)
+                        guard let self, self.state.captureMode == mode, self.state.sharedApp == targetApp else { return }
+                        self.state.askRegion(text, crop: crop)
                     })
                 }
             } catch let err as RegionSelectionError {
-                guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard self.regionCaptureID == captureID else { return }
+                    self.regionCaptureTask = nil
+                    guard !Task.isCancelled else { return }
                     self.state.notify(CompanionNotice(short: err.message, full: err.message), state: .error)
                 }
             } catch {
-                guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard self.regionCaptureID == captureID else { return }
+                    self.regionCaptureTask = nil
+                    guard !Task.isCancelled else { return }
                     self.state.notify(CompanionNotice(short: "Could not capture the screen", full: "Could not capture the selected display. Check Screen Recording permission."), state: .error)
                 }
             }

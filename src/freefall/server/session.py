@@ -888,11 +888,12 @@ class Session:
                 replay = d.get("replay", False)
                 if not isinstance(replay, bool):
                     raise ValueError("invalid replay flag")
+                has_region = "region" in d
                 raw_region = d.get("region")
                 spoken = d.get("spoken", False)
-                if not isinstance(spoken, bool) or (spoken and (replay or raw_region is not None)):
+                if not isinstance(spoken, bool) or (spoken and (replay or has_region)):
                     raise ValueError("invalid spoken flag")
-                region_frame = _decode_region(raw_region, self.clock.now()) if raw_region is not None else None
+                region_frame = _decode_region(raw_region, self.clock.now()) if has_region else None
                 required = d.get("routine_only", False)
                 if not isinstance(required, bool) or (
                     required

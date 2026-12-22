@@ -218,14 +218,20 @@ final class AppState: ObservableObject {
     @Published var captureMode: CaptureMode {
         didSet {
             defaults.set(captureMode.rawValue, forKey: "captureMode")
-            if oldValue != captureMode { pendingText.removeAll { $0.crop != nil } }
+            if oldValue != captureMode {
+                pendingText.removeAll { $0.crop != nil }
+                cancelRegionSelection()
+            }
             captureChanged(oldValue != captureMode)
         }
     }
     @Published var privateApp: String {
         didSet {
             defaults.set(privateApp, forKey: "privateApp")
-            if oldValue != privateApp { pendingText.removeAll { $0.crop != nil } }
+            if oldValue != privateApp {
+                pendingText.removeAll { $0.crop != nil }
+                cancelRegionSelection()
+            }
             captureChanged(oldValue != privateApp && captureMode == .app)
         }
     }
@@ -248,6 +254,9 @@ final class AppState: ObservableObject {
     @Published var needsDisclosure = false
     /// Shows the disclosure window (set by the app delegate).
     var showDisclosure: () -> Void = {}
+    /// Cancels any in-flight region capture and closes the selection overlay
+    /// when Stop runs or the sharing scope changes (set by the app delegate).
+    var cancelRegionSelection: () -> Void = {}
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
     /// Settings > Startup: check GitHub for a signed newer release once a day.
@@ -1210,6 +1219,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        cancelRegionSelection()
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }

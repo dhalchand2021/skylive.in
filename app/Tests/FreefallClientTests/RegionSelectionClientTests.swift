@@ -383,7 +383,13 @@ import Testing
 
         let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 300, scale: 1)
         let bright = try makeImage(width: 400, height: 300) { _, _ in (240, 230, 220) }
-        let redacted = ScreenCapturer.redactFrozenImage(bright, fields: fields, display: display)
+        // Fail closed when redaction rendering fails with non-empty secure fields.
+        let renderFailed = ScreenCapturer.redactFrozenImage(
+            bright, fields: fields, display: display, render: { _, _ in nil }
+        )
+        #expect(renderFailed == nil)
+
+        let redacted = try #require(ScreenCapturer.redactFrozenImage(bright, fields: fields, display: display))
 
         // Render pixels to RGBA and verify both password rects are blacked out while outside stays bright.
         var rgba = [UInt8](repeating: 0, count: 400 * 300 * 4)
@@ -404,6 +410,56 @@ import Testing
         #expect(pFocused.0 == 0 && pFocused.1 == 0 && pFocused.2 == 0)
         #expect(pScanned.0 == 0 && pScanned.1 == 0 && pScanned.2 == 0)
         #expect(pOutside.0 > 200 && pOutside.1 > 200 && pOutside.2 > 200)
+    }
+
+    @Test func frozenSecureFieldsAsyncRetriesTransientWebHoldsAndFailsClosedOtherwise() async {
+        // 1. Transient browser AXWebArea holds (.webFieldUnknown / .webPageHidden) retry and succeed once check finishes.
+        let webRect = CGRect(x: 50, y: 60, width: 120, height: 24)
+        var calls = 0
+        let recovered = await ScreenCapturer.frozenSecureFieldsAsync(
+            scope: .screen(front: 4242),
+            verdict: { _ in
+                calls += 1
+                if calls == 1 { return .hold(.webFieldUnknown) }
+                if calls == 2 { return .hold(.webPageHidden) }
+                return .mask([webRect])
+            },
+            scan: { _ in SecureFieldMask.Scan(rects: [], capped: false) },
+            maxAttempts: 5,
+            retryDelayNs: 1_000_000
+        )
+        #expect(calls == 3)
+        #expect(recovered == .success([webRect]))
+
+        // 2. Permanent holds (.noAccess) fail closed immediately without retrying.
+        var permanentCalls = 0
+        let permanent = await ScreenCapturer.frozenSecureFieldsAsync(
+            scope: .screen(front: 4242),
+            verdict: { _ in
+                permanentCalls += 1
+                return .hold(.noAccess)
+            },
+            scan: { _ in SecureFieldMask.Scan(rects: [], capped: false) },
+            maxAttempts: 5,
+            retryDelayNs: 1_000_000
+        )
+        #expect(permanentCalls == 1)
+        #expect(permanent == .failure(.secureHold(SecureFieldMask.Hold.noAccess.overlayText)))
+
+        // 3. Persistent .webFieldUnknown still fails closed once retries are exhausted.
+        var persistentCalls = 0
+        let persistent = await ScreenCapturer.frozenSecureFieldsAsync(
+            scope: .screen(front: 4242),
+            verdict: { _ in
+                persistentCalls += 1
+                return .hold(.webFieldUnknown)
+            },
+            scan: { _ in SecureFieldMask.Scan(rects: [], capped: false) },
+            maxAttempts: 3,
+            retryDelayNs: 1_000_000
+        )
+        #expect(persistentCalls == 3)
+        #expect(persistent == .failure(.secureHold(SecureFieldMask.Hold.webFieldUnknown.overlayText)))
     }
 
     // MARK: - End-to-end against the real Python brain with a scripted fake model
@@ -471,15 +527,26 @@ import Testing
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
 
+        // Keep tmpHome short so `$HOME/.freefall/control-<port>.sock` stays well
+        // under macOS's 104-byte AF_UNIX sun_path limit.
+        let baseTemp = FileManager.default.temporaryDirectory
+        let tmpParent = baseTemp.path.count <= 64 ? baseTemp : URL(fileURLWithPath: "/tmp", isDirectory: true)
+        let tmpHome = tmpParent.appendingPathComponent("ff-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpHome) }
+
         let port = freePort()
         let brain = BrainProcess()
         brain.install = BrainLaunch.Install(python: Self.venvPython, root: Self.root)
-        brain.logURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("freefall-region-brain-\(UUID().uuidString).log")
-        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasSuffix("_API_KEY") }
+        brain.logURL = tmpHome.appendingPathComponent("brain.log")
+        var env = ProcessInfo.processInfo.environment.filter {
+            !$0.key.hasSuffix("_API_KEY") && !$0.key.hasPrefix("FREEFALL_")
+        }
+        env["HOME"] = tmpHome.path
+        env["FREEFALL_DATA_DIR"] = tmpHome.appendingPathComponent(".freefall").path
         env["FREEFALL_FAKE_SCRIPT_FILE"] = scriptURL.path
         brain.baseEnvironment = env
-        defer { brain.stop(); try? FileManager.default.removeItem(at: brain.logURL) }
+        defer { brain.stop() }
 
         let started = brain.start(host: "127.0.0.1", port: port, providerSpec: "fake:region-e2e", keys: [:])
         #expect(started == .started, "brain failed to start: \(started)")

@@ -4,9 +4,48 @@ import Testing
 @testable import FreefallClient
 @testable import FreefallCore
 
+/// Isolated `AppState` harness for region-ask tests: dedicated per-test
+/// `UserDefaults` suite, temp `MemoryStore` directory, stubbed permissions and
+/// readiness recorder, and pre-seeded Local provider so nothing touches real
+/// `$HOME`, `readiness.json`, Keychain, or other parallel test suites.
+@MainActor
+private final class RegionAskHarness {
+    let suite: String
+    let memoryDir: URL
+    let state: AppState
+
+    init() {
+        suite = "ai.freefall.app.region-ask-tests.\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        store.removePersistentDomain(forName: suite)
+        store.set("Local", forKey: "provider")
+        store.set("qwen2.5vl:7b", forKey: "model")
+        memoryDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("freefall-region-ask-mem-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: memoryDir, withIntermediateDirectories: true)
+        let s = AppState(store: store, memory: MemoryStore(directory: memoryDir))
+        s.keyIsSaved = { _ in false }
+        s.chatgptSignIn = .chatgpt
+        s.agentAccounts = [.codex: .signedIn, .claude: .missing, .antigravity: .missing]
+        s.speechModel = ""
+        s.captureMode = .screen
+        s.voiceOn = true
+        s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+        s.recordReadiness = { _ in }
+        s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: false)))
+        self.state = s
+    }
+
+    deinit {
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: memoryDir)
+    }
+}
+
 @MainActor
 @Test func askRegionShortcutDefaultsOffAndNotifiesRegistrationOnChange() {
-    let state = onboardingState()
+    let h = RegionAskHarness()
+    let state = h.state
     #expect(state.companion.askRegion == nil)
     var registrations = 0
     state.shortcutsChanged = { registrations += 1 }
@@ -19,10 +58,13 @@ import Testing
 
 @MainActor
 @Test func askRegionWaitsForDisclosureAndStopClearsQueuedRegion() {
-    let state = onboardingState()
+    let h = RegionAskHarness()
+    let state = h.state
     state.consent = Disclosure.Consent()  // disclosure not accepted yet
     var disclosureShown = 0
+    var cancelledSelector = 0
     state.showDisclosure = { disclosureShown += 1 }
+    state.cancelRegionSelection = { cancelledSelector += 1 }
     let crop = RegionCrop.Rendered(
         jpeg: Data([0xFF, 0xD8, 0xFF, 0xD9]),
         width: 100,
@@ -35,14 +77,13 @@ import Testing
     #expect(state.status == .off)
     state.stop()
     #expect(state.pendingText.isEmpty)
+    #expect(cancelledSelector == 1)
 }
 
 @MainActor
 @Test func regionThenTypedQueuedWhileConnectingReachBrainInOrder() throws {
-    let state = onboardingState()
-    state.provider = "Local"
-    state.model = "qwen2.5vl:7b"
-    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+    let h = RegionAskHarness()
+    let state = h.state
     state.quietSessions = true
     #expect(state.disclosureAccepted)
 
@@ -90,9 +131,12 @@ import Testing
 
 @MainActor
 @Test func changingCaptureModeOrPrivateAppDropsQueuedRegionCrops() {
-    let state = onboardingState()
+    let h = RegionAskHarness()
+    let state = h.state
     state.consent = Disclosure.Consent()
     state.quietSessions = true
+    var cancelledSelector = 0
+    state.cancelRegionSelection = { cancelledSelector += 1 }
     let crop = RegionCrop.Rendered(
         jpeg: Data([0xFF, 0xD8, 0xFF, 0xD9]),
         width: 100,
@@ -107,11 +151,14 @@ import Testing
     #expect(state.pendingText.count == 2)
     state.captureMode = .app
     #expect(state.pendingText.count == 1 && state.pendingText[0].crop == nil)
+    #expect(cancelledSelector == 1)
 
     // Queue a crop for AppA, then switch privateApp to AppB: AppA's crop is dropped.
     state.privateApp = "AppA"
+    #expect(cancelledSelector == 2)
     state.askRegion("from AppA", crop: crop)
     #expect(state.pendingText.contains { $0.crop != nil })
     state.privateApp = "AppB"
     #expect(!state.pendingText.contains { $0.crop != nil })
+    #expect(cancelledSelector == 3)
 }

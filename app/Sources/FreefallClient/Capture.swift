@@ -797,13 +797,57 @@ extension ScreenCapturer {
         }
     }
 
+    /// Async wrapper for `frozenSecureFields` used by one-shot frozen display
+    /// capture: web pages (`AXWebArea`) start an asynchronous page check on
+    /// first touch and transiently return `.webFieldUnknown` / `.webPageHidden`
+    /// until that check finishes. Retries briefly for those transient holds,
+    /// then fails closed on any remaining hold.
+    public static func frozenSecureFieldsAsync(
+        scope: SecureFieldMask.Scope,
+        verdict: @escaping (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { SecureFieldMask.shared.verdict($0) },
+        scan: ((pid_t) -> SecureFieldMask.Scan)? = nil,
+        maxAttempts: Int = 10,
+        retryDelayNs: UInt64 = 50_000_000
+    ) async -> Result<[CGRect], RegionSelectionError> {
+        let attempts = max(1, maxAttempts)
+        for attempt in 0..<attempts {
+            switch verdict(scope) {
+            case .hold(let why) where (why == .webFieldUnknown || why == .webPageHidden) && attempt < attempts - 1:
+                if retryDelayNs > 0 { try? await Task.sleep(nanoseconds: retryDelayNs) }
+                if Task.isCancelled { return .failure(.secureHold(why.overlayText)) }
+            case .hold(let why):
+                return .failure(.secureHold(why.overlayText))
+            case .mask(var fields):
+                let pid: pid_t?
+                switch scope {
+                case .app(let p): pid = p
+                case .screen(let front): pid = front
+                }
+                if let pid, pid != getpid() {
+                    let scanner = scan ?? { SecureFieldMask.scanSecure(pid: $0) }
+                    fields += scanner(pid).rects
+                }
+                return .success(fields)
+            }
+        }
+        return .failure(.secureHold(SecureFieldMask.Hold.webFieldUnknown.overlayText))
+    }
+
     /// Black out any secure-field rects (Quartz global points) on a frozen
     /// display capture before it enters the selection overlay or crop encoder.
-    public static func redactFrozenImage(_ shot: CGImage, fields: [CGRect], display: DisplayGeometry,
-                                         context: CIContext = CIContext(options: [.cacheIntermediates: false])) -> CGImage {
+    /// Fails closed (returns `nil`) if `fields` is non-empty and rendering fails.
+    public static func redactFrozenImage(
+        _ shot: CGImage,
+        fields: [CGRect],
+        display: DisplayGeometry,
+        context: CIContext = CIContext(options: [.cacheIntermediates: false]),
+        render: ((CIImage, CGRect) -> CGImage?)? = nil
+    ) -> CGImage? {
         guard !fields.isEmpty else { return shot }
         let out = Self.redacted(CIImage(cgImage: shot), fields: fields, width: shot.width, height: shot.height, area: display)
-        return context.createCGImage(out, from: CGRect(x: 0, y: 0, width: shot.width, height: shot.height)) ?? shot
+        let bounds = CGRect(x: 0, y: 0, width: shot.width, height: shot.height)
+        let makeImage = render ?? { context.createCGImage($0, from: $1) }
+        return makeImage(out, bounds)
     }
 
     /// Capture one frozen frame of the display under `pointer` for the region
@@ -843,17 +887,14 @@ extension ScreenCapturer {
                 throw RegionSelectionError.noTargetWindow(targetName)
             }
             let secureFields: [CGRect]
-            switch Self.frozenSecureFields(scope: .app(bound.pid)) {
+            switch await Self.frozenSecureFieldsAsync(scope: .app(bound.pid)) {
             case .success(let rects): secureFields = rects
             case .failure(let err): throw err
             }
-            let preBounds = Self.windowBounds(pid: bound.pid)
-                .map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
-                .compactMap { r -> CGRect? in
-                    let i = display.bounds.intersection(r)
-                    return i.isNull || i.width < RegionSelectionLogic.minSelectionPt || i.height < RegionSelectionLogic.minSelectionPt ? nil : i
-                }
-            guard !preBounds.isEmpty else {
+            let preRawList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+            let preWindows = Self.regionWindows(from: preRawList, on: display, ownPID: me, targetPID: bound.pid, includeOwn: false)
+                .filter(\.isTarget)
+            guard !preWindows.isEmpty else {
                 throw RegionSelectionError.noTargetWindow(targetName)
             }
             let filter = SCContentFilter(display: scDisplay, including: [scApp], exceptingWindows: [])
@@ -861,13 +902,11 @@ extension ScreenCapturer {
             guard ProcessIdentity.stillBound(bound, current: ProcessIdentity.of(bound.pid)) else {
                 throw RegionSelectionError.noTargetWindow(targetName)
             }
-            let rawBounds = Self.windowBounds(pid: bound.pid)
-            let targetRects = rawBounds
-                .map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) }
-                .compactMap { r -> CGRect? in
-                    let i = display.bounds.intersection(r)
-                    return i.isNull || i.width < RegionSelectionLogic.minSelectionPt || i.height < RegionSelectionLogic.minSelectionPt ? nil : i
-                }
+            let rawList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+            let windows = Self.regionWindows(from: rawList, on: display, ownPID: me, targetPID: bound.pid, includeOwn: false)
+                .filter(\.isTarget)
+            let targetRects = windows.map(\.frame)
+            let rawBounds = targetRects.map { (x: Double($0.minX), y: Double($0.minY), w: Double($0.width), h: Double($0.height)) }
             let maskRects = CaptureSource.maskRects(windows: rawBounds, mapping: Mapping(shotW: shot.width, shotH: shot.height, display: display))
             let redactedImg = Self.redacted(CIImage(cgImage: shot), fields: secureFields, width: shot.width, height: shot.height, area: display)
             guard !targetRects.isEmpty, !maskRects.isEmpty,
@@ -875,21 +914,20 @@ extension ScreenCapturer {
                                                   from: CGRect(x: 0, y: 0, width: shot.width, height: shot.height)) else {
                 throw RegionSelectionError.noTargetWindow(targetName)
             }
-            let rawList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
-            let windows = Self.regionWindows(from: rawList, on: display, ownPID: me, targetPID: bound.pid, includeOwn: false)
-                .filter(\.isTarget)
             return FrozenDisplayCapture(image: maskedCG, display: display, windows: windows,
                                         privateTargetApp: targetName, targetWindows: targetRects)
         }
 
         let secureFields: [CGRect]
-        switch Self.frozenSecureFields(scope: .screen(front: frontPID)) {
+        switch await Self.frozenSecureFieldsAsync(scope: .screen(front: frontPID)) {
         case .success(let rects): secureFields = rects
         case .failure(let err): throw err
         }
         let filter = Self.displayFilter(scDisplay, content: content, includeOwn: includeOwnWindows, me: me)
         let shot = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-        let redactedShot = Self.redactFrozenImage(shot, fields: secureFields, display: display, context: ci)
+        guard let redactedShot = Self.redactFrozenImage(shot, fields: secureFields, display: display, context: ci) else {
+            throw RegionSelectionError.encodingFailed
+        }
         let rawList = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
         let windows = Self.regionWindows(from: rawList, on: display, ownPID: me, targetPID: nil, includeOwn: includeOwnWindows)
         return FrozenDisplayCapture(image: redactedShot, display: display, windows: windows)
