@@ -208,6 +208,29 @@ freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voi
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### Local screen and voice with Ollama
+
+On macOS, [Qwen3-VL 4B Instruct](https://ollama.com/library/qwen3-vl:4b-instruct) can plan clicks from the screen with Ollama. From a source checkout, run `make app` with Python 3.12 or 3.13. Start Ollama on this Mac, bring a window with a search field into view, and try a dry run. The terminal prints the planned actions.
+
+```bash
+ollama pull qwen3-vl:4b-instruct
+.venv/bin/freefall run --dry-run --provider ollama:qwen3-vl:4b-instruct \
+  --decider local --text "Click the search field"
+```
+
+To try another installed model, copy its full tag from `ollama list`. Run `ollama show <tag>` and look for `vision` under **Capabilities** before using it for screen commands. Pass the tag to the CLI as `--provider ollama:<tag>`.
+
+To try the same request by voice, generate a sample WAV with the built-in macOS `say` command, then pass it to Freefall. You can also use your own 16-bit mono WAV.
+
+```bash
+say --file-format=WAVE --data-format=LEI16@24000 -o request.wav "Click the search field."
+.venv/bin/freefall speech-model install parakeet:v3
+.venv/bin/freefall run --dry-run --provider ollama:qwen3-vl:4b-instruct \
+  --decider local --stt parakeet:v3 --voice-file request.wav
+```
+
+For push-to-talk in the Mac app, choose **Local** in Models, enter `qwen3-vl:4b-instruct`, and select **Parakeet v3** in Voice. To keep decisions on this Mac when an OpenAI key is saved, set `decider = "local"` in `~/.config/freefall/config.toml` and restart the brain.
+
 ### Voice that stays on your Mac
 
 `--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):
