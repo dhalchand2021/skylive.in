@@ -129,6 +129,48 @@ class AdapterTests(IsolatedAsyncioTestCase):
         )
         self.assertIsNone(_key_vendor("nemotron"))
 
+    async def test_nemotron_nim_sends_the_key(self):
+        from freefall.config import Config
+        from freefall.decide import get_decider
+        from freefall.decide.nemotron import NIM_BASE_URL, NIM_MODEL
+
+        def handle(request):
+            self.assertEqual(str(request.url), f"{NIM_BASE_URL}/systemone")
+            self.assertEqual(request.headers["authorization"], "Bearer nvapi-test")
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], NIM_MODEL)
+            return httpx.Response(200, json={"answers": {"done": {"type": "noul", "noul": 0.9}}})
+
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "nvapi-test"}):
+            d = get_decider("nemotron", Config())
+            self.assertEqual((d.model, d.base_url), (NIM_MODEL, NIM_BASE_URL))
+            with mock_http(handle):
+                result = await d.decide(QUESTIONS[:1], text="hi")
+        self.assertEqual(result[0].probability, 0.9)
+
+    async def test_nemotron_local_sends_no_key_even_with_one_set(self):
+        def handle(request):
+            self.assertNotIn("authorization", request.headers)
+            return httpx.Response(200, json={"answers": {"done": {"type": "noul", "noul": 0.9}}})
+
+        d = NemotronDecider(base_url="http://127.0.0.1:8000/v1")
+        with mock_http(handle):
+            result = await d.decide(QUESTIONS[:1], text="hi")
+        self.assertEqual(result[0].probability, 0.9)
+
+    def test_nemotron_explicit_model_beats_the_default(self):
+        from freefall.config import Config
+        from freefall.decide import get_decider
+        from freefall.decide.nemotron import NIM_BASE_URL, NIM_MODEL
+
+        with patch.dict("os.environ", {"NVIDIA_API_KEY": "nvapi-test"}):
+            d = get_decider("nemotron:nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4", Config())
+        self.assertEqual((d.model, d.base_url), ("nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4", NIM_BASE_URL))
+
+        with patch.dict("os.environ", {"FREEFALL_NEMOTRON_BASE_URL": "http://127.0.0.1:18004/v1"}):
+            d = get_decider(f"nemotron:{NIM_MODEL}", Config())
+        self.assertEqual((d.model, d.base_url), (NIM_MODEL, "http://127.0.0.1:18004/v1"))
+
     async def test_jev_text_only_omits_image_header(self):
         def handle(request):
             self.assertNotIn("typesafe-danger-zone-images", request.headers)

@@ -12,7 +12,9 @@ Specs:
   jev:openrouter:<model>         Jev through OpenRouter's Decisions API,
                                  e.g. jev:openrouter:typesafe/jev-1.14
   nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
-                                 vLLM or SGLang server (text only, no key)
+                                 vLLM or SGLang server, or NVIDIA's hosted
+                                 catalog when NVIDIA_API_KEY is set (text
+                                 only; key optional)
 """
 
 from __future__ import annotations

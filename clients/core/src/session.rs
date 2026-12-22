@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends};
+use crate::consent;
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -85,7 +86,12 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
+// Mappings only (two rects each, no pixels): keeping many costs nothing and
+// a slow brain plans on frames from before a fast capture loop evicted them
+// (a NIM turn takes ~20 s while the client captures about one frame a
+// second; the brain's stale check passes an evicted frame whenever the
+// screen has not changed, and the command then named a gone frame).
+const KEEP_FRAMES: usize = 256;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =
@@ -199,6 +205,20 @@ impl<T: Transport> Client<T> {
 
     fn binding(&self) -> Option<TargetBinding> {
         self.cfg.scope.binding()
+    }
+
+    /// The terminal question of `ConfirmPolicy::Ask`. A yes approves; the
+    /// countdown the brain names goes into the prompt, and no terminal (a
+    /// piped stdin, a Start menu launch) denies, like `ConfirmPolicy::Deny`.
+    fn ask_confirm(r: &ConfirmRequest) -> bool {
+        let question = format!(
+            "Freefall asks to confirm: {} ({} s to answer). Run it? [y/N] ",
+            r.summary, r.countdown_s
+        );
+        matches!(
+            consent::ask_terminal(&question).as_deref().map(str::trim),
+            Some(a) if a.eq_ignore_ascii_case("y") || a.eq_ignore_ascii_case("yes")
+        )
     }
 
     /// Send `session.create` and wait for `session.created`.
@@ -427,7 +447,11 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = match self.cfg.confirm {
+                    ConfirmPolicy::Approve => !self.stopped,
+                    ConfirmPolicy::Ask => !self.stopped && Self::ask_confirm(r),
+                    ConfirmPolicy::Deny => false,
+                };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -545,12 +569,23 @@ impl<T: Transport> Client<T> {
             return self.open(target);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let mapping = match self.frames.iter().find(|(s, _)| *s == seq) {
+            Some((_, m)) => *m,
+            // A seq this client itself sent, whose mapping aged out under a
+            // slow brain over a fast capture loop: its stale check only lets
+            // such a command through when the screen has not changed, so the
+            // newest frame's mapping is the same picture.
+            None if seq >= 1 && seq <= self.seq => match self.frames.back() {
+                Some((kept, m)) => {
+                    self.log
+                        .push(format!("frame {seq} is gone; mapped on the newest frame {kept}"));
+                    *m
+                }
+                None => return Err("no_frame_mapping".into()),
+            },
+            // A seq this client never sent is a desync, not an eviction.
+            None => return Err("no_frame_mapping".into()),
+        };
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();

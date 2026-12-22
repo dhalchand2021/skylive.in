@@ -1,6 +1,10 @@
-"""NVIDIA Nemotron 3.5 Decision on your own vLLM or SGLang server (`nemotron[:<model>]`).
+"""NVIDIA Nemotron 3.5 Decision on your own vLLM or SGLang server (`nemotron[:<model>]`),
+or on NVIDIA's hosted API catalog (`nemotron:nvidia/nemotron-3.5-decision-8b` with
+FREEFALL_NEMOTRON_BASE_URL=https://integrate.api.nvidia.com/v1).
 
-The same System One request as Jev (POST /systemone), with no key. The model
+The same System One request as Jev (POST /systemone). No key is required, and
+none is sent unless NVIDIA_API_KEY (or [keys] nemotron) is set; NVIDIA's API
+catalog rejects the request without it, a local server ignores it. The model
 reads text only, so frames are never sent: a screenshot question is judged from
 the text that comes with it (task, plan, accessibility state). A question with
 nothing but a screenshot fails, so Live mode's `check` tool and the MCP
@@ -12,8 +16,8 @@ A reply that is not a complete, well-formed answer set (an error status, no
 JSON, empty, a missing question, a wrong type, a value out of range) raises
 MalformedDecision, and the safety gate asks: it never reads such a reply as
 "no risk" and never drops to the offline check for it. A server that cannot
-be reached or times out is a failed decider, like any other backend. No key
-is sent or read, and errors never echo the reply body or the URL.
+be reached or times out is a failed decider, like any other backend. Errors
+never echo the reply body or the URL.
 """
 
 from time import perf_counter
@@ -24,14 +28,18 @@ from .jev import systemone_answers, systemone_questions
 from .structured import validate
 
 MODEL = "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4"
+NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
+NIM_MODEL = "nvidia/nemotron-3.5-decision-8b"
+LOCAL_BASE_URL = "http://127.0.0.1:8000/v1"
 
 
 class NemotronDecider:
     text_only = True
 
-    def __init__(self, model=MODEL, *, base_url="http://127.0.0.1:8000/v1"):
+    def __init__(self, model=MODEL, *, base_url="", api_key=None):
         self.model = model
-        self.base_url = base_url.rstrip("/")
+        self.base_url = (base_url or (NIM_BASE_URL if api_key else LOCAL_BASE_URL)).rstrip("/")
+        self.api_key = api_key
         self.name = f"nemotron:{model}"
 
     async def decide(self, questions, *, text="", images=(), state=None):
@@ -46,7 +54,10 @@ class NemotronDecider:
             "state": {"text": text, "context": state or {}},
             "questions": systemone_questions(questions),
         }
-        response = await client(self.base_url).post(f"{self.base_url}/systemone", json=body, timeout=10)
+        headers = {"authorization": f"Bearer {self.api_key}"} if self.api_key else None
+        response = await client(self.base_url).post(
+            f"{self.base_url}/systemone", json=body, headers=headers, timeout=10
+        )
         if response.status_code >= 400:
             raise MalformedDecision(f"Nemotron server answered HTTP {response.status_code}")
         try:
@@ -57,4 +68,10 @@ class NemotronDecider:
 
 
 def create(model, config):
-    return NemotronDecider(model or MODEL, base_url=config.base_url("nemotron") or "http://127.0.0.1:8000/v1")
+    api_key = config.api_key("nemotron")
+    base_url = (config.base_url("nemotron") or (NIM_BASE_URL if api_key else LOCAL_BASE_URL)).rstrip("/")
+    return NemotronDecider(
+        model or (NIM_MODEL if base_url == NIM_BASE_URL else MODEL),
+        base_url=base_url,
+        api_key=api_key,
+    )

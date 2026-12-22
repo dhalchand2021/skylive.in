@@ -132,6 +132,9 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Ask in the terminal (drive runs on a desktop): a yes runs the command,
+    /// anything else, a closed stdin or no terminal denies it.
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

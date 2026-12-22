@@ -19,6 +19,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::safety::ConfirmPolicy;
 use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
@@ -33,6 +34,16 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Consent to real input in drive mode (`--act`). The sharing consent
+    /// and this one are separate: capturing the screen and acting on the
+    /// desktop are different risks, and acting is never remembered.
+    pub drive_consent: bool,
+    /// Ask each `confirm.request` in the terminal (`--confirm-ask`); the
+    /// default denies them all, like every other client without a UI.
+    pub confirm_ask: bool,
+    /// Approve every `confirm.request` (`--confirm-yes`): the run never
+    /// stops to ask. The gate's plain refusals still stop it.
+    pub confirm_yes: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,10 +55,20 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        drive_consent: false,
+        confirm_ask: false,
+        confirm_yes: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
+        // A valueless flag after a value-taking flag is a missing value, not
+        // a value that happens to look like a flag: `--text --act` once left
+        // text = Some("--act") with no acting consent.
+        let mut value = || match it.next().cloned() {
+            Some(v) if CLIENT_FLAGS.contains(&v.as_str()) => Err(format!("{flag} needs a value")),
+            Some(v) => Ok(v),
+            None => Err(format!("{flag} needs a value")),
+        };
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
@@ -56,20 +77,31 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--act" => a.drive_consent = true,
+            "--confirm-ask" => a.confirm_ask = true,
+            "--confirm-yes" => a.confirm_yes = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
+    // Drive acts for real (tagged SendInput, keys.rs). The client asks for
+    // the acting consent at run time (consent::drive, before anything is
+    // sent); --act answers it on the command line for scripted runs. What
+    // the #55 review asked for — held keys released on Esc twice, takeover
+    // polling before every command, Private-mode input kept on the target —
+    // is built and tested with fakes (plan::Held, Client::poll_user,
+    // keys::require_on_target); none has run on a real Windows desktop yet,
+    // so the first public drive build should say so.
     if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+        if a.fake {
+            return Err("--fake never acts: drive mode needs a real run".into());
+        }
+        if a.text.is_none() {
+            return Err("drive mode acts for real: add --text with the task".into());
+        }
+    }
+    if a.drive_consent && a.mode != Mode::Drive {
+        return Err("--act only means something with --mode drive".into());
     }
     // Background acts only on a bound app, and only --private binds one: a full
     // screen session would answer every acting line with no_target_app (#1155).
@@ -79,10 +111,25 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
+    if a.confirm_ask && a.confirm_yes {
+        return Err("--confirm-ask and --confirm-yes are opposites: pick one".into());
+    }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--yes] [--act] [--confirm-ask] [--confirm-yes]";
+
+/// The flags that take no value (`parse_args`): one after a value-taking
+/// flag means the value is missing, so it is never eaten as that value.
+pub const CLIENT_FLAGS: [&str; 7] = [
+    "--fake",
+    "--yes",
+    "--act",
+    "--confirm-ask",
+    "--confirm-yes",
+    "--help",
+    "-h",
+];
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -211,6 +258,29 @@ pub fn run_with_output(
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
+    // Drive acts for real: the acting consent comes before anything is sent,
+    // not even a connection, and unlike the sharing consent it is never kept
+    // for a later run.
+    if a.mode == Mode::Drive {
+        let ask: consent::Ask = if a.drive_consent {
+            Box::new(|_| None)
+        } else {
+            Box::new(consent::ask_terminal)
+        };
+        consent::drive(a.drive_consent, ask, &mut output)?;
+        cfg.drive_consent = true;
+    }
+    if a.confirm_ask {
+        // The brain's gate asked and no UI answers here: the terminal does,
+        // or nothing does and the command is denied as with --confirm-ask
+        // left out.
+        cfg.confirm = ConfirmPolicy::Ask;
+    } else if a.confirm_yes {
+        // Every confirmation approves; the gate's plain refusals still stop
+        // the run. A deliberate yes to the middle tier, on par with --yes
+        // for the recipients.
+        cfg.confirm = ConfirmPolicy::Approve;
+    }
     // A brain this launch started proves its token before anything is sent
     // (Session::start fails otherwise); any other brain is named unverified.
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
@@ -665,6 +735,176 @@ mod tests {
     fn yes_is_a_flag() {
         assert!(parse_args(&s(&["--yes"])).unwrap().yes);
         assert!(!parse_args(&s(&[])).unwrap().yes);
+    }
+
+    #[test]
+    fn confirm_ask_is_a_flag() {
+        assert!(parse_args(&s(&["--confirm-ask"])).unwrap().confirm_ask);
+        assert!(!parse_args(&s(&[])).unwrap().confirm_ask);
+        let err = parse_args(&s(&["--confirm-ask", "--confirm-yes"])).unwrap_err();
+        assert!(err.contains("opposites"), "{err}");
+        assert!(parse_args(&s(&["--confirm-yes"])).unwrap().confirm_yes);
+    }
+
+    #[test]
+    fn a_valueless_flag_after_a_value_flag_is_a_missing_value() {
+        // `--text --confirm-ask` once returned text = Some("--confirm-ask")
+        // with no confirmation policy set.
+        for args in [
+            s(&["--text", "--confirm-ask"]),
+            s(&["--text", "--confirm-yes"]),
+            s(&["--text", "--act"]),
+        ] {
+            let err = parse_args(&args).unwrap_err();
+            assert_eq!(err, "--text needs a value", "{err}");
+        }
+        let err = parse_args(&s(&["--mode", "--act"])).unwrap_err();
+        assert_eq!(err, "--mode needs a value");
+        // A request that mentions a flag inside its text still works.
+        let a = parse_args(&s(&["--text", "explain --confirm-ask"])).unwrap();
+        assert_eq!(a.text.as_deref(), Some("explain --confirm-ask"));
+    }
+
+    #[test]
+    fn an_asked_confirmation_with_no_terminal_denies() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let mut cfg = ClientConfig::new("test");
+        cfg.confirm = ConfirmPolicy::Ask;
+        let mut c = Client::new(cfg, transport, fakes::backends(None).0);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        let confirm = json!({"confirm_id": "k_1", "summary": "press return", "countdown_s": 5.0});
+        brain
+            .send_text(encode(ev::CONFIRM_REQUEST, Some("s_1"), 1.0, 2, &confirm))
+            .unwrap();
+        // The test's stdin is not a terminal: nobody can answer, so the
+        // reply denies, like ConfirmPolicy::Deny.
+        let mut reply = |id: u64| {
+            let Ok(Some(crate::transport::Incoming::Text(t))) = brain.recv(Duration::from_secs(1)) else {
+                panic!("no message after {id}");
+            };
+            t
+        };
+        assert!(reply(0).contains("session.create"));
+        // pump delivers the request to the session, which answers at once.
+        let _ = c.pump(Duration::from_secs(1)).unwrap();
+        let sent = reply(2);
+        assert!(sent.contains("confirm.reply"), "{sent}");
+        assert!(sent.contains("\"approved\":false"), "{sent}");
+    }
+
+    #[test]
+    fn a_command_on_an_evicted_frame_maps_on_the_newest_one() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(Some(FAKE_TARGET));
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        // More captures than the client keeps: seq 1 is long gone.
+        for _ in 0..300 {
+            c.capture_once().unwrap();
+        }
+        let seq = c.log.len(); // placate the linter; the real assert is the run below
+        let _ = seq;
+        let commands =
+            json!({"cmds": [{"cmd_id": "c_1", "line": "click 10 10", "seq": 1, "frame_seq": 1, "mode": "dry-run"}]});
+        brain
+            .send_text(encode(ev::COMMANDS, Some("s_1"), 1.0, 2, &commands))
+            .unwrap();
+        let _ = c.pump(Duration::from_secs(1)).unwrap();
+        assert!(
+            c.log.iter().any(|l| l.contains("frame 1 is gone")),
+            "the eviction is said: {:?}",
+            c.log
+        );
+        assert!(
+            !c.log.iter().any(|l| l.contains("bad_command")),
+            "the command did not fail: {:?}",
+            c.log
+        );
+    }
+
+    #[test]
+    fn act_is_a_flag_for_drive_only() {
+        let a = parse_args(&s(&["--mode", "drive", "--text", "t", "--act"])).unwrap();
+        assert!(a.drive_consent);
+        assert_eq!(a.mode, Mode::Drive);
+        let err = parse_args(&s(&["--act"])).unwrap_err();
+        assert!(err.contains("--act only means something with --mode drive"), "{err}");
+    }
+
+    #[test]
+    fn drive_needs_a_task_and_a_real_run() {
+        let err = parse_args(&s(&["--mode", "drive"])).unwrap_err();
+        assert!(err.contains("add --text"), "{err}");
+        let err = parse_args(&s(&["--fake", "--mode", "drive", "--text", "t"])).unwrap_err();
+        assert!(err.contains("--fake never acts"), "{err}");
+    }
+
+    #[test]
+    fn drive_asks_and_takes_a_typed_word() {
+        let mut out = Vec::new();
+        let asked: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+        let log = asked.clone();
+        let ask: consent::Ask = Box::new(move |q: &str| {
+            log.borrow_mut().push(q.to_string());
+            Some("act\n".into())
+        });
+        consent::drive(false, ask, &mut |l| out.push(l)).unwrap();
+        assert_eq!(out, ["drive: accepted"]);
+        assert!(asked.borrow()[0].contains("Esc twice"), "{:?}", asked.borrow());
+    }
+
+    #[test]
+    fn drive_refuses_anything_but_the_word() {
+        for answer in [Some("n\n"), Some("yes\n"), Some("\n"), None] {
+            let mut out = Vec::new();
+            let answer = std::cell::RefCell::new(answer.map(String::from));
+            let err = consent::drive(false, Box::new(move |_| answer.borrow_mut().take()), &mut |l| {
+                out.push(l)
+            })
+            .unwrap_err();
+            assert_eq!(err, "drive refused: nothing was sent and nothing was acted", "{out:?}");
+        }
+        let mut out = Vec::new();
+        consent::drive(true, Box::new(|_| None), &mut |l| out.push(l)).unwrap();
+        assert_eq!(out, ["drive: accepted with --act"]);
+    }
+
+    #[test]
+    fn a_drive_run_says_its_consent_and_creates_the_session() {
+        let (url, brain) = stub_brain(anthropic_brain());
+        let a = parse_args(&s(&[
+            "--brain",
+            &url,
+            "--text",
+            "open notepad",
+            "--mode",
+            "drive",
+            "--act",
+            "--seconds",
+            "5",
+        ]))
+        .unwrap();
+        let mut out = Vec::new();
+        run_with_output("test", &a, fakes::backends(None).0, RunHooks::fake(), |l| out.push(l)).unwrap();
+        let got = brain.join().unwrap();
+        assert!(out.contains(&"drive: accepted with --act".to_string()), "{out:?}");
+        assert_eq!(got.kinds[0], crate::protocol::ev::SESSION_CREATE);
     }
 
     #[test]

@@ -39,6 +39,9 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
+    # Optional: NVIDIA's hosted API catalog (NIM) rejects /systemone without
+    # it; a self-hosted vLLM/SGLang server needs no key and ignores it.
+    "nemotron": ["NVIDIA_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
     "dexter": ["FREEFALL_DEXTER_KEY"],
 }

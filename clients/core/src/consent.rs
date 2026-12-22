@@ -143,6 +143,28 @@ fn output_sharing(sharing: &Option<String>, output: &mut dyn FnMut(String)) {
     }
 }
 
+/// The acting consent of a drive run: unlike the sharing consent it is never
+/// remembered — acting is asked on every drive run — and the answer is a
+/// typed word, not a bare Enter: a stray keypress must not start real input.
+/// `yes` is the `--act` flag: the user accepted on the command line. An `ask`
+/// that answers None (no terminal, end of input) refuses.
+pub fn drive(yes: bool, mut ask: Ask, output: &mut dyn FnMut(String)) -> Result<(), String> {
+    if yes {
+        output("drive: accepted with --act".into());
+        return Ok(());
+    }
+    let question = "Freefall DRIVE will move your pointer, click and type for real, \
+                    outside its own window. Esc twice stops it. \
+                    Type act and Enter to allow, anything else to stop: ";
+    let answer = ask(question);
+    let yes = answer.as_deref().is_some_and(|a| a.trim().eq_ignore_ascii_case("act"));
+    if !yes {
+        return Err("drive refused: nothing was sent and nothing was acted".into());
+    }
+    output("drive: accepted".into());
+    Ok(())
+}
+
 /// `~/.freefall/client-consent.json`: the user's home, USERPROFILE first on
 /// Windows (a HOME set by Git Bash or MSYS may point elsewhere), HOME first
 /// everywhere else.
@@ -175,7 +197,9 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 
 /// The question on stderr, the answer from stdin; None when stdin is not a
 /// terminal (a menu entry, a pipe) or at end of input.
-fn ask_terminal(question: &str) -> Option<String> {
+/// The terminal ask of `Gate::terminal` and `drive`: the question on stderr,
+/// the answer from stdin, None when no one can answer.
+pub fn ask_terminal(question: &str) -> Option<String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         return None;
