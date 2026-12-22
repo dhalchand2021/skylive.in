@@ -35,6 +35,9 @@ def write_sums(release: Path, entries: dict[str, str]) -> None:
 
 
 def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.CompletedProcess:
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("sh not installed")
     tmpdir = tmp_path / "t"
     tmpdir.mkdir(exist_ok=True)
     env = {
@@ -46,7 +49,7 @@ def run(tmp_path: Path, release: Path, dest: Path, **extra: str) -> subprocess.C
         "FREEFALL_NO_OPEN": "1",
         **extra,
     }
-    return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
+    return subprocess.run([sh, str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
 
 
 def leftovers(tmp_path: Path) -> list[Path]:
