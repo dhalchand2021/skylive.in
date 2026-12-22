@@ -1385,7 +1385,7 @@ class Brain:
         if assessment is None:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             plan = self._plan(cmd)
-            assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
+            assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, task=self.task, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
         hold_at = self._hold_points.pop(id(cmd), None) if mouse and cmd.verb == "hold" else None
         held = set(self.gate.held)  # restored if a stop skips this line after finalize
@@ -1450,7 +1450,7 @@ class Brain:
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-            again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
+            again = await self.gate.assess(cmd, frame, context, allow_fast=False, task=self.task, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
             timing.extra["risk_backend"] = verdict.backend
@@ -1890,7 +1890,7 @@ class Brain:
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
-                assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
+                assessment = asyncio.create_task(self.gate.assess(p, frame, context, task=self.task, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
                 if p.verb == "done":

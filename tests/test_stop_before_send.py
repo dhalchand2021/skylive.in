@@ -156,8 +156,12 @@ def test_the_recheck_gets_the_same_plan_keywords():
     dispatch(brain, 'type #1 "Jev"')
     first, again = gate.calls
     assert again.pop("allow_fast") is False
-    assert len(planned) == 1 and first == again == planned[0]
-    assert set(first) == {"targets", "held", "app"}
+    assert len(planned) == 1 and first == again
+    # `task` joins the plan keywords (public #131): the target check compares
+    # the screen against the task, so the re-check needs it too. Everything the
+    # plan produced still arrives unchanged.
+    assert set(first) == {"targets", "held", "app", "task"}
+    assert {k: v for k, v in first.items() if k != "task"} == planned[0]
 
 
 # ------------------------------------------------ the normal path

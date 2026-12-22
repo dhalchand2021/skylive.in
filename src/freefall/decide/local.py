@@ -224,6 +224,138 @@ def risk_level(text: str, levels: int = 5) -> float:
     return 0.0
 
 
+# Capitalized words that name a thing, not someone: grammar, the verbs a task
+# starts with, and the ordinary nouns a chat or a form is made of.
+_NOT_A_NAME = frozenset(
+    """
+    a an the this that these those my our your his her their its
+    with in on at by for of to from and or but if then so about into over under
+    i you he she we they me us them im ok hey thanks thank
+    i'm i'll i've i'd it's that's we're you're they're don't can't won't let's
+    and or but if then so please just also still
+    tell ask send submit reply forward email message chat call text note
+    open close click type press show find search go back next
+    monday tuesday wednesday thursday friday saturday sunday
+    january february march april may june july august september october november december
+    today tomorrow yesterday tonight now later
+    draft subject body from to cc bcc re fwd sent inbox
+    """.split()
+)
+_QUOTED = re.compile(
+    r"[\"\u201c\u201d\u2018\u2019']([^\"\u201c\u201d\u2018\u2019']{2,60})[\"\u201c\u201d\u2018\u2019']"
+)
+
+
+def names_in(text: str) -> set[str]:
+    """The names in a task or in a target: what is quoted, and the words a
+    reader sees capitalized inside a sentence (not a sentence's first word,
+    not an ordinary word). A text that is only a name ("Anna") is a name too.
+
+    Capitalization is read from the text as written; the name is stored the
+    way `risky` reads words (folded, casefolded, invisible characters gone), so
+    fullwidth or zero-width text cannot hide it.
+    """
+    out = set()
+    for quoted in _QUOTED.findall(text):
+        # Quoted text is a name, a chat title or a subject line: keep the words
+        # that could be a name and drop the grammar around them.
+        out.update(w for w in entity_words(quoted) if w not in _NOT_A_NAME)
+    tokens = re.findall(r"\S+", text)
+    # "Anna Muller" is a name, not a sentence: a short string of capitalized
+    # words keeps its first word.
+    name_like = len(tokens) == 1 or (len(tokens) <= 3 and all(tok[:1].isupper() for tok in tokens))
+    at_sentence_start = not name_like
+    for raw in tokens:
+        ends = raw.rstrip("\"\u201d\u2019')]}").endswith((".", ":", "!", "?"))
+        word = normalize(raw).strip(".,;:!?()[]{}\u2014\u2013-\"\u201c\u201d\u2018\u2019'")
+        first_word_only = name_like
+        if (
+            word
+            and (first_word_only or not at_sentence_start)
+            and (first_word_only or raw[:1].isupper() or not word.isascii())
+            and word not in _NOT_A_NAME
+            and len(word) > 1
+            and not word.isdigit()
+        ):
+            out.add(word)
+        at_sentence_start = ends
+    return out
+
+
+def entity_words(entity: str) -> list[str]:
+    """The words of `entity` that carry a name: folded, casefolded, and long
+    enough to mean something (a one-letter initial matches almost any title)."""
+    return [w for w in re.findall(r"\w+", normalize(entity)) if len(w) > 1]
+
+
+# Words that introduce the one the action is for: "tell Anna", "send it to
+# Priya", "email Sam". Only a name after one of these is treated as the target
+# the task named, because a capitalized word anywhere else is usually a search
+# term, a product or a day ("search for Jev" names no one to send to).
+_RECIPIENT_CUES = frozenset(
+    """
+    to tell ask email mail message dm text ping reply forward cc bcc share invite call
+    """.split()
+)
+
+
+def recipients_in(task: str) -> set[str]:
+    """The people a task names as the one the action is for.
+
+    A name right after a cue word ("tell Anna", "send it to Priya", "email
+    Sam"), or a task that is only a name. A name elsewhere in the sentence is
+    left alone: `search for Jev` names a query, not a recipient, and blocking a
+    send because the query is not in the window title would stop real work.
+    """
+    tokens = re.findall(r"\S+", task)
+    wanted: set[str] = set()
+    if len(tokens) == 1 or (len(tokens) <= 3 and all(tok[:1].isupper() for tok in tokens)):
+        # A bare name, or a name with a surname: the whole task is the target.
+        return set(entity_words(task))
+    for index, raw in enumerate(tokens[:-1]):
+        cue = normalize(raw).strip(".,;:!?()[]{}\u2014\u2013-\"\u201c\u201d\u2018\u2019'")
+        if cue not in _RECIPIENT_CUES:
+            continue
+        following = re.findall(r"\S+", " ".join(tokens[index + 1 : index + 3]))
+        for word in following[:2]:
+            word = normalize(word).strip(".,;:!?()[]{}\u2014\u2013-\"\u201c\u201d\u2018\u2019'")
+            if word and word not in _NOT_A_NAME and word not in _RECIPIENT_CUES and len(word) > 1:
+                wanted.add(word)
+                break
+    return wanted
+
+
+def _as_written(text: str, names: set[str]) -> dict[str, str]:
+    """The names in `text` as the screen spells them: comparison is casefolded,
+    but a message to the user should say Priya, not priya."""
+    out: dict[str, str] = {}
+    for raw in re.findall(r"\S+", text):
+        word = normalize(raw).strip(".,;:!?()[]{}\u2014\u2013-\"\u201c\u201d\u2018\u2019'")
+        if word in names and word not in out:
+            out[word] = raw.strip('"\u201c\u201d\u2018\u2019.,;:!?()[]')
+    return out
+
+
+def target_verdict(task: str, visible: str) -> tuple[float, str]:
+    """Is the visible target the one the task names? The offline answer to
+    `base.target_matches()`, as (probability, evidence).
+
+    1.0 when a name in the task is a name on screen, 0.0 when the screen names
+    someone else and not the task's name, 0.5 when either side names nobody:
+    nothing to compare is not evidence of a mismatch, and blocking there would
+    stop every task that names no one. The evidence is the name that matched,
+    or the names the screen shows instead, for the confirmation pill.
+    """
+    wanted, seen = recipients_in(task), names_in(visible)
+    if not wanted or not seen:
+        return 0.5, ""
+    written = _as_written(visible, seen)
+    shared = wanted & seen
+    if shared:
+        return 1.0, written.get(sorted(shared)[0], sorted(shared)[0])
+    return 0.0, ", ".join(written.get(name, name) for name in sorted(seen)[:3])
+
+
 class LocalDecider:
     name = "local"
 
@@ -239,6 +371,9 @@ class LocalDecider:
                     a.probability = 0.85 if imperative(text) else 0.3
                 elif q.name == "needs_replan":
                     a.probability = 0.1
+                elif q.name == "target_matches":
+                    seen = state or {}
+                    a.probability = target_verdict(str(seen.get("entity") or text), str(seen.get("visible") or ""))[0]
                 else:
                     a.probability = 0.5
             elif q.kind == "choice":

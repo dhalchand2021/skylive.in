@@ -74,7 +74,15 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import (
+    BACKS_OUT,
+    LocalDecider,
+    normalize,
+    readings,
+    recipients_in,
+    risky,
+    target_verdict,
+)
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -102,6 +110,12 @@ from .terminal import ask_line
 # the target's own, about 0.7 s (now under 1 ms). The slowest input found
 # (`sh$(` repeated, every group left open) takes about 10-12 ms at the
 # 2,000-character `type` cap (Apple M-series, Python 3.11 and 3.13).
+# How sure the target check has to be before the question says the target
+# matches. The offline answer is 1.0, 0.5 or 0.0; a decider can land anywhere
+# in between. Below this the screen is not known to be the right one, so the
+# line asks exactly as it did before the check rather than claiming a match.
+TARGET_MATCH = 0.8
+
 _SHELL = r"(?:(?:ba|z|da|k|a|c|tc|mk|ya)?sh|fish)\b"
 _FETCH = r"\b(?:curl|wget)\b"
 # Script interpreters. After a pipe they run the fetched text when they read
@@ -2162,6 +2176,61 @@ class SafetyGate:
             score = max(score, decided)
         return score, ms, backend
 
+    async def target_check(
+        self, cmd: Command, frame: Frame | None, task: str, under: str = "", targets: Sequence[dict] = ()
+    ) -> tuple[float | None, str]:
+        """Is the visible target the one the task names? (probability, evidence)
+
+        Only asked for a line that would ask the user anyway, so no other line
+        pays for a decider call (public #131). `None` means the task names
+        nothing to compare, and nothing is blocked on that.
+
+        A backend that reads the screenshot judges the window title and the
+        chat or record header itself; the offline one compares the names the
+        app exposes in the element table. A decider that fails, times out or
+        answers nothing usable falls back to the offline answer: this check may
+        add a block, never a pass.
+        """
+        entity = (task or "").strip()
+        if not entity or not recipients_in(entity):
+            # The task names nobody to send to: there is nothing to check the
+            # screen against, so nothing is asked and nothing is blocked.
+            return None, ""
+        visible = " ".join(part for part in (under, self._describe(cmd, under, targets)) if part)
+        offline = target_verdict(entity, visible)
+        if self.decider is None:
+            return offline
+        question = q.target_matches()
+        try:
+            async with asyncio.timeout(self.timeout_s):
+                answers = await self.decider.decide(
+                    [question],
+                    text=f"Task: {entity}\nProposed action: {cmd.raw}",
+                    images=[frame] if frame is not None else [],
+                    state={"entity": entity, "visible": visible},
+                )
+        except (MalformedDecision, TimeoutError, ValueError, TypeError):
+            return offline
+        except Exception:
+            return offline
+        for answer in answers or ():
+            if answer.name != question.name or answer.probability is None:
+                continue
+            probability = float(answer.probability)
+            if not math.isfinite(probability):
+                return offline
+            probability = max(0.0, min(1.0, probability))
+            # A confident decider wins: it sees the screenshot, so it can name a
+            # title the element table does not carry. A decider that is not sure
+            # does not overrule the offline view when that view is sure: the
+            # chat header says Priya, and the task says Anna.
+            if probability <= 0.2 or probability >= 0.8:
+                return probability, offline[1]
+            if offline[0] in (0.0, 1.0):
+                return offline
+            return probability, offline[1]
+        return offline
+
     async def assess(
         self,
         cmd: Command,
@@ -2172,6 +2241,7 @@ class SafetyGate:
         held: Iterable[str] = (),
         allow_fast: bool = True,
         app: str | None = None,
+        task: str = "",
     ) -> Verdict:
         """Rules + risk score, no user interaction. Safe to run concurrently for
         several streamed commands so risk latency overlaps model writing.
@@ -2230,6 +2300,22 @@ class SafetyGate:
                 v = Verdict("confirm", floor, score, ms, backend)
             else:
                 v = Verdict("allow", "", score, ms, backend)
+            if v.action == "confirm":
+                # The right action in the wrong place is the worst mistake this
+                # gate can let through: it asks, and before it asks, it checks
+                # that the window, chat or record is the one the task named.
+                probability, evidence = await self.target_check(cmd, frame, task, under, targets)
+                if probability is not None and probability < 0.5:
+                    v = Verdict(
+                        "deny",
+                        f"the screen shows {evidence or 'another target'}, not the one the task names",
+                        score,
+                        ms,
+                        backend,
+                    )
+                elif probability is not None and probability >= TARGET_MATCH:
+                    named = f": {evidence}" if evidence else ""
+                    v = Verdict("confirm", f"{v.reason} (the target matches{named})", score, ms, backend)
         return v or Verdict("allow")
 
     async def check(self, cmd: Command, frame: Frame | None = None, context: str = "") -> Verdict:
