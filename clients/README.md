@@ -25,6 +25,13 @@ end-to-end tests start the brain with the scripted fake model
 (`scripts/fake_brain.py`, loopback only, no key) when `FREEFALL_PYTHON` points
 at a Python with the brain installed; `make test-clients` sets it.
 
+## Connecting to a local brain
+
+For either client, use the brain's listening port (1–65535) in `--brain`.
+For example, pair `freefall serve --port 8799` with
+`--brain ws://127.0.0.1:8799/v1/session`. A server started with `--port 0`
+gets a port from the operating system. Use that assigned port in the URL.
+
 Try a client against a local brain, with the fakes:
 
 ```
