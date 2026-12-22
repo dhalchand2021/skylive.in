@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import math
+from contextlib import aclosing
 from io import BytesIO
 from unittest.mock import AsyncMock, Mock
 
@@ -298,6 +299,140 @@ def test_openai_crops_cannot_outlive_their_screen(monkeypatch):
     assert [json.loads(c.args[0])["type"] for c in second.send.await_args_list] == [
         "session.update",
         "conversation.item.create",
+    ]
+
+
+def test_qwen_decodes_realtime_output_deltas():
+    async def run():
+        backend = QwenOmniBackend(api_key="fixture")
+        backend._ws = AsyncMock()
+        backend._ws.recv.side_effect = [
+            json.dumps(message)
+            for message in (
+                {"type": "response.text.delta", "delta": "typed reply"},
+                {"type": "response.audio_transcript.delta", "delta": "spoken reply"},
+                {"type": "response.audio.delta", "delta": "AQI="},
+                {"type": "response.done", "response": {"status": "completed"}},
+            )
+        ]
+        stream = backend.events()
+        async with aclosing(stream):
+            events = []
+            async for event in stream:
+                events.append((event.kind, event.text, event.audio))
+                if event.kind == "turn_complete":
+                    break
+            return events
+
+    assert asyncio.run(run()) == [
+        ("transcript_out", "typed reply", b""),
+        ("transcript_out", "spoken reply", b""),
+        ("audio_out", "", b"\x01\x02"),
+        ("turn_complete", "", b""),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("backend_type", "text_event", "transcript_event", "audio_event"),
+    [
+        (
+            OpenAIRealtimeBackend,
+            "response.output_text.delta",
+            "response.output_audio_transcript.delta",
+            "response.output_audio.delta",
+        ),
+        (QwenOmniBackend, "response.text.delta", "response.audio_transcript.delta", "response.audio.delta"),
+    ],
+)
+def test_realtime_ignores_late_output_from_cancelled_responses(backend_type, text_event, transcript_event, audio_event):
+    def call(response_id, call_id):
+        fields = dict(call_id=call_id, name="say", arguments='{"text":"hello"}')
+        if backend_type is QwenOmniBackend:
+            return dict(type="response.function_call_arguments.done", response_id=response_id, **fields)
+        item = dict(type="function_call", status="completed", **fields)
+        return dict(type="response.output_item.done", response_id=response_id, item=item)
+
+    messages = [
+        {"type": "response.done", "response": {"id": "first", "status": "cancelled"}},
+        {"type": "response.done", "response": {"id": "second", "status": "cancelled"}},
+        {"type": text_event, "response_id": "current", "delta": "new "},
+        {"type": text_event, "response_id": "first", "delta": "old text"},
+        {"type": transcript_event, "response_id": "second", "delta": "old transcript"},
+        {"type": audio_event, "response_id": "first", "delta": "CQA="},
+        call("second", "stale"),
+        call("current", "fresh"),
+        {"type": audio_event, "response_id": "current", "delta": "AgA="},
+        {"type": transcript_event, "delta": "reply"},
+        {"type": "response.done", "response": {"id": "current", "status": "completed"}},
+    ]
+
+    async def run():
+        backend = backend_type(api_key="fixture")
+        backend._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, messages)))
+        async with aclosing(backend.events()) as stream:
+            events = []
+            async for event in stream:
+                events.append(event)
+                if sum(e.kind == "turn_complete" for e in events) == 3:
+                    return events
+
+    assert asyncio.run(run()) == [
+        LiveEvent("interrupted"),
+        LiveEvent("turn_complete"),
+        LiveEvent("interrupted"),
+        LiveEvent("turn_complete"),
+        LiveEvent("transcript_out", text="new "),
+        LiveEvent("tool_call", call_id="fresh", name="say", args={"text": "hello"}),
+        LiveEvent("audio_out", audio=b"\x02\x00"),
+        LiveEvent("transcript_out", text="reply"),
+        LiveEvent("turn_complete"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("backend_type", "text_event", "audio_event"),
+    [
+        (OpenAIRealtimeBackend, "response.output_text.delta", "response.output_audio.delta"),
+        (QwenOmniBackend, "response.text.delta", "response.audio.delta"),
+    ],
+)
+def test_replayed_cancellation_does_not_interrupt_the_next_response(backend_type, text_event, audio_event):
+    cancelled = {
+        "type": "response.done",
+        "event_id": "e1",
+        "response": {"id": "A", "status": "cancelled", "usage": {"input_tokens": 3}},
+    }
+    messages = [
+        cancelled,
+        {"type": text_event, "response_id": "B", "delta": "new "},
+        {"type": audio_event, "response_id": "B", "delta": "AgA="},
+        cancelled,  # Replaying A must not flush B's audio or count A's usage twice.
+        {"type": text_event, "response_id": "B", "delta": "reply"},
+        {"type": audio_event, "response_id": "B", "delta": "AwA="},
+        {"type": "response.done", "response": {"id": "B", "status": "completed", "usage": {"input_tokens": 5}}},
+        {"type": "input_audio_buffer.speech_stopped"},
+    ]
+
+    async def run():
+        backend = backend_type(api_key="fixture")
+        backend._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, messages)))
+        async with aclosing(backend.events()) as stream:
+            events = []
+            async for event in stream:
+                if event.kind == "activity":
+                    return events
+                events.append(event)
+
+    assert asyncio.run(run()) == [
+        LiveEvent("interrupted"),
+        LiveEvent("usage", usage=Usage(in_text=3)),
+        LiveEvent("turn_complete"),
+        LiveEvent("transcript_out", text="new "),
+        LiveEvent("audio_out", audio=b"\x02\x00"),
+        LiveEvent("transcript_out", text="reply"),
+        LiveEvent("audio_out", audio=b"\x03\x00"),
+        LiveEvent("usage", usage=Usage(in_text=5)),
+        LiveEvent("turn_complete"),
     ]
 
 
