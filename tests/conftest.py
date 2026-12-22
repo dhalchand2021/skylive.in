@@ -163,6 +163,11 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
             )
         elif (platform == "windows") != brain_host.reads_windows_keys():
             host = "a Windows brain" if brain_host.reads_windows_keys() else "a Mac or Linux brain"
+            # A Windows session of a non-Windows brain has no matching host
+            # shortcut mapping; the test explicitly marks that supported setup.
+            if platform == "windows" and request.node.get_closest_marker("cross_platform_client"):
+                original(self, *args, platform=platform, **kw)
+                return
             problems.append(
                 f"a {platform} gate while the brain reads key names like {host}: "
                 f"call brain_host.as_brain_host(monkeypatch, {platform!r})"

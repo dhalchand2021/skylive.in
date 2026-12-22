@@ -1887,6 +1887,9 @@ class SafetyGate:
         self.line = TypedLine()
         pc = self.platform != "macos"
         self.confirm_combos = CONFIRM_COMBOS + WINDOWS_CONFIRM_COMBOS if pc else CONFIRM_COMBOS
+        if self.platform == "windows":
+            # On another host, Delete is not normalized to Forward Delete.
+            self.confirm_combos.append({"shift", "delete"})
         self.close_combos = CLOSE_COMBOS + WINDOWS_CLOSE_COMBOS if pc else CLOSE_COMBOS
         self.system_combos = WINDOWS_SYSTEM_COMBOS if self.platform == "windows" else []
         self.send_combos = WINDOWS_SEND_COMBOS if pc else SEND_COMBOS

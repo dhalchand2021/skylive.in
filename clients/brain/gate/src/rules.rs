@@ -102,6 +102,7 @@ const CONFIRM_COMBOS: &[&[&str]] = &[
 ];
 // Windows: Shift+Delete deletes files without the Recycle Bin.
 const WINDOWS_CONFIRM_COMBOS: &[&[&str]] = &[&["shift", "forwarddelete"]];
+const WINDOWS_BRAIN_DELETE: &[&str] = &["shift", "delete"];
 // Quitting an app and closing a window or tab can lose unsaved work the
 // model cannot see: these ask at any risk score, and also with
 // confirmations off. A chord that contains one asks too (cmd+shift+q).
@@ -261,7 +262,10 @@ impl Rules {
 
     fn confirm_combos(&self) -> impl Iterator<Item = &'static [&'static str]> {
         let pc: &[&[&str]] = if self.pc() { WINDOWS_CONFIRM_COMBOS } else { &[] };
-        CONFIRM_COMBOS.iter().chain(pc).copied()
+        // A non-Windows brain leaves Delete in its macOS spelling, even for
+        // a Windows client, where Shift+Delete is the permanent-delete key.
+        let host_delete = (self.platform == Platform::Windows).then_some(WINDOWS_BRAIN_DELETE);
+        CONFIRM_COMBOS.iter().chain(pc).copied().chain(host_delete)
     }
 
     fn close_combos(&self) -> impl Iterator<Item = &'static [&'static str]> {

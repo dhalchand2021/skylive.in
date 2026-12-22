@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from brain_host import as_brain_host
+
 from freefall import platforms
 from freefall.act import keys, windows
 from freefall.act.events import HeldState, plan_events
@@ -32,6 +34,25 @@ def test_permanent_delete_confirms_before_the_decider(combo):
     assert asyncio.run(gate.SafetyGate(mode="off", live=True).check(cmd)).action == "deny"
     assert asyncio.run(gate.SafetyGate(mode="off", confirmations=False).check(cmd)).action == "allow"
     assert not decider.calls
+
+
+@pytest.mark.cross_platform_client
+@pytest.mark.parametrize("host", ["linux", "macos"])
+def test_permanent_delete_uses_the_client_platform_not_the_brain_host(monkeypatch, host):
+    # A Windows client can connect to a brain on another OS. The planner is
+    # told the Windows key names, even though the brain is not on Windows.
+    as_brain_host(monkeypatch, host)
+    cmd = parse_line("press shift+delete")
+    assert cmd.args["keys"] == ["shift", "delete"]
+    g = gate.SafetyGate(mode="off", platform="windows")
+    assert g.rule_check(cmd).action == "confirm"
+
+
+def test_forward_delete_alias_keeps_macos_backspace(monkeypatch):
+    as_brain_host(monkeypatch, "macos")
+    cmd = parse_line("press shift+delete")
+    assert cmd.args["keys"] == ["shift", "delete"]
+    assert gate.SafetyGate(mode="off", platform="macos").rule_check(cmd) is None
 
 
 @pytest.mark.parametrize("combo", ["win+l", "win+r", "rightwin+r", "win+shift+r", "ctrl+win+l"])
