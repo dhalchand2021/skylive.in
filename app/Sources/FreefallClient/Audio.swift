@@ -10,14 +10,24 @@ public final class PCMConverter {
 
     public init?(from input: AVAudioFormat) {
         guard let c = AVAudioConverter(from: input, to: Self.outputFormat) else { return nil }
-        // A discrete microphone layout has no speaker positions for a mono
-        // downmix. Core Audio may return full buffers of zeros in that case.
-        // Take the first input channel, leaving standard layouts unchanged.
-        if input.channelCount > 1,
-           input.channelLayout?.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount) {
+        // A discrete interface can describe each channel instead of using
+        // DiscreteInOrder. Keep any mapping Core Audio found for those
+        // descriptions. A negative source leaves the mono output silent.
+        if input.channelCount > 1, let layout = input.channelLayout,
+           layout.layoutTag == (kAudioChannelLayoutTag_DiscreteInOrder | input.channelCount)
+            || (c.channelMap == [-1] && Self.describesDiscreteChannels(layout)) {
             c.channelMap = [0]
         }
         converter = c
+    }
+
+    private static func describesDiscreteChannels(_ layout: AVAudioChannelLayout) -> Bool {
+        guard layout.layoutTag == kAudioChannelLayoutTag_UseChannelDescriptions else { return false }
+        let channels = AudioChannelLayout.UnsafePointer(layout.layout)
+        let numbered = kAudioChannelLabel_Discrete_0...kAudioChannelLabel_Discrete_65535
+        return !channels.isEmpty && channels.allSatisfy {
+            $0.mChannelLabel == kAudioChannelLabel_Discrete || numbered.contains($0.mChannelLabel)
+        }
     }
 
     public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
