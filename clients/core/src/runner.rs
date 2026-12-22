@@ -33,6 +33,8 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Approve command confirmations, which a headless client otherwise denies.
+    pub approve: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +46,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         yes: false,
+        approve: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -56,6 +59,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--yes" => a.yes = true,
+            "--approve" => a.approve = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -82,7 +86,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--yes] [--approve]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -216,6 +220,12 @@ pub fn run_with_output(
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
+    // A headless client has no UI to answer confirm.request, so it denies every
+    // one. --approve is the explicit opt-in for a run that cannot be steered from
+    // a window; pair it with --private so the scope stays one app.
+    if a.approve {
+        cfg.confirm = crate::safety::ConfirmPolicy::Approve;
+    }
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -276,12 +286,45 @@ pub fn run_with_output(
     // for error paths; this one reports what was released).
     let released = c.release_input();
     for r in &c.results {
-        output(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.as_deref().unwrap_or_default()
-        ));
+        // In dry-run the backend returns {"via": "dry-run", "planned": [...]}.
+        // Printing that makes the run readable instead of a list of bare ids.
+        let planned = r
+            .observed
+            .as_ref()
+            .and_then(|o| o.get("planned"))
+            .and_then(|p| p.as_array())
+            .map(|steps| {
+                steps
+                    .iter()
+                    .filter_map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_default();
+        // Which route produced this result: a post, real input, an element
+        // action, a no-op. Without it, one "ok=true" cannot be told from
+        // another and a run cannot be compared with the next (#1966).
+        let route = r
+            .observed
+            .as_ref()
+            .and_then(|o| o.get("via"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let mut line = format!("{} ok={}", r.cmd_id, r.ok);
+        if !route.is_empty() {
+            line.push_str(" via=");
+            line.push_str(route);
+        }
+        if let Some(error) = &r.error {
+            line.push(' ');
+            line.push_str(error);
+        }
+        if !planned.is_empty() {
+            line.push_str(" [");
+            line.push_str(&planned);
+            line.push(']');
+        }
+        output(line);
     }
     for s in &c.said {
         output(format!("say: {s}"));
@@ -665,6 +708,12 @@ mod tests {
     fn yes_is_a_flag() {
         assert!(parse_args(&s(&["--yes"])).unwrap().yes);
         assert!(!parse_args(&s(&[])).unwrap().yes);
+    }
+
+    #[test]
+    fn approve_is_a_flag() {
+        assert!(parse_args(&s(&["--approve"])).unwrap().approve);
+        assert!(!parse_args(&s(&[])).unwrap().approve);
     }
 
     #[test]

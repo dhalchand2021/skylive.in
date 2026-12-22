@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use freefall_client_core::backend::Input;
+use freefall_client_core::backend::{Accessibility, Input};
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
@@ -35,6 +35,27 @@ pub struct WinInput {
     held: Held,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
+}
+
+/// The batch's text when it consists only of typed characters, so it can go
+/// through UI Automation instead of posted messages.
+fn text_only(events: &[PlannedEvent]) -> Option<String> {
+    let mut text = String::new();
+    for e in events {
+        match e {
+            PlannedEvent::Unicode { text: typed } => text.push_str(typed),
+            _ => return None,
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// The bound window is the one in front, so real input reaches it without
+/// stealing focus from anywhere.
+fn foreground_is(target: TargetBinding) -> bool {
+    // SAFETY: GetForegroundWindow takes no arguments and cannot fail.
+    let front = unsafe { GetForegroundWindow() };
+    owned_by(front, target)
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -285,9 +306,29 @@ impl Input for WinInput {
         events: &[PlannedEvent],
         mode: Mode,
         target: Option<TargetBinding>,
+        _ax: &mut dyn Accessibility,
     ) -> Result<&'static str, String> {
         match mode {
-            Mode::Background => background(events, target.ok_or("no_target_app")?),
+            Mode::Background => {
+                let target = target.ok_or("no_target_app")?;
+                // Posted messages are not acted on by every control (#1966):
+                // Notepad's edit area ignores WM_CHAR, so the post succeeds and
+                // nothing happens. When the bound window is already in front,
+                // real input is exact and steals no focus, so use it instead.
+                if foreground_is(target) {
+                    return self.drive(events, Some(target));
+                }
+                let Some(text) = text_only(events) else {
+                    return background(events, target);
+                };
+                // A window behind another ignores posted characters; UI Automation
+                // writes the text without focus (#1966). Read the field either side
+                // of the write so success is seen, not assumed (#214).
+                // The write reads the same control back and fails when the value
+                // is not what it set, so success is seen rather than assumed (#214).
+                // A mismatch is not retried: part of the text may already be there.
+                crate::win::ax::insert_into_focused(target, &text)
+            }
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }

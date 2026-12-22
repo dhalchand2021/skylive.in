@@ -917,9 +917,10 @@ impl Input for OffTargetInput {
         events: &[PlannedEvent],
         mode: Mode,
         target: Option<TargetBinding>,
+        ax: &mut dyn freefall_client_core::backend::Accessibility,
     ) -> Result<&'static str, String> {
         if matches!(events, [PlannedEvent::MouseMove { .. }]) {
-            self.inner.post(events, mode, target)
+            self.inner.post(events, mode, target, ax)
         } else {
             Err(self.error.into())
         }

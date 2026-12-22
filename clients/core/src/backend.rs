@@ -55,11 +55,16 @@ pub trait Input {
     fn name(&self) -> &'static str;
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
+    ///
+    /// `ax` is the same backend's accessibility view, so a post can be read
+    /// back afterwards: a window message that no control acts on still reports
+    /// success, and the caller must not pass that on as delivered (#214).
     fn post(
         &mut self,
         events: &[PlannedEvent],
         mode: Mode,
         target: Option<TargetBinding>,
+        ax: &mut dyn Accessibility,
     ) -> Result<&'static str, String>;
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its

@@ -396,12 +396,12 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     // Full screen drive: hold shift, then a second post is not blocked by
     // the agent's own shift (the modifier guard leaves it out).
     let hold = [PlannedEvent::KeyDown { key: "shift".into() }];
-    assert_eq!(b.input.post(&hold, Mode::Drive, None).unwrap(), "hid-events");
+    assert_eq!(b.input.post(&hold, Mode::Drive, None, &mut *b.ax).unwrap(), "hid-events");
     assert!(lshift_down());
     assert_eq!(b.input.held(), ["shift"]);
     assert!(
         b.input
-            .post(&[PlannedEvent::Sleep { ms: 1 }], Mode::Drive, None)
+            .post(&[PlannedEvent::Sleep { ms: 1 }], Mode::Drive, None, &mut *b.ax)
             .is_ok(),
         "own hold is not the user's"
     );
@@ -420,7 +420,7 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     ];
     assert!(
         b.input
-            .post(&away, Mode::Drive, Some(target))
+            .post(&away, Mode::Drive, Some(target), &mut *b.ax)
             .unwrap_err()
             .contains("off_target_window")
     );
