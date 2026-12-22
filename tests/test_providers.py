@@ -481,3 +481,10 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_sse_json_rejects_empty_stream_without_data_events(mock, monkeypatch):
+    mock(lambda _: httpx.Response(200, content=b"<html><body>gateway</body></html>"))
+    provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
+    with pytest.raises(ProviderError, match="Empty SSE stream"):
+        collect(provider, images=())
