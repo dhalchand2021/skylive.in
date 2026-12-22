@@ -405,7 +405,7 @@ struct SettingsView: View {
                 .disabled(!state.voiceOn)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
-                    Text("Default").tag("")
+                    Text("Default (speech synthesizer)").tag("")
                     if state.voiceEngine == .system {
                         ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
                     } else {
@@ -422,6 +422,14 @@ struct SettingsView: View {
                     Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                 }
                 .disabled(!state.voiceOn)
+                LabeledContent("Pronunciations") {
+                    TextField("Word = spoken form", text: $state.pronunciationRules, axis: .vertical)
+                        .lineLimit(2...6)
+                        .accessibilityLabel("Pronunciation rules")
+                }
+                .disabled(!state.voiceOn)
+                Text("One word = spoken form per line. Example: Hako = Ráco")
+                    .font(T.callout).foregroundStyle(P.ink2)
                 LabeledContent("Test") {
                     Button("Play a test reply") { state.playTestReply() }
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")

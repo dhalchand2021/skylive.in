@@ -260,6 +260,7 @@ final class AppState: ObservableObject {
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
+    @Published var pronunciationRules: String { didSet { defaults.set(pronunciationRules, forKey: "pronunciationRules"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
     /// The Live model's voice plays only with Speak replies on (opt-in, off by
@@ -267,7 +268,7 @@ final class AppState: ObservableObject {
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate, pronunciations: pronunciationRules)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -282,12 +283,16 @@ final class AppState: ObservableObject {
     static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
     var testVoice: SpeechEngine?
 
-    func playTestReply(_ text: String = AppState.testReplyText) {
+    func playTestReply(_ text: String? = nil) {
         testVoice?.stop()
         var s = speechSettings
         s.enabled = true
         testVoice = Speech.make(s, openAIKey: { KeychainStore.read(account: "OPENAI_API_KEY") })
-        testVoice?.speak(text)
+        let language = SystemSpeech.language(for: voiceName) ?? voiceLanguage
+        let sample = language.hasPrefix("pt")
+            ? "Olá! Esta é uma resposta de teste. A ação foi concluída."
+            : Self.testReplyText
+        testVoice?.speak(text ?? sample)
     }
 
     /// Opens onboarding again (Settings > General). Set by the app delegate.
@@ -516,6 +521,7 @@ final class AppState: ObservableObject {
         voiceOn = d.object(forKey: "voiceOn") as? Bool ?? false
         voiceEngine = SpeechSettings.Engine(rawValue: d.string(forKey: "voiceEngine") ?? "") ?? .system  // cloud is opt-in
         voiceName = d.string(forKey: "voiceName") ?? ""
+        pronunciationRules = d.string(forKey: "pronunciationRules") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
         tasks = HistoryStore.load()
