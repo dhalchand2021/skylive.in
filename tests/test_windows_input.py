@@ -142,8 +142,8 @@ def test_scroll_directions_and_wheel_units(backend):
     assert inputs[0].mi.dwFlags & W.MOUSEEVENTF_MOVE
     wheels = [i for i in inputs if i.mi.dwFlags in {W.MOUSEEVENTF_WHEEL, W.MOUSEEVENTF_HWHEEL}]
     assert [i.mi.dwFlags for i in wheels] == [W.MOUSEEVENTF_WHEEL, W.MOUSEEVENTF_HWHEEL]
-    assert signed32(wheels[0].mi.mouseData) == -360  # 3 lines down
-    assert signed32(wheels[1].mi.mouseData) == 240  # 2 lines right
+    assert signed32(wheels[0].mi.mouseData) == -120  # 3 lines down: one notch
+    assert signed32(wheels[1].mi.mouseData) == 80  # 2 lines right
 
 
 def test_key_events_use_virtual_keys_scan_codes_and_tags(backend):
